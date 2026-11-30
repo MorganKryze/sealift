@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router"
-import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, CircleCheck, Clock, FileLock, LoaderCircle, PackageX, ShieldX, TriangleAlert } from "lucide-react"
+import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, CircleCheck, Clock, FileLock, LoaderCircle, PackageX, ScrollText, ShieldX, TriangleAlert, Unlink } from "lucide-react"
 import { useId, type ReactNode } from "react"
 
 import { currentMonth } from "@/components/audit/audit"
@@ -236,22 +236,30 @@ export function ReportNotFound({ address }: { address: string }) {
   const since = held?.oldest ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(new Date(held.oldest)) : ""
   const searched = !held ? (audit.isError ? "Could not read the audit" : "Reading the audit") : held.total === 0 ? "No import yet" : `${COUNT.format(held.total)} ${held.total === 1 ? "import" : "imports"} since ${since}`
   return (
-    <article className="mx-auto w-full max-w-240">
-      <h1 className="text-[28px] font-semibold tracking-tight text-ink">No import has this address</h1>
-      <p className="mt-1 text-[15px] text-muted">The address is cut or mistyped, or the import was removed from this instance.</p>
-      <div className="mt-8 overflow-hidden rounded-xl border border-rule-2 bg-bg">
-        <dl className="flex flex-col sm:flex-row">
-          <Fact wide label="Import in the address">
-            <span className="font-mono text-xs">{lastPart(address)}</span>
+    <article className="mx-auto w-full max-w-240 overflow-hidden rounded-xl border border-rule-2 bg-bg">
+      <div className="flex gap-3 bg-canvas px-5 py-4">
+        <Unlink aria-hidden="true" className="mt-1.5 size-5 flex-none text-ink-2" />
+        <div className="min-w-0">
+          <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-ink">No import has this address</h1>
+          <p className="mt-1 text-[15px] text-muted">The address is cut or mistyped, or the import was removed from this instance.</p>
+        </div>
+      </div>
+      <div className="flex flex-col border-t border-rule sm:flex-row">
+        <dl className="flex min-w-0 flex-1 flex-col sm:flex-row">
+          <Fact label="Import in the address">
+            <span className="font-mono text-[13px] font-semibold">{lastPart(address)}</span>
           </Fact>
           <Fact wide label="Searched">
             <span className={cn(held ? "font-semibold" : "text-muted")}>{searched}</span>
           </Fact>
         </dl>
+        <div className="flex items-center border-rule px-4 py-3 max-sm:border-t sm:border-l">
+          <Link to="/audit" className={buttonVariants({ size: "page" })}>
+            <ScrollText aria-hidden="true" />
+            Open the audit
+          </Link>
+        </div>
       </div>
-      <Link to="/audit" className={cn(buttonVariants({ size: "page" }), "mt-6")}>
-        Open the audit
-      </Link>
     </article>
   )
 }
