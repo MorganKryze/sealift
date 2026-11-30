@@ -959,3 +959,19 @@ func TestShowsAnotherUserTheFixedSentenceForAnArchiveReasonBeforeTheManifestPars
 		}
 	}
 }
+
+func TestGivesNexusStatusOnlyAsAnHTTPStatusCode(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		shown  bool
+	}{{0, false}, {99, false}, {100, true}, {599, true}, {600, false}, {-413, false}, {99999, false}} {
+		r := newReportRig(t)
+		p := failedPkg("large", importer.KindNexus, "")
+		p.NexusStatus = tc.status
+		r.plant(t, record(id1, ended(1, importer.OutcomeIncomplete, endedReport(importer.OutcomeIncomplete, p))))
+		got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+		if len(got.Missing) != 1 || (got.Missing[0].NexusStatus != nil) != tc.shown {
+			t.Errorf("status %d: missing %s, want the status shown %t", tc.status, mustJSON(got.Missing), tc.shown)
+		}
+	}
+}
