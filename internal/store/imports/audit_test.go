@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,5 +275,45 @@ func TestCountsTheInstancesImportsAndTheOldestFromNamesAlone(t *testing.T) {
 	}
 	if len(opened) > 0 {
 		t.Errorf("the census opened %v, want no file", opened)
+	}
+}
+
+// lockProbe notes, at each line the store logs, whether another call could
+// take the store's lock then.
+type lockProbe struct {
+	s    *Store
+	free []bool
+}
+
+func (p *lockProbe) Write(b []byte) (int, error) {
+	ok := p.s.mu.TryLock()
+	if ok {
+		p.s.mu.Unlock()
+	}
+	p.free = append(p.free, ok)
+	return len(b), nil
+}
+
+func TestLeavesTheStoreFreeBetweenTheRecordsARangeReads(t *testing.T) {
+	root := testRoot(t)
+	probe := &lockProbe{}
+	s, err := Open(root, slog.New(slog.NewTextHandler(probe, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.s = s
+	day := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		plantComplete(t, root, "alice", idAt(day.Add(time.Duration(i)*time.Minute), 0))
+	}
+	// Range logs this record between the reads of the others.
+	plantBytes(t, root, "bob", idAt(day.Add(90*time.Second), 0), recordFile, []byte("{damaged"))
+
+	imps, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imps) != 3 || len(probe.free) != 1 || !probe.free[0] {
+		t.Errorf("Range answered %d imports, lock free at each line it logged: %v; want 3 imports and the lock free between records", len(imps), probe.free)
 	}
 }

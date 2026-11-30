@@ -24,19 +24,21 @@ type named struct {
 // matches the range on directory names before it reads any record, reads at
 // most limit records (MaxAuditImports when limit is out of 1 to
 // MaxAuditImports), and returns how many imports of the range it left out.
-// It reads no kept review. A damaged record is logged and left out.
+// It reads no kept review. A damaged record is logged and left out. It holds
+// the store's lock for one record at a time, so the import that runs and
+// every other call wait for one read at most.
 func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more int, err error) {
 	if limit < 1 || limit > MaxAuditImports {
 		limit = MaxAuditImports
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var found []named
+	s.mu.Lock()
 	err = s.eachNamed(func(n named) {
 		if !n.created.Before(from) && n.created.Before(to) {
 			found = append(found, n)
 		}
 	})
+	s.mu.Unlock()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -54,7 +56,9 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more int, e
 	}
 	imps = make([]Import, 0, len(found))
 	for _, n := range found {
+		s.mu.Lock()
 		imp, err := s.read(n.user, n.id)
+		s.mu.Unlock()
 		if err != nil {
 			s.log.Warn("skipping a damaged import", "user", n.user, "id", n.id, "err", err)
 			continue
