@@ -406,6 +406,32 @@ func TestLicenceReadsTheCoreMetadata(t *testing.T) {
 	}
 }
 
+func TestLicenceRefusesAnAnswerThatIsNotCoreMetadata(t *testing.T) {
+	bodies := map[string]string{
+		"/files/portal.whl.metadata": "<html><head><title>Sign in</title></head>\n<body>Please sign in: the proxy holds this request.</body></html>\n",
+		"/files/bare.whl.metadata":   "Name: demo\nLicense: MIT\n\n",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(body, "<html>") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	c := &Client{Index: srv.URL + "/simple"}
+	for _, file := range []string{"portal.whl", "bare.whl"} {
+		licence, err := c.Licence(context.Background(), IndexFile{Filename: file, URL: srv.URL + "/files/" + file, Metadata: true})
+		if err == nil || !strings.Contains(err.Error(), "Metadata-Version") {
+			t.Errorf("Licence(%s) = %q, %v; want a refusal naming the missing Metadata-Version", file, licence, err)
+		}
+	}
+}
+
 func TestPublisherNamesTheAttestedRepository(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.pypi.integrity.v1+json")

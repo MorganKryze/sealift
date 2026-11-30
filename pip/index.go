@@ -238,7 +238,8 @@ func releaseVersion(file, norm string) (string, bool) {
 // Licence returns the licence a file's core metadata states:
 // License-Expression, else License, else "". It reads the metadata at the
 // file's own address, held to the rule a download is held to, and errs
-// when the index serves none.
+// when the index serves none or answers with a header block that carries
+// no Metadata-Version, such as a proxy's sign-in page.
 func (c *Client) Licence(ctx context.Context, f IndexFile) (string, error) {
 	if !f.Metadata {
 		return "", fmt.Errorf("pip: the index serves no core metadata for %s", f.Filename)
@@ -255,6 +256,9 @@ func (c *Client) Licence(ctx context.Context, f IndexFile) (string, error) {
 		return "", fmt.Errorf("pip: the core metadata of %s: %w", f.Filename, err)
 	}
 	headers := metadataHeaders(body)
+	if headers["metadata-version"] == "" {
+		return "", fmt.Errorf("pip: the core metadata of %s has no Metadata-Version", f.Filename)
+	}
 	if v := headers["license-expression"]; v != "" {
 		return v, nil
 	}

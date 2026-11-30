@@ -366,6 +366,16 @@ func TestLookupSaysNotAvailableWhenTheIndexDoesNotAnswerNeverNoAttestation(t *te
 	}
 }
 
+func TestLookupSaysNotAvailableForALicenceAnswerThatIsNotCoreMetadata(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "null", metadata: "<html><body>Please sign in</body></html>\n"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.Licence != (Licence{State: "not-available"}) {
+		t.Errorf("a sign-in page at the metadata's address = %+v, want not-available", got.Licence)
+	}
+}
+
 func TestLookupSaysNotStatedForAVersionWithNoLicence(t *testing.T) {
 	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"bare": {"1.0.0": {time: "2026-01-01T00:00:00Z", user: "a"}}}}
 	index := &fakeIndex{files: []pipFile{
