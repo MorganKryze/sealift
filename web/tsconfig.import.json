@@ -25,6 +25,7 @@
     "src/import",
     "src/components/import",
     "src/components/report",
+    "src/components/audit",
     "src/components/ui",
     "src/components/brand",
     "src/components/frame/frame.tsx",

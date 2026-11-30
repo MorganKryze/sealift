@@ -22,5 +22,5 @@
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"]
   },
   "include": ["src"],
-  "exclude": ["src/import", "src/components/import", "src/components/report"]
+  "exclude": ["src/import", "src/components/import", "src/components/report", "src/components/audit"]
 }

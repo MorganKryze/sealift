@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { Audit } from "@/import/api/queries"
+
+import { auditCsv, csvCell } from "./audit-csv"
+
+// Los Angeles sits west of UTC, so a time early in a UTC day falls on the day before.
+vi.hoisted(() => {
+  ;(globalThis as unknown as { process: { env: Record<string, string> } }).process.env.TZ = "America/Los_Angeles"
+})
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-11-30T18:00:00Z"))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+type Row = Audit["imports"][number]
+
+const ID = "20261126T094100Z-e0000001"
+const REASON = "We only parse spreadsheets our own export writes."
+
+function row(over: Partial<Row> = {}): Row {
+  return {
+    id: ID, importer: "lea.martin", createdAt: "2026-11-26T09:41:00Z", outcome: "complete", ecosystem: "npm", file: "web-portal-2026-11-25.tar.gz",
+    crossing: { project: "web-portal", sealedAt: "2026-11-25T08:00:00Z", packages: 1284 },
+    packages: { inNexus: 1284, total: 1284 },
+    review: {
+      state: "kept",
+      figures: { updated: 17, cvesBefore: [1, 10, 11, 3, 2], cvesAfter: [0, 1, 1, 0, 1], carried: 1, jumps: 2 },
+      carried: [
+        { kind: "cve", subject: "xlsx@0.18.5", ids: ["CVE-2023-30533"], reason: REASON },
+        { kind: "jump", subject: "React 19", moves: 2, reason: "The new router needs React 19." },
+      ],
+    },
+    ...over,
+  }
+}
+
+const audit = (imports: Row[]): Audit => ({ from: "2026-11-01T07:00:00.000Z", to: "2026-12-01T08:00:00.000Z", imports, more: 0, damaged: 0, total: imports.length })
+
+const csv = (imports: Row[]) => auditCsv({ instance: "sealift", month: "2026-11", audit: audit(imports), origin: "https://import.example", timeZone: "America/Los_Angeles" })
+
+/** Reads RFC 4180 text into rows of cells, each with whether it was quoted. */
+function parse(text: string): { value: string; quoted: boolean }[][] {
+  const rows: { value: string; quoted: boolean }[][] = []
+  let cells: { value: string; quoted: boolean }[] = []
+  let i = text.startsWith("\uFEFF") ? 1 : 0
+  while (i < text.length) {
+    let value = ""
+    let quoted = false
+    if (text[i] === '"') {
+      quoted = true
+      i++
+      for (;;) {
+        if (text[i] === '"' && text[i + 1] === '"') {
+          value += '"'
+          i += 2
+        } else if (text[i] === '"') {
+          i++
+          break
+        } else {
+          value += text[i++]
+        }
+      }
+    } else {
+      while (i < text.length && text[i] !== "," && text[i] !== "\r") value += text[i++]
+    }
+    cells.push({ value, quoted })
+    if (text[i] === ",") {
+      i++
+    } else {
+      rows.push(cells)
+      cells = []
+      i += 2
+    }
+  }
+  return rows
+}
+
+const HEADER = [
+  "Crossing", "Report", "Ecosystem", "Packages", "Importer", "Result", "Created", "Time zone",
+  "Critical before", "Critical after", "High before", "High after", "Medium before", "Medium after", "Low before", "Low after", "Unknown before", "Unknown after",
+  "Carried with a reason",
+]
+
+describe("auditCsv", () => {
+  it("writes a header, a row per import and a total with the screen's figures", () => {
+    const failed = row({ id: "20261125T150000Z-e0000002", importer: "karim.benali", outcome: "incomplete", crossing: { project: "admin-console", sealedAt: "2026-11-24T08:00:00Z", packages: 860 }, packages: { inNexus: 857, total: 860 } })
+    const rows = parse(csv([row(), failed]).text).map((r) => r.map((c) => c.value))
+    expect(rows[0]).toEqual(HEADER)
+    expect(rows).toHaveLength(4)
+    expect(rows[1].slice(0, 6)).toEqual(["web-portal · 26 Nov", `https://import.example/reports/lea.martin/${ID}`, "npm", "1284", "lea.martin", "In Nexus"])
+    expect(rows[2][5]).toBe("Failed, 3 not in Nexus")
+    expect(rows[3].slice(0, 6)).toEqual(["November 2026 total", "", "", "1284", "1", "1 import not counted"])
+    expect(rows[3].slice(8, 18)).toEqual(["1", "0", "10", "1", "11", "1", "3", "0", "2", "1"])
+    expect(rows[3][18]).toBe("1 known CVE, 2 major jumps")
+  })
+
+  it("names the file for the instance and the month", () => {
+    expect(csv([]).name).toBe("sealift-audit-2026-11.csv")
+    expect(auditCsv({ instance: "Acme Import / prod", month: "2026-02", audit: audit([]), origin: "", timeZone: "UTC" }).name).toBe("Acme-Import-prod-audit-2026-02.csv")
+  })
+
+  it("gives the header and a total of 0 for an empty month", () => {
+    const rows = parse(csv([]).text).map((r) => r.map((c) => c.value))
+    expect(rows).toEqual([HEADER, ["November 2026 total", "", "", "0", "0", "0 imports not counted", "", "America/Los_Angeles", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"]])
+  })
+
+  it("carries all five severities, each carried reason, the report's address and the time zone", () => {
+    const [, first] = parse(csv([row()]).text).map((r) => r.map((c) => c.value))
+    expect(first[1]).toBe(`https://import.example/reports/lea.martin/${ID}`)
+    expect(first[6]).toBe("2026-11-26T01:41:00-08:00")
+    expect(first[7]).toBe("America/Los_Angeles")
+    expect(first.slice(8, 18)).toEqual(["1", "0", "10", "1", "11", "1", "3", "0", "2", "1"])
+    expect(first[18]).toBe(`1 known CVE in xlsx@0.18.5 (CVE-2023-30533): ${REASON}\n2 major jumps in React 19: The new router needs React 19.`)
+  })
+
+  it("guards every text cell against formulas", () => {
+    for (const lead of ["=", "+", "-", "@", "\t", "\r"]) {
+      expect(csvCell(`${lead}SUM(A1)`)).toBe(`"'${lead}SUM(A1)"`)
+    }
+    const text = csv([
+      row({ importer: "=cmd|' /C calc'!A0", crossing: { project: "+web", sealedAt: "2026-11-25T08:00:00Z", packages: 1 }, review: { state: "kept", carried: [{ kind: "yanked", subject: "@scope/x@1.0.0", reason: "-2+3" }] } }),
+      row({ id: "20261120T094100Z-e0000003", importer: "@admin", crossing: undefined, file: "-rf.tar.gz" }),
+      row({ id: "20261119T094100Z-e0000004", importer: "\tlea", crossing: undefined, file: "\rweb.tar.gz" }),
+    ]).text
+    for (const cells of parse(text).slice(1)) {
+      for (const { value, quoted } of cells) {
+        if (quoted) expect(value).not.toMatch(/^[=+\-@\t\r]/)
+      }
+    }
+    expect(text).toContain(`"'=cmd|' /C calc'!A0"`)
+    expect(text).toContain(`"'@admin"`)
+    expect(text).toContain(`"'-rf.tar.gz"`)
+    expect(text).toContain(`"'\tlea"`)
+    expect(text).toContain(`"'\rweb.tar.gz"`)
+  })
+
+  it("quotes a reason with a comma, a quote and a line break", () => {
+    expect(csvCell('Fixed upstream, "soon"\nsee #12')).toBe('"Fixed upstream, ""soon""\nsee #12"')
+    const text = csv([row({ review: { state: "kept", carried: [{ kind: "jump", subject: "zod", moves: 1, reason: 'Schemas, "ours"\nonly' }] } })]).text
+    expect(parse(text)[1][18].value).toBe('1 major jump in zod: Schemas, "ours"\nonly')
+  })
+
+  it("leaves numbers as numbers", () => {
+    expect(csvCell(1284)).toBe("1284")
+    expect(csvCell(0)).toBe("0")
+    const [, first, total] = parse(csv([row()]).text)
+    for (const cells of [first, total]) {
+      expect(cells[3].quoted).toBe(false)
+      for (const c of cells.slice(8, 18)) expect(c).toMatchObject({ quoted: false, value: expect.stringMatching(/^\d+$/) })
+    }
+  })
+})

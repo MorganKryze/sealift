@@ -95,6 +95,23 @@ export function useReport(user: string, id: string): UseQueryResult<ImportReport
   })
 }
 
+export type Audit = components["schemas"]["Audit"]
+
+/** A month, YYYY-MM, as the instants of local midnight on its first day and on the next month's first day. */
+export function monthRange(month: string): { from: string; to: string } {
+  const [year, m] = month.split("-").map(Number)
+  return { from: new Date(year, m - 1, 1).toISOString(), to: new Date(year, m, 1).toISOString() }
+}
+
+/** A month's audit, YYYY-MM, in the reader's time zone. */
+export function useAudit(month: string): UseQueryResult<Audit, Error> {
+  return useQuery({
+    queryKey: ["audit", month],
+    queryFn: () => importFetch<Audit>(`/audit?${new URLSearchParams(monthRange(month))}`),
+    retry: retryOnlyTransient,
+  })
+}
+
 /** An expected sha256 is empty or 64 hex digits once trimmed. */
 export function validSha256(s: string): boolean {
   const t = s.trim()
