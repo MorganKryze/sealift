@@ -88,3 +88,52 @@ func TestKeepsTheWholeAnswerUnderItsByteBudget(t *testing.T) {
 		t.Errorf("answer carries %d bytes, budget %d", total, maxAuditBytes)
 	}
 }
+
+// The bounds below are the ruled values written out, so a change to a
+// constant fails here before it reaches an answer.
+
+func TestKeepsFiftySmallItemsARow(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	plantCarrying(t, root, "alice", idAt(november, 0), fullCarried(120, 10))
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	if got := len(imps[0].Kept.Carried); got != 50 || imps[0].CarriedMore != 70 {
+		t.Errorf("row carries %d and %d more, want 50 and 70", got, imps[0].CarriedMore)
+	}
+}
+
+func TestKeepsARowUnder32KiB(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	plantCarrying(t, root, "bob", idAt(november, 0), fullCarried(50, 1024))
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	if got := carriedBytes(imps[0].Kept.Carried); got > 32768 || got < 32768-2048 {
+		t.Errorf("row carries %d bytes, want just under 32768", got)
+	}
+}
+
+func TestKeepsTheAnswerUnder4MiB(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	const rows = 300
+	for i := range rows {
+		plantCarrying(t, root, "alice", idAt(november.Add(time.Duration(i)*time.Minute), 0), fullCarried(30, 1000))
+	}
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != rows {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	total := 0
+	for _, imp := range imps {
+		total += carriedBytes(imp.Kept.Carried)
+	}
+	if total > 4194304 || total < 4194304-32768 {
+		t.Errorf("answer carries %d bytes, want just under 4194304", total)
+	}
+}
