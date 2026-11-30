@@ -696,3 +696,21 @@ func TestAnswersNoAfterCountWhereTheReviewHasNone(t *testing.T) {
 		t.Errorf("the report names an after count:\n%s", rec.Body)
 	}
 }
+
+func TestCountsNoPackageTheLatestAttemptFoundMissingFromNexus(t *testing.T) {
+	r := newReportRig(t)
+	first := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindNexus, ""), pkg("c", importer.Published))
+	for i, kind := range []importer.Kind{importer.KindNexus, importer.KindConflict, importer.KindMismatch} {
+		// The whole retry found c no longer in Nexus as the first attempt left it.
+		second := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Present), pkg("b", importer.Published), failedPkg("c", kind, ""))
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeIncomplete, first), ended(2, importer.OutcomeIncomplete, second)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		if got.Packages != (PackagesInNexus{InNexus: 2, Total: 3}) {
+			t.Errorf("c failed as %s: packages %+v, want 2 of 3 in Nexus", kind, got.Packages)
+		}
+		if len(got.Missing) != 1 || got.Missing[0].Name != "c" || got.Missing[0].Kind == nil || string(*got.Missing[0].Kind) != string(kind) {
+			t.Errorf("c failed as %s: missing %s, want c as %s", kind, mustJSON(got.Missing), kind)
+		}
+	}
+}
