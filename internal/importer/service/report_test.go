@@ -866,3 +866,25 @@ func TestAnswersADamagedRecordAsNoImport(t *testing.T) {
 		t.Errorf("no log line for the damaged record:\n%s", r.logs.String())
 	}
 }
+
+func TestAnswersAKeptReviewTheStoreCannotReadAsNotRecorded(t *testing.T) {
+	r := newReportRig(t)
+	for i, review := range [][]byte{nil, []byte("{damaged")} {
+		rep := endedReport(importer.OutcomeComplete, pkg("a", importer.Published))
+		rep.Crossing.Review = nil
+		id := idAt(i + 2)
+		imp := record(id, ended(1, importer.OutcomeComplete, rep))
+		imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+		r.plant(t, imp)
+		if review != nil {
+			if err := os.WriteFile(filepath.Join(r.root, "alice", id, "review.json"), review, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := r.get("/api/reports/alice/"+id, "b")
+		got := readReport(t, rec)
+		if got.Review.State != ReviewStateNotRecorded || got.Review.Signed != nil || got.Review.CveDatabase != nil || got.Review.Figures != nil {
+			t.Errorf("review.json %q: review %s, want not recorded and nothing else", review, mustJSON(got.Review))
+		}
+	}
+}
