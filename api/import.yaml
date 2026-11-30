@@ -949,14 +949,18 @@ components:
     PackagesInNexus:
       type: object
       description: >
-        The packages in Nexus across the import's attempts: a package any
-        attempt published, or the latest listing attempt found in Nexus.
+        The packages in Nexus as the latest attempt that lists the
+        manifest's packages, a running one included, counts them: a package
+        it published or found in Nexus, or one an earlier attempt published
+        and this attempt stopped before (pending or interrupted). A package
+        this attempt reached and failed is not counted, whatever an earlier
+        attempt did.
       properties:
         inNexus:
           type: integer
         total:
           type: integer
-          description: The packages the manifest lists; 0 before an attempt has read it
+          description: The packages that attempt lists; before any attempt lists them, the count the signed manifest gives, else 0
       required:
         - inNexus
         - total
@@ -1013,7 +1017,7 @@ components:
             and from a record written by sealift 0.8.0 or earlier.
     ReportChecks:
       type: object
-      description: The three checks of the import's latest attempt, or of the attempt that completed it
+      description: The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
       properties:
         signature:
           $ref: "#/components/schemas/CheckState"
@@ -1027,7 +1031,7 @@ components:
           description: The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier.
         refusal:
           type: string
-          description: Why the attempt was refused. The signature check's, the folder check's and the archive check's own words, except a read error; any other refusal, such as a MinIO change, missing pip settings or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
+          description: Why the attempt was refused. A refusal by the signature, folder or archive check shows that check's words, unless the archive could not be read. Any other refusal, such as a change in MinIO or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
       required:
         - signature
         - archive

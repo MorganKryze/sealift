@@ -351,7 +351,7 @@ type AuditRow struct {
 	// Outcome queued, running, complete, incomplete, refused, cancelled or interrupted
 	Outcome string `json:"outcome"`
 
-	// Packages The packages in Nexus across the import's attempts: a package any attempt published, or the latest listing attempt found in Nexus.
+	// Packages The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
 	Packages PackagesInNexus `json:"packages"`
 	Review   AuditReview     `json:"review"`
 }
@@ -457,7 +457,7 @@ type ImportList struct {
 type ImportReport struct {
 	Archive ReportedArchive `json:"archive"`
 
-	// Checks The three checks of the import's latest attempt, or of the attempt that completed it
+	// Checks The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
 	Checks    ReportChecks `json:"checks"`
 	CreatedAt time.Time    `json:"createdAt"`
 
@@ -489,7 +489,7 @@ type ImportReport struct {
 	// Outcome queued, running, complete, incomplete, refused, cancelled or interrupted
 	Outcome string `json:"outcome"`
 
-	// Packages The packages in Nexus across the import's attempts: a package any attempt published, or the latest listing attempt found in Nexus.
+	// Packages The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
 	Packages PackagesInNexus `json:"packages"`
 
 	// Repository The name of the Nexus repository the import publishes to. Absent when no attempt named one.
@@ -549,11 +549,11 @@ type Object struct {
 	Size int64  `json:"size"`
 }
 
-// PackagesInNexus The packages in Nexus across the import's attempts: a package any attempt published, or the latest listing attempt found in Nexus.
+// PackagesInNexus The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
 type PackagesInNexus struct {
 	InNexus int `json:"inNexus"`
 
-	// Total The packages the manifest lists; 0 before an attempt has read it
+	// Total The packages that attempt lists; before any attempt lists them, the count the signed manifest gives, else 0
 	Total int `json:"total"`
 }
 
@@ -616,7 +616,7 @@ type ReportArchive struct {
 	Size   int64  `json:"size"`
 }
 
-// ReportChecks The three checks of the import's latest attempt, or of the attempt that completed it
+// ReportChecks The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
 type ReportChecks struct {
 	// Archive passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
 	Archive CheckState `json:"archive"`
@@ -627,7 +627,7 @@ type ReportChecks struct {
 	// PublicKeySha256 The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier.
 	PublicKeySha256 *string `json:"publicKeySha256,omitempty"`
 
-	// Refusal Why the attempt was refused. The signature check's, the folder check's and the archive check's own words, except a read error; any other refusal, such as a MinIO change, missing pip settings or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
+	// Refusal Why the attempt was refused. A refusal by the signature, folder or archive check shows that check's words, unless the archive could not be read. Any other refusal, such as a change in MinIO or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
 	Refusal *string `json:"refusal,omitempty"`
 
 	// Signature passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
