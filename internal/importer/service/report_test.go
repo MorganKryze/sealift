@@ -629,3 +629,31 @@ func TestPassesTheSignatureOfAnArchiveRefusedForItsFolder(t *testing.T) {
 		t.Errorf("outcome %s, checks %s, want refused with the signature passed", got.Outcome, mustJSON(c))
 	}
 }
+
+func TestShowsTheChecksOfTheLatestAttemptThatRan(t *testing.T) {
+	r := newReportRig(t)
+	first := ended(1, importer.OutcomeIncomplete, endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindNexus, "")))
+	// The retry was cancelled while queued: it ran no check.
+	r.plant(t, record(id1, first, imports.Attempt{N: 2, Status: imports.StatusEnded, QueuedAt: at(30), EndedAt: at(31), Outcome: "cancelled",
+		Report: importer.Report{Outcome: "cancelled", Reason: "cancelled", Packages: []importer.Result{}}}))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	want := ReportChecks{Signature: CheckStatePassed, Archive: CheckStatePassed, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256)}
+	if !reflect.DeepEqual(got.Checks, want) || got.Archive.ReceivedSha256 == nil || *got.Archive.ReceivedSha256 != testArchiveSHA256 {
+		t.Errorf("checks %s, archive %s, want the first attempt's checks and received sha256", mustJSON(got.Checks), mustJSON(got.Archive))
+	}
+
+	// The retry found the archive changed in MinIO and read nothing.
+	unchecked := false
+	reason := "the archive changed in MinIO; start a new import"
+	second := imports.Attempt{N: 2, Status: imports.StatusEnded, QueuedAt: at(30), StartedAt: at(31), EndedAt: at(32), Outcome: importer.OutcomeRefused,
+		Report: importer.Report{
+			Outcome: importer.OutcomeRefused, Reason: reason, ImportVersion: "0.9.0", Archive: importer.ArchiveInfo{File: "app-1.tar.gz"},
+			Packages: []importer.Result{}, PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked,
+		}}
+	r.plant(t, record(id2, first, second))
+	got = readReport(t, r.get("/api/reports/alice/"+id2, "b"))
+	want = ReportChecks{Signature: CheckStateNotChecked, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(reason)}
+	if !reflect.DeepEqual(got.Checks, want) || got.Archive.ReceivedSha256 != nil {
+		t.Errorf("checks %s, archive %s, want the refused retry's checks and no received sha256", mustJSON(got.Checks), mustJSON(got.Archive))
+	}
+}

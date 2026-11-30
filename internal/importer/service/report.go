@@ -88,9 +88,13 @@ func latest(imp imports.Import, keep func(imports.Attempt) bool) *imports.Attemp
 }
 
 // deciding is the attempt whose checks and versions the report shows: the
-// one that completed the import, else the latest.
+// one that completed the import, else the latest that started, since one
+// cancelled or interrupted in the queue ran no check, else the latest.
 func deciding(imp imports.Import) imports.Attempt {
 	if a := latest(imp, func(a imports.Attempt) bool { return a.Outcome == importer.OutcomeComplete }); a != nil {
+		return *a
+	}
+	if a := latest(imp, func(a imports.Attempt) bool { return a.StartedAt != nil }); a != nil {
 		return *a
 	}
 	if len(imp.Attempts) == 0 {
