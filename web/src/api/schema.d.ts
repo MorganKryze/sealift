@@ -380,10 +380,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/lookups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look up the version of a package the instance would take, with its facts
+         * @description Reads the deployment's npm registry or package index for one package. The name and the version are checked against the ecosystem's rules before any request: a name or version that breaks them answers 200 with the state malformed and the rule. A lookup runs outside the job queue, at most the resolve parallelism at once, and stops after 45 seconds; a source that does not answer gives not-available.
+         */
+        post: operations["lookupPackage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One package to look up */
+        LookupRequest: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The project the package would be added to, absent for an add without a project */
+            project?: string;
+            /** @description The package name as typed */
+            name: string;
+            /** @description An exact version; absent for the newest version the instance accepts */
+            version?: string;
+        };
+        /** @description What the registry or the index says of a package. The instance accepts the newest release at least the minimum release age old, inside the named version's major, and a pre-release only when named. */
+        Lookup: {
+            name: string;
+            ecosystem: components["schemas"]["Ecosystem"];
+            /**
+             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+             * @enum {string}
+             */
+            state: "found" | "unknown" | "too-new" | "malformed" | "not-available";
+            /** @description The rule a malformed name or version breaks, present only then */
+            rule?: string;
+            /** @description The version taken, or the named one; absent when none is known */
+            version?: string;
+            /**
+             * Format: date-time
+             * @description When the version was published, absent when the source gives no date
+             */
+            published?: string;
+            /** @description The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none */
+            accepted?: string;
+            /** @description The newest accepted version of each major, newest first, at most 20 */
+            majors?: string[];
+            publisher: components["schemas"]["LookupPublisher"];
+            licence: components["schemas"]["LookupLicence"];
+        };
+        /** @description For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact. */
+        LookupPublisher: {
+            /** @enum {string} */
+            state: "named" | "no-attestation" | "not-available";
+            /** @description Printable characters only, at most 100 and three dots; present when named */
+            name?: string;
+        };
+        /** @description The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer. */
+        LookupLicence: {
+            /** @enum {string} */
+            state: "stated" | "not-stated" | "not-available";
+            /** @description Printable characters only, at most 200 and three dots; present when stated */
+            expression?: string;
+        };
         /** @description RFC 9457 Problem Details for HTTP APIs */
         Problem: {
             /**
@@ -1529,6 +1598,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SigningKey"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    lookupPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookupRequest"];
+            };
+        };
+        responses: {
+            /** @description What the registry or the index says of the package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lookup"];
                 };
             };
             default: components["responses"]["Problem"];

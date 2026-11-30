@@ -1,0 +1,537 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/internal/tools"
+	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
+)
+
+// lookupNow is the injected clock: with the default 14-day minimum
+// release age, the cut falls on 2026-05-18T00:00:00Z.
+var lookupNow = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+const lookupCut = "2026-05-18T00:00:00Z"
+
+// npmVersion is one version a fake registry publishes.
+type npmVersion struct {
+	time, user string
+	license    any
+}
+
+// fakeRegistry serves one packument per name and counts the requests.
+// A name it does not hold answers 404. hold, when set, runs before each
+// answer.
+type fakeRegistry struct {
+	packages map[string]map[string]npmVersion
+	hits     atomic.Int32
+	hold     func(r *http.Request)
+}
+
+func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.hits.Add(1)
+	if f.hold != nil {
+		f.hold(r)
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	versions, ok := f.packages[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	doc := map[string]any{"name": name}
+	metas, times := map[string]any{}, map[string]string{}
+	for v, meta := range versions {
+		m := map[string]any{"version": v}
+		if meta.user != "" {
+			m["_npmUser"] = map[string]string{"name": meta.user}
+		}
+		if meta.license != nil {
+			m["license"] = meta.license
+		}
+		metas[v] = m
+		if meta.time != "" {
+			times[v] = meta.time
+		}
+	}
+	doc["versions"], doc["time"] = metas, times
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+// pipFile is one file of a fake index's page, with the provenance the
+// index serves for it: provenance "" leaves the key out, "null" sets it
+// to null, anything else is served at the file's provenance address.
+type pipFile struct {
+	name, upload, provenance, metadata string
+}
+
+// fakeIndex serves the simple page of "demo", each file's core metadata
+// and its provenance. provenanceStatus, when set, answers the provenance
+// with that status.
+type fakeIndex struct {
+	files            []pipFile
+	provenanceStatus int
+	hits             atomic.Int32
+	holdProvenance   bool
+}
+
+func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.hits.Add(1)
+	switch {
+	case r.URL.Path == "/simple/demo/":
+		var entries []string
+		for _, file := range f.files {
+			e := fmt.Sprintf(`{"filename":%q,"url":"/files/%s","hashes":{"sha256":"%s"},"upload-time":%q`, file.name, file.name, strings.Repeat("a", 64), file.upload)
+			switch file.provenance {
+			case "":
+			case "null":
+				e += `,"provenance":null`
+			default:
+				e += fmt.Sprintf(`,"provenance":"/provenance/%s"`, file.name)
+			}
+			if file.metadata != "" {
+				e += `,"core-metadata":true`
+			}
+			entries = append(entries, e+"}")
+		}
+		w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+		fmt.Fprintf(w, `{"meta":{"api-version":"1.1"},"files":[%s]}`, strings.Join(entries, ","))
+	case strings.HasPrefix(r.URL.Path, "/provenance/"):
+		if f.holdProvenance {
+			<-r.Context().Done()
+			return
+		}
+		if f.provenanceStatus != 0 {
+			w.WriteHeader(f.provenanceStatus)
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/provenance/")
+		for _, file := range f.files {
+			if file.name == name {
+				fmt.Fprintf(w, `{"version":1,"attestation_bundles":[{"publisher":{"kind":"GitHub","repository":%q},"attestations":[]}]}`, file.provenance)
+			}
+		}
+	case strings.HasSuffix(r.URL.Path, ".metadata"):
+		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/files/"), ".metadata")
+		for _, file := range f.files {
+			if file.name == name {
+				fmt.Fprint(w, file.metadata)
+			}
+		}
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// newLookupService builds a Service whose registry and index are fakes on
+// httptest, with the clock at lookupNow.
+func newLookupService(t *testing.T, reg *fakeRegistry, index *fakeIndex) (*Service, *store.Store) {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	q := NewQueue(testLogger())
+	t.Cleanup(q.Close)
+	tm := tools.NewManager(st, nil, nil)
+	tm.GitHubAPI = unroutable
+	tm.NPMRegistry = unroutable
+	client := &npm.Client{Registry: unroutable, Attempts: 1}
+	if reg != nil {
+		srv := httptest.NewServer(reg)
+		t.Cleanup(srv.Close)
+		client.Registry = srv.URL
+	}
+	svc := NewService(st, q, tm, noopPnpm{}, noopTrivy{}, client)
+	if index != nil {
+		srv := httptest.NewServer(index)
+		t.Cleanup(srv.Close)
+		svc.SetPip(nil, &pip.Client{Index: srv.URL + "/simple"})
+	}
+	svc.now = func() time.Time { return lookupNow }
+	return svc, st
+}
+
+func lookup(t *testing.T, svc *Service, req LookupRequest) Lookup {
+	t.Helper()
+	got, err := svc.Lookup(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Lookup(%+v): %v", req, err)
+	}
+	return got
+}
+
+func TestLookupTakesTheNewestVersionAtLeastTheMinimumReleaseAgeOld(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin", license: "MIT"},
+		"1.1.0": {time: lookupCut, user: "colin", license: "MIT"},
+		"1.2.0": {time: "2026-05-18T00:00:01Z", user: "colin", license: "MIT"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupFound || got.Version != "1.1.0" || got.Accepted != "1.1.0" {
+		t.Fatalf("lookup = %+v, want found 1.1.0, published exactly at the cut", got)
+	}
+	if got.Published != lookupCut {
+		t.Errorf("published = %q, want %q", got.Published, lookupCut)
+	}
+}
+
+func TestLookupLooksUpANamedVersion(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin"},
+		"1.1.0": {time: "2026-02-01T00:00:00Z", user: "colin"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.0.0"})
+	if got.State != LookupFound || got.Version != "1.0.0" || got.Published != "2026-01-01T00:00:00Z" {
+		t.Fatalf("lookup = %+v, want found 1.0.0 published 2026-01-01", got)
+	}
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.9.9"})
+	if got.State != LookupUnknown || got.Accepted != "1.1.0" {
+		t.Errorf("an unpublished version = %+v, want unknown with 1.1.0 accepted", got)
+	}
+}
+
+func TestLookupListsTheNewestAcceptedVersionOfEachMajor(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"react": {
+		"1.0.0":      {time: "2025-01-01T00:00:00Z"},
+		"1.5.0":      {time: "2025-02-01T00:00:00Z"},
+		"2.0.0":      {time: "2025-03-01T00:00:00Z"},
+		"2.3.0":      {time: "2025-04-01T00:00:00Z"},
+		"2.4.0-rc.1": {time: "2025-04-02T00:00:00Z"},
+		"3.0.0":      {time: "2026-05-30T00:00:00Z"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "react"})
+	if strings.Join(got.Majors, " ") != "2.3.0 1.5.0" {
+		t.Errorf("majors = %v, want [2.3.0 1.5.0]", got.Majors)
+	}
+
+	many := map[string]npmVersion{}
+	for major := 1; major <= 25; major++ {
+		many[fmt.Sprintf("%d.0.0", major)] = npmVersion{time: "2025-01-01T00:00:00Z"}
+	}
+	reg.packages["many"] = many
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "many"})
+	if len(got.Majors) != 20 || got.Majors[0] != "25.0.0" || got.Majors[19] != "6.0.0" {
+		t.Errorf("majors = %v, want the 20 newest, 25.0.0 first", got.Majors)
+	}
+}
+
+func TestLookupOpensANamedVersionYoungerThanTheAgeAsTooNewWithTheNewestItAccepts(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"vite": {
+		"6.4.0":  {time: "2026-01-01T00:00:00Z"},
+		"7.1.12": {time: "2026-05-01T00:00:00Z"},
+		"7.1.13": {time: "2026-05-25T00:00:00Z", user: "evan"},
+		"8.0.0":  {time: "2026-04-01T00:00:00Z"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "vite", Version: "7.1.13"})
+	if got.State != LookupTooNew || got.Version != "7.1.13" || got.Published != "2026-05-25T00:00:00Z" || got.Accepted != "7.1.12" {
+		t.Fatalf("lookup = %+v, want too-new 7.1.13 with 7.1.12 accepted", got)
+	}
+}
+
+func TestLookupTakesAPreReleaseOnlyWhenNamed(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"next": {
+		"14.0.0":      {time: "2026-01-01T00:00:00Z"},
+		"15.0.0-rc.1": {time: "2026-02-01T00:00:00Z"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "next"}); got.Version != "14.0.0" || strings.Join(got.Majors, " ") != "14.0.0" {
+		t.Errorf("a name alone = %+v, want 14.0.0 and no pre-release major", got)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "next", Version: "15.0.0-rc.1"}); got.State != LookupFound || got.Version != "15.0.0-rc.1" {
+		t.Errorf("a named pre-release = %+v, want found", got)
+	}
+
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"},
+		{name: "demo-2.0rc1-py3-none-any.whl", upload: "2026-02-01T00:00:00Z"},
+		{name: "demo-1.1.dev1-py3-none-any.whl", upload: "2026-02-02T00:00:00Z"},
+	}}
+	svc, _ = newLookupService(t, nil, index)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.Version != "1.0" {
+		t.Errorf("a pip name alone = %+v, want 1.0", got)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "2.0rc1"}); got.State != LookupFound || got.Version != "2.0rc1" {
+		t.Errorf("a named pip pre-release = %+v, want found", got)
+	}
+}
+
+func TestLookupAnswersUnknownForANameWithNoPackage(t *testing.T) {
+	svc, _ := newLookupService(t, &fakeRegistry{}, &fakeIndex{})
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "no-such-thing"}); got.State != LookupUnknown {
+		t.Errorf("npm = %+v, want unknown", got)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "no-such-thing"}); got.State != LookupUnknown {
+		t.Errorf("pip = %+v, want unknown", got)
+	}
+}
+
+func TestLookupAnswersMalformedNamingTheRuleBeforeAnyRequest(t *testing.T) {
+	reg, index := &fakeRegistry{}, &fakeIndex{}
+	svc, _ := newLookupService(t, reg, index)
+	tests := []struct {
+		req  LookupRequest
+		rule string
+	}{
+		{LookupRequest{Ecosystem: store.NPM, Name: "../etc/passwd"}, "An npm name"},
+		{LookupRequest{Ecosystem: store.NPM, Name: strings.Repeat("a", 215)}, "An npm name"},
+		{LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "^3.0.0"}, "An npm version"},
+		{LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.0.0-" + strings.Repeat("a", 60)}, "An npm version"},
+		{LookupRequest{Ecosystem: store.Pip, Name: "-demo"}, "A PyPI name"},
+		{LookupRequest{Ecosystem: store.Pip, Name: strings.Repeat("a", 215)}, "A PyPI name"},
+		{LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.*"}, "A pip version"},
+	}
+	for _, tt := range tests {
+		got := lookup(t, svc, tt.req)
+		if got.State != LookupMalformed || !strings.HasPrefix(got.Rule, tt.rule) {
+			t.Errorf("Lookup(%.40s %.20s) = %q %q, want malformed naming %q", tt.req.Name, tt.req.Version, got.State, got.Rule, tt.rule)
+		}
+	}
+	if n := reg.hits.Load() + index.hits.Load(); n != 0 {
+		t.Errorf("the registry and the index got %d requests, want 0", n)
+	}
+}
+
+func TestLookupNamesTheNpmPublisherFromTheRegistry(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{
+		"zod":  {"3.0.0": {time: "2026-01-01T00:00:00Z", user: "colinhacks", license: "MIT"}},
+		"bare": {"1.0.0": {time: "2026-01-01T00:00:00Z"}},
+	}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.Publisher != (Publisher{State: "named", Name: "colinhacks"}) || got.Licence != (Licence{State: "stated", Expression: "MIT"}) {
+		t.Errorf("zod = %+v %+v, want colinhacks and MIT", got.Publisher, got.Licence)
+	}
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "bare"})
+	if got.Publisher.State != "not-available" || got.Publisher.Name != "" {
+		t.Errorf("a version with no _npmUser = %+v, want not-available", got.Publisher)
+	}
+}
+
+func TestLookupNamesTheAttestedRepositoryForPipAndNoAttestationWhenTheIndexHoldsNone(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z", provenance: "wrong/sdist"},
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "octo/demo", metadata: "Metadata-Version: 2.4\nLicense-Expression: Apache-2.0\n\n"},
+		{name: "demo-2.0-py3-none-any.whl", upload: "2026-02-01T00:00:00Z", provenance: "null", metadata: "Metadata-Version: 2.1\nLicense: BSD\n\n"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+	if got.Publisher != (Publisher{State: "named", Name: "octo/demo"}) || got.Licence != (Licence{State: "stated", Expression: "Apache-2.0"}) {
+		t.Errorf("1.0 = %+v %+v, want octo/demo from the wheel and Apache-2.0", got.Publisher, got.Licence)
+	}
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.Version != "2.0" || got.Publisher != (Publisher{State: "no-attestation"}) || got.Licence != (Licence{State: "stated", Expression: "BSD"}) {
+		t.Errorf("2.0 = %+v, want no-attestation and BSD", got)
+	}
+}
+
+func TestLookupSaysNotAvailableWhenTheIndexDoesNotAnswerNeverNoAttestation(t *testing.T) {
+	index := &fakeIndex{provenanceStatus: http.StatusInternalServerError, files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "octo/demo"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupFound || got.Publisher.State != "not-available" {
+		t.Errorf("a failed provenance read = %+v, want found with the publisher not-available", got)
+	}
+	if got.Licence.State != "not-available" {
+		t.Errorf("an index serving no core metadata = %+v, want the licence not-available", got.Licence)
+	}
+
+	index.files[0].provenance = ""
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.Publisher.State != "not-available" {
+		t.Errorf("a page without the provenance key = %+v, want not-available", got.Publisher)
+	}
+
+	down, _ := newLookupService(t, nil, nil)
+	down.SetPip(nil, &pip.Client{Index: unroutable + "/simple"})
+	got = lookup(t, down, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
+		t.Errorf("an index that does not answer = %+v, want every fact not-available", got)
+	}
+}
+
+func TestLookupSaysNotStatedForAVersionWithNoLicence(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"bare": {"1.0.0": {time: "2026-01-01T00:00:00Z", user: "a"}}}}
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "null", metadata: "Metadata-Version: 2.1\nName: demo\n\n"},
+	}}
+	svc, _ := newLookupService(t, reg, index)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "bare"}); got.Licence != (Licence{State: "not-stated"}) {
+		t.Errorf("npm = %+v, want not-stated", got.Licence)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.Licence != (Licence{State: "not-stated"}) {
+		t.Errorf("pip = %+v, want not-stated", got.Licence)
+	}
+}
+
+func TestLookupKeepsRegistryTextsPrintableAndCut(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"loud": {"1.0.0": {
+		time:    "2026-01-01T00:00:00Z",
+		user:    "a\x1b[31mb\u202e" + strings.Repeat("u", 300),
+		license: "MIT\nOR\u200b" + strings.Repeat("L", 500),
+	}}}}
+	svc, _ := newLookupService(t, reg, nil)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "loud"})
+	for _, text := range []string{got.Publisher.Name, got.Licence.Expression} {
+		for _, r := range text {
+			if r < 0x20 || r == 0x7f || r == '\u202e' || r == '\u200b' {
+				t.Errorf("%q keeps the control or format character %U", text[:20], r)
+			}
+		}
+	}
+	if n := len([]rune(got.Publisher.Name)); n > 103 || !strings.HasPrefix(got.Publisher.Name, "a[31mb") {
+		t.Errorf("publisher = %d runes %q, want at most 100 and the dots", n, got.Publisher.Name[:10])
+	}
+	if n := len([]rune(got.Licence.Expression)); n > 203 || !strings.HasPrefix(got.Licence.Expression, "MIT OR") {
+		t.Errorf("licence = %d runes %q, want at most 200 and the dots", n, got.Licence.Expression[:10])
+	}
+}
+
+// blockingJob holds the queue until release closes.
+type blockingJob struct{ started, release chan struct{} }
+
+func (j blockingJob) Kind() string { return "analysis" }
+
+func (j blockingJob) Run(ctx context.Context, _ func(Event)) error {
+	close(j.started)
+	select {
+	case <-j.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func TestLookupAnswersALookupWhileAnAnalysisRuns(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {"1.0.0": {time: "2026-01-01T00:00:00Z"}}}}
+	svc, _ := newLookupService(t, reg, nil)
+	job := blockingJob{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(job.release)
+	if _, err := svc.queue.Submit(job); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-job.started
+
+	done := make(chan Lookup, 1)
+	go func() {
+		got, _ := svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if got.State != LookupFound {
+			t.Errorf("lookup = %+v, want found", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lookup waited behind the running analysis")
+	}
+}
+
+func TestLookupRunsAtMostTheResolveParallelismOfLookupsAtOnce(t *testing.T) {
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	arrived := make(chan struct{}, 16)
+	release := make(chan struct{})
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{}}
+	for i := range 5 {
+		reg.packages[fmt.Sprintf("p%d", i)] = map[string]npmVersion{"1.0.0": {time: "2026-01-01T00:00:00Z"}}
+	}
+	reg.hold = func(*http.Request) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		mu.Unlock()
+		arrived <- struct{}{}
+		<-release
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}
+	svc, st := newLookupService(t, reg, nil)
+	set := st.Settings()
+	set.ResolveParallelism = 2
+	if err := st.UseSettings(set); err != nil {
+		t.Fatalf("UseSettings: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([]Lookup, 5)
+	for i := range 5 {
+		wg.Go(func() {
+			results[i], _ = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: fmt.Sprintf("p%d", i)})
+		})
+	}
+	<-arrived
+	<-arrived
+	// A third request would arrive here if the bound did not hold.
+	time.Sleep(200 * time.Millisecond)
+	mu.Lock()
+	seen := most
+	mu.Unlock()
+	close(release)
+	wg.Wait()
+	if seen != 2 {
+		t.Errorf("%d lookups reached the registry at once, want 2", seen)
+	}
+	for i, got := range results {
+		if got.State != LookupFound {
+			t.Errorf("lookup %d = %+v, want found", i, got)
+		}
+	}
+}
+
+func TestLookupStopsALookupAfterItsTimeWithNotAvailable(t *testing.T) {
+	reg := &fakeRegistry{
+		packages: map[string]map[string]npmVersion{"slow": {"1.0.0": {time: "2026-01-01T00:00:00Z"}}},
+		hold:     func(r *http.Request) { <-r.Context().Done() },
+	}
+	index := &fakeIndex{holdProvenance: true, files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "octo/demo"},
+	}}
+	svc, _ := newLookupService(t, reg, index)
+	svc.lookupLimit = 100 * time.Millisecond
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "slow"})
+	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
+		t.Errorf("a registry past the time = %+v, want not-available", got)
+	}
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupFound || got.Version != "1.0" || got.Publisher.State != "not-available" {
+		t.Errorf("a provenance past the time = %+v, want found 1.0 with the publisher not-available", got)
+	}
+}
+
+func TestAcceptedVersionsHoldsTheAgeAndTheNamedMajor(t *testing.T) {
+	dates := map[string]time.Time{
+		"1.0.0": time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		"2.0.0": time.Date(2026, 5, 30, 0, 0, 0, 0, time.UTC),
+	}
+	published := func(v string) (time.Time, bool) { t, ok := dates[v]; return t, ok }
+	cut := time.Date(2026, 5, 18, 0, 0, 0, 0, time.UTC)
+	taken, majors, tooNew := acceptedVersions(store.NPM, []string{"2.0.0", "1.0.0", "0.9.0"}, published, cut, "")
+	if taken != "1.0.0" || strings.Join(majors, " ") != "1.0.0" || tooNew {
+		t.Errorf("a name alone = %q %v %v, want 1.0.0, a version with no date left out", taken, majors, tooNew)
+	}
+	taken, _, tooNew = acceptedVersions(store.NPM, []string{"2.0.0"}, published, cut, "")
+	if taken != "" || !tooNew {
+		t.Errorf("a name whose every release is young = %q %v, want none taken and too new", taken, tooNew)
+	}
+	taken, _, tooNew = acceptedVersions(store.NPM, []string{"2.0.0", "1.0.0"}, published, cut, "2.0.0")
+	if taken != "" || !tooNew {
+		t.Errorf("a named young version alone in its major = %q %v, want none taken and too new", taken, tooNew)
+	}
+}

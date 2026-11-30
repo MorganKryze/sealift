@@ -51,6 +51,7 @@ type VersionMeta struct {
 	Engines          Engines                    `json:"engines"`
 	Scripts          map[string]json.RawMessage `json:"scripts"`
 	PeerDependencies map[string]string          `json:"peerDependencies"`
+	License          json.RawMessage            `json:"license"`
 	NPMUser          struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
@@ -69,6 +70,22 @@ func (v VersionMeta) HasInstallScript() bool {
 		}
 	}
 	return false
+}
+
+// Licence returns the licence the version states: the string, or the type
+// of the old {type, url} object. It returns "" when the version states none.
+func (v VersionMeta) Licence() string {
+	var s string
+	if json.Unmarshal(v.License, &s) == nil {
+		return s
+	}
+	var old struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(v.License, &old) == nil {
+		return old.Type
+	}
+	return ""
 }
 
 // HasProvenance reports whether the registry lists attestations for the version.

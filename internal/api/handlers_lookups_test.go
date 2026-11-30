@@ -1,0 +1,166 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/internal/tools"
+	"github.com/MorganKryze/sealift/npm"
+)
+
+// hostLog records the host of every request a client sends.
+type hostLog struct {
+	mu    sync.Mutex
+	hosts []string
+}
+
+func (l *hostLog) RoundTrip(r *http.Request) (*http.Response, error) {
+	l.mu.Lock()
+	l.hosts = append(l.hosts, r.URL.Host)
+	l.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// newLookupServer serves the API with an npm registry on httptest that
+// holds zod 3.0.0, published long before any minimum release age.
+func newLookupServer(t *testing.T) (*httptest.Server, *hostLog, string) {
+	t.Helper()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/zod" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"zod","versions":{"3.0.0":{"version":"3.0.0","license":"MIT","_npmUser":{"name":"colinhacks"}}},"time":{"3.0.0":"2021-05-01T00:00:00Z"}}`)
+	}))
+	t.Cleanup(registry.Close)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	seedToolsReady(t, st)
+	q := jobs.NewQueue(nil)
+	tm := tools.NewManager(st, &http.Client{Timeout: time.Second}, nil)
+	tm.GitHubAPI = unroutable
+	tm.NPMRegistry = unroutable
+	hosts := &hostLog{}
+	svc := jobs.NewService(st, q, tm, fakePnpm{}, fakeTrivy{}, &npm.Client{Registry: registry.URL, HTTP: &http.Client{Transport: hosts}, Attempts: 1})
+	srv := httptest.NewServer(Routes(NewHandlers(st, svc, tm), testStatic()))
+	t.Cleanup(srv.Close)
+	t.Cleanup(q.Close)
+	u, _ := url.Parse(registry.URL)
+	return srv, hosts, u.Host
+}
+
+func postLookup(t *testing.T, srv *httptest.Server, body string) (int, map[string]any) {
+	t.Helper()
+	resp, err := http.Post(srv.URL+"/api/lookups", "application/json", bytes.NewBufferString(body))
+	if err != nil {
+		t.Fatalf("POST /api/lookups: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	data, _ := io.ReadAll(resp.Body)
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("decode %s: %v", data, err)
+	}
+	return resp.StatusCode, out
+}
+
+func TestLookupPackageAnswersALookup(t *testing.T) {
+	srv, _, _ := newLookupServer(t)
+	status, got := postLookup(t, srv, `{"ecosystem":"npm","name":"zod"}`)
+	if status != http.StatusOK {
+		t.Fatalf("status %d, body %v", status, got)
+	}
+	want := map[string]any{
+		"name": "zod", "ecosystem": "npm", "state": "found", "version": "3.0.0", "accepted": "3.0.0",
+		"published": "2021-05-01T00:00:00Z",
+		"publisher": map[string]any{"state": "named", "name": "colinhacks"},
+		"licence":   map[string]any{"state": "stated", "expression": "MIT"},
+		"majors":    []any{"3.0.0"},
+	}
+	for k, v := range want {
+		if g, _ := json.Marshal(got[k]); string(g) != mustJSON(t, v) {
+			t.Errorf("%s = %s, want %s", k, g, mustJSON(t, v))
+		}
+	}
+	if _, ok := got["rule"]; ok {
+		t.Errorf("a found lookup carries a rule: %v", got["rule"])
+	}
+
+	status, got = postLookup(t, srv, `{"ecosystem":"npm","name":"../zod"}`)
+	if status != http.StatusOK || got["state"] != "malformed" || !strings.HasPrefix(got["rule"].(string), "An npm name") {
+		t.Errorf("a malformed name = %d %v, want 200 malformed with its rule", status, got)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestLookupPackageRefusesAnEcosystemOtherThanNpmOrPipWithItsCause(t *testing.T) {
+	srv, hosts, _ := newLookupServer(t)
+	for _, body := range []string{`{"ecosystem":"cargo","name":"serde"}`, `{"name":"zod"}`} {
+		status, got := postLookup(t, srv, body)
+		if status != http.StatusBadRequest || !strings.Contains(got["detail"].(string), "npm or pip") {
+			t.Errorf("%s = %d %v, want 400 naming npm or pip", body, status, got)
+		}
+	}
+	if len(hosts.hosts) != 0 {
+		t.Errorf("the registry got %d requests, want 0", len(hosts.hosts))
+	}
+}
+
+func TestLookupPackageAnswers404ForAnUnknownProject(t *testing.T) {
+	srv, hosts, _ := newLookupServer(t)
+	status, got := postLookup(t, srv, `{"ecosystem":"npm","project":"no-such-project","name":"zod"}`)
+	if status != http.StatusNotFound {
+		t.Errorf("status %d %v, want 404", status, got)
+	}
+	if len(hosts.hosts) != 0 {
+		t.Errorf("the registry got %d requests, want 0", len(hosts.hosts))
+	}
+}
+
+func TestLookupPackageSendsLookupsToTheConfiguredRegistryOnly(t *testing.T) {
+	srv, hosts, registry := newLookupServer(t)
+	for _, name := range []string{"zod", "evil.example/zod", "@evil.example/../x", "http://evil.example/x"} {
+		postLookup(t, srv, `{"ecosystem":"npm","name":`+mustJSON(t, name)+`}`)
+	}
+	hosts.mu.Lock()
+	defer hosts.mu.Unlock()
+	if len(hosts.hosts) != 1 || hosts.hosts[0] != registry {
+		t.Errorf("requests went to %v, want one to %s", hosts.hosts, registry)
+	}
+}
+
+func TestLookupPackageKeepsTheContractsVersion1(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift\n  version: \"1\"\n") {
+		t.Error("api/openapi.yaml no longer says version \"1\"")
+	}
+	if !strings.Contains(spec, "\n  /lookups:\n    post:\n      operationId: lookupPackage\n") {
+		t.Error("api/openapi.yaml has no POST /lookups")
+	}
+}

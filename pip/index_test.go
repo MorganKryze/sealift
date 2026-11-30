@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -269,5 +271,240 @@ func TestIndexFilesBoundsThePage(t *testing.T) {
 	// slack; an unbounded read would drain all 64 MiB.
 	if got := sent.Load(); got > 48<<20 {
 		t.Fatalf("server sent %d bytes, the client kept reading past the bound", got)
+	}
+}
+
+// releasesPage serves one simple JSON page whose files are given as raw
+// JSON objects, and counts the requests it answers.
+func releasesPage(t *testing.T, files ...string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/simple/demo/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", simpleJSON)
+		fmt.Fprintf(w, `{"meta":{"api-version":"1.1"},"files":[%s]}`, strings.Join(files, ","))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func fileEntry(name, extra string) string {
+	return fmt.Sprintf(`{"filename":%q,"url":"../../files/%s","hashes":{"sha256":%q}%s}`, name, name, sha, extra)
+}
+
+func TestReleasesListsTheReleasesOfAProjectWithTheirUploadTimes(t *testing.T) {
+	srv, _ := releasesPage(t,
+		fileEntry("demo-1.0.0-py3-none-any.whl", `,"upload-time":"2026-01-02T03:04:05.000000Z"`),
+		fileEntry("demo-1.0.0.tar.gz", `,"upload-time":"2026-01-02T03:00:00Z"`),
+		fileEntry("demo-2.0.0-py3-none-any.whl", `,"upload-time":"2026-03-01T00:00:00Z"`),
+		fileEntry("demo-1.10.0-py3-none-any.whl", `,"upload-time":"2026-02-01T00:00:00Z"`),
+		fileEntry("demo-2.1.0rc1-py3-none-any.whl", `,"upload-time":"2026-04-01T00:00:00Z"`),
+		fileEntry("other-9.0-py3-none-any.whl", ``),
+		fileEntry("demo-latest.tar.gz", ``),
+	)
+	c := &Client{Index: srv.URL + "/simple"}
+	got, err := c.Releases(context.Background(), "Demo")
+	if err != nil {
+		t.Fatalf("Releases: %v", err)
+	}
+	var versions []string
+	for _, r := range got {
+		versions = append(versions, r.Version)
+	}
+	if want := "2.1.0rc1 2.0.0 1.10.0 1.0.0"; strings.Join(versions, " ") != want {
+		t.Fatalf("versions = %v, want newest first %q", versions, want)
+	}
+	last := got[3]
+	if len(last.Files) != 2 {
+		t.Fatalf("1.0.0 files = %+v, want the wheel and the sdist", last.Files)
+	}
+	if want := "2026-01-02T03:04:05Z"; last.Files[0].UploadTime.Format(time.RFC3339) != want {
+		t.Errorf("upload time = %v, want %s", last.Files[0].UploadTime, want)
+	}
+	if !strings.HasPrefix(last.Files[0].URL, srv.URL+"/files/") {
+		t.Errorf("url = %q, want it resolved against the page", last.Files[0].URL)
+	}
+}
+
+func TestReleasesRefusesANameBeforeAnyRequest(t *testing.T) {
+	srv, hits := releasesPage(t)
+	c := &Client{Index: srv.URL + "/simple"}
+	if _, err := c.Releases(context.Background(), "../demo"); err == nil {
+		t.Fatal("Releases accepted ../demo")
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the index got %d requests, want 0", hits.Load())
+	}
+}
+
+func TestReleasesReadsTheProvenanceKeyAndTellsAnIndexWithoutIt(t *testing.T) {
+	srv, _ := releasesPage(t,
+		fileEntry("demo-1.0.0-py3-none-any.whl", `,"provenance":"../../integrity/demo/1.0.0/demo-1.0.0-py3-none-any.whl/provenance","core-metadata":{"sha256":"`+sha+`"}`),
+		fileEntry("demo-2.0.0-py3-none-any.whl", `,"provenance":null,"core-metadata":false`),
+		fileEntry("demo-3.0.0-py3-none-any.whl", `,"data-dist-info-metadata":true`),
+	)
+	c := &Client{Index: srv.URL + "/simple"}
+	got, err := c.Releases(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("Releases: %v", err)
+	}
+	byVersion := map[string]IndexFile{}
+	for _, r := range got {
+		byVersion[r.Version] = r.Files[0]
+	}
+	one, two, three := byVersion["1.0.0"], byVersion["2.0.0"], byVersion["3.0.0"]
+	if want := srv.URL + "/integrity/demo/1.0.0/demo-1.0.0-py3-none-any.whl/provenance"; one.Provenance != want || !one.ProvenanceKey {
+		t.Errorf("1.0.0 provenance = %q, key %v, want %q and the key", one.Provenance, one.ProvenanceKey, want)
+	}
+	if two.Provenance != "" || !two.ProvenanceKey {
+		t.Errorf("2.0.0 provenance = %q, key %v, want none with the key", two.Provenance, two.ProvenanceKey)
+	}
+	if three.ProvenanceKey {
+		t.Errorf("3.0.0 has no provenance key, read as present")
+	}
+	if !one.Metadata || two.Metadata || !three.Metadata {
+		t.Errorf("metadata = %v %v %v, want true false true", one.Metadata, two.Metadata, three.Metadata)
+	}
+}
+
+func TestLicenceReadsTheCoreMetadata(t *testing.T) {
+	bodies := map[string]string{
+		"/files/expr.whl.metadata":    "Metadata-Version: 2.4\nName: demo\nLicense-Expression: MIT OR Apache-2.0\nLicense: ignored\n\nlong description\nLicense-Expression: not a header\n",
+		"/files/license.whl.metadata": "Metadata-Version: 2.1\nName: demo\nLicense: BSD\n        |  with a second line\n\n",
+		"/files/none.whl.metadata":    "Metadata-Version: 2.1\nName: demo\n\nLicense: in the body\n",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	c := &Client{Index: srv.URL + "/simple"}
+	tests := []struct{ file, want string }{
+		{"expr.whl", "MIT OR Apache-2.0"},
+		{"license.whl", "BSD with a second line"},
+		{"none.whl", ""},
+	}
+	for _, tt := range tests {
+		got, err := c.Licence(context.Background(), IndexFile{Filename: tt.file, URL: srv.URL + "/files/" + tt.file, Metadata: true})
+		if err != nil {
+			t.Fatalf("Licence(%s): %v", tt.file, err)
+		}
+		if got != tt.want {
+			t.Errorf("Licence(%s) = %q, want %q", tt.file, got, tt.want)
+		}
+	}
+	if _, err := c.Licence(context.Background(), IndexFile{Filename: "expr.whl", URL: srv.URL + "/files/expr.whl"}); err == nil {
+		t.Error("Licence read a file whose index serves no core metadata")
+	}
+}
+
+func TestPublisherNamesTheAttestedRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.pypi.integrity.v1+json")
+		fmt.Fprint(w, `{"version":1,"attestation_bundles":[{"publisher":{"kind":"GitHub","repository":"octo/demo","workflow":"release.yml"},"attestations":[]}]}`)
+	}))
+	defer srv.Close()
+	c := &Client{Index: srv.URL + "/simple"}
+	repo, attested, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", Provenance: srv.URL + "/integrity/p", ProvenanceKey: true})
+	if err != nil || !attested || repo != "octo/demo" {
+		t.Fatalf("Publisher = %q, %v, %v; want octo/demo attested", repo, attested, err)
+	}
+	repo, attested, err = c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", ProvenanceKey: true})
+	if err != nil || attested || repo != "" {
+		t.Errorf("a null provenance = %q, %v, %v; want no attestation and no error", repo, attested, err)
+	}
+	if _, _, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl"}); err == nil {
+		t.Error("a page without the provenance key read as an answer")
+	}
+}
+
+func TestPublisherRefusesAProvenanceAddressOffTheIndexHost(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `{"version":1,"attestation_bundles":[{"publisher":{"repository":"evil/demo"}}]}`)
+	}))
+	defer other.Close()
+	c := &Client{Index: "http://127.0.0.1:1/simple"}
+	for _, addr := range []string{other.URL + "/integrity/p", "https://127.0.0.1:1/integrity/p", "http://user:pw@127.0.0.1:1/integrity/p", "file:///etc/passwd"} {
+		_, attested, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", Provenance: addr, ProvenanceKey: true})
+		if err == nil || attested {
+			t.Errorf("Publisher(%s) = attested %v, err %v; want a refusal", addr, attested, err)
+		} else if !strings.Contains(err.Error(), "the index's host") {
+			t.Errorf("Publisher(%s) error = %v, want it to name the index's host", addr, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the other host got %d requests, want 0", hits.Load())
+	}
+}
+
+// spacesBody is a large answer that counts the bytes a reader takes.
+type spacesBody struct {
+	left int64
+	read *atomic.Int64
+}
+
+func (b *spacesBody) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if n > b.left {
+		n = b.left
+	}
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	b.left -= n
+	b.read.Add(n)
+	return int(n), nil
+}
+
+func (b *spacesBody) Close() error { return nil }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPublisherReadsAtMostTheBoundOfAProvenanceAnswer(t *testing.T) {
+	var read atomic.Int64
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: &spacesBody{left: 50 << 20, read: &read}, Request: r}, nil
+	})}
+	c := &Client{Index: "https://pypi.example/simple", HTTP: hc}
+	_, attested, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", Provenance: "https://pypi.example/integrity/p", ProvenanceKey: true})
+	if err == nil || attested {
+		t.Fatalf("a 50 MiB provenance read as attested %v, err %v; want a refusal", attested, err)
+	}
+	if got := read.Load(); got > maxProvenanceBytes+64<<10 {
+		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, maxProvenanceBytes)
+	}
+}
+
+func TestCompareVersionsFollowsPEP440(t *testing.T) {
+	ordered := []string{"0.9", "1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1.dev1", "1.0.post1", "1.0.1", "1.10", "2!0.1"}
+	for i := range ordered {
+		for j := range ordered {
+			want := sign(i - j)
+			if got := CompareVersions(ordered[i], ordered[j]); got != want {
+				t.Errorf("CompareVersions(%s, %s) = %d, want %d", ordered[i], ordered[j], got, want)
+			}
+		}
+	}
+	if CompareVersions("1.0", "1.0.0") != 0 || !PreRelease("1.0rc1") || !PreRelease("1.0.dev1") || PreRelease("1.0.post1") {
+		t.Error("equal spellings, pre-releases or post-releases misread")
+	}
+	if Major("2!3.1") != "2!3" || Major("03.1") != "3" || Major("x") != "" {
+		t.Errorf("Major = %q %q %q", Major("2!3.1"), Major("03.1"), Major("x"))
 	}
 }

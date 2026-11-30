@@ -514,6 +514,34 @@ paths:
                 $ref: "#/components/schemas/SigningKey"
         default:
           $ref: "#/components/responses/Problem"
+  /lookups:
+    post:
+      operationId: lookupPackage
+      tags:
+        - lookups
+      summary: Look up the version of a package the instance would take, with its facts
+      description: >-
+        Reads the deployment's npm registry or package index for one package.
+        The name and the version are checked against the ecosystem's rules
+        before any request: a name or version that breaks them answers 200
+        with the state malformed and the rule. A lookup runs outside the job
+        queue, at most the resolve parallelism at once, and stops after 45
+        seconds; a source that does not answer gives not-available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LookupRequest"
+      responses:
+        "200":
+          description: What the registry or the index says of the package
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lookup"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     ProjectId:
@@ -545,6 +573,123 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    LookupRequest:
+      type: object
+      description: One package to look up
+      properties:
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        project:
+          type: string
+          description: >-
+            The project the package would be added to, absent for an add
+            without a project
+        name:
+          type: string
+          description: The package name as typed
+        version:
+          type: string
+          description: >-
+            An exact version; absent for the newest version the instance
+            accepts
+      required:
+        - ecosystem
+        - name
+    Lookup:
+      type: object
+      description: >-
+        What the registry or the index says of a package. The instance
+        accepts the newest release at least the minimum release age old,
+        inside the named version's major, and a pre-release only when named.
+      properties:
+        name:
+          type: string
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        state:
+          type: string
+          description: >-
+            found; unknown when the source has no package of this name, or
+            not the named version; too-new when the named version is younger
+            than the minimum release age; malformed when the name or the
+            version breaks the ecosystem's rule; not-available when the
+            source did not answer in time
+          enum:
+            - found
+            - unknown
+            - too-new
+            - malformed
+            - not-available
+        rule:
+          type: string
+          description: The rule a malformed name or version breaks, present only then
+        version:
+          type: string
+          description: The version taken, or the named one; absent when none is known
+        published:
+          type: string
+          format: date-time
+          description: When the version was published, absent when the source gives no date
+        accepted:
+          type: string
+          description: >-
+            The newest version the instance accepts, inside the named
+            version's major when there is one; absent when it accepts none
+        majors:
+          type: array
+          description: >-
+            The newest accepted version of each major, newest first, at most
+            20
+          items:
+            type: string
+        publisher:
+          $ref: "#/components/schemas/LookupPublisher"
+        licence:
+          $ref: "#/components/schemas/LookupLicence"
+      required:
+        - name
+        - ecosystem
+        - state
+        - publisher
+        - licence
+    LookupPublisher:
+      type: object
+      description: >-
+        For npm, the account the registry names as the version's publisher;
+        for pip, the repository the index's PEP 740 provenance names, as the
+        index says it, with no attestation checked by sealift. no-attestation
+        means the index serves provenance and holds none for the file;
+        not-available means the source did not answer for this fact.
+      properties:
+        state:
+          type: string
+          enum:
+            - named
+            - no-attestation
+            - not-available
+        name:
+          type: string
+          description: Printable characters only, at most 100 and three dots; present when named
+      required:
+        - state
+    LookupLicence:
+      type: object
+      description: >-
+        The licence as the registry states it (npm's license field, the core
+        metadata's License-Expression, else License); not-stated when the
+        version states none, not-available when the source did not answer.
+      properties:
+        state:
+          type: string
+          enum:
+            - stated
+            - not-stated
+            - not-available
+        expression:
+          type: string
+          description: Printable characters only, at most 200 and three dots; present when stated
+      required:
+        - state
     Problem:
       type: object
       description: RFC 9457 Problem Details for HTTP APIs

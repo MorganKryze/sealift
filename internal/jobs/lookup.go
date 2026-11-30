@@ -1,0 +1,428 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/Masterminds/semver/v3"
+
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
+)
+
+// lookupTimeout bounds one lookup, its wait for a slot included.
+const lookupTimeout = 45 * time.Second
+
+const (
+	// maxLookupName and maxLookupVersion bound what a lookup reads before
+	// any request: npm's own limit on a name, and a version longer than any
+	// a registry publishes.
+	maxLookupName    = 214
+	maxLookupVersion = 64
+	// maxMajors bounds the majors a lookup lists.
+	maxMajors = 20
+	// publisherLimit and licenceLimit cut the registry's texts, in runes.
+	publisherLimit = 100
+	licenceLimit   = 200
+)
+
+// ErrLookupRequest reports a lookup that names no known ecosystem, or
+// another one than its project's.
+var ErrLookupRequest = errors.New("jobs: lookup")
+
+// LookupRequest names one package to look up, and the project it would
+// be added to, "" for none.
+type LookupRequest struct {
+	Ecosystem     store.Ecosystem
+	ProjectID     string
+	Name, Version string
+}
+
+// LookupState says what the registry or the index answered.
+type LookupState string
+
+// The states of a lookup.
+const (
+	LookupFound        LookupState = "found"
+	LookupUnknown      LookupState = "unknown"
+	LookupTooNew       LookupState = "too-new"
+	LookupMalformed    LookupState = "malformed"
+	LookupNotAvailable LookupState = "not-available"
+)
+
+// Publisher is who published a version: State is "named",
+// "no-attestation" or "not-available".
+type Publisher struct{ State, Name string }
+
+// Licence is the licence a version states: State is "stated",
+// "not-stated" or "not-available".
+type Licence struct{ State, Expression string }
+
+// Lookup is what the registry or the index says of a package. Version is
+// the version taken, or the named one; Accepted the newest version the
+// instance accepts, inside the named major; Published is RFC 3339 in UTC.
+type Lookup struct {
+	Name, Version, Published, Rule, Accepted string
+	Ecosystem                                store.Ecosystem
+	State                                    LookupState
+	Publisher                                Publisher
+	Licence                                  Licence
+	Majors                                   []string // the newest accepted version of each major, newest first, at most 20
+}
+
+const notAvailable = "not-available"
+
+// lookupSlots bounds the lookups that run at once. The bound is read at
+// each wait, so a change of the resolve parallelism applies to the next.
+type lookupSlots struct {
+	mu   sync.Mutex
+	busy int
+	free chan struct{} // closed when a slot frees, then replaced
+}
+
+func (l *lookupSlots) acquire(ctx context.Context, limit int) error {
+	for {
+		l.mu.Lock()
+		if l.busy < limit {
+			l.busy++
+			l.mu.Unlock()
+			return nil
+		}
+		if l.free == nil {
+			l.free = make(chan struct{})
+		}
+		free := l.free
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-free:
+		}
+	}
+}
+
+func (l *lookupSlots) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.busy--
+	if l.free != nil {
+		close(l.free)
+		l.free = nil
+	}
+}
+
+// Lookup reads the deployment's registry or index for one package, outside
+// the job queue: at most the resolve parallelism of lookups run at once,
+// and each stops after lookupTimeout. The name and the version are checked
+// before any request. A source that does not answer leaves its facts
+// "not-available"; an error means a request the caller must fix: an
+// unknown ecosystem or project.
+func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error) {
+	out := Lookup{
+		Name: req.Name, Version: req.Version, Ecosystem: req.Ecosystem, State: LookupNotAvailable,
+		Publisher: Publisher{State: notAvailable}, Licence: Licence{State: notAvailable},
+	}
+	if req.Ecosystem != store.NPM && req.Ecosystem != store.Pip {
+		return Lookup{}, fmt.Errorf("%w: the ecosystem must be npm or pip", ErrLookupRequest)
+	}
+	if req.ProjectID != "" {
+		project, err := s.store.Project(req.ProjectID)
+		if err != nil {
+			return Lookup{}, err
+		}
+		if project.Ecosystem != req.Ecosystem {
+			return Lookup{}, fmt.Errorf("%w: the project is a %s project, the lookup names %s", ErrLookupRequest, project.Ecosystem, req.Ecosystem)
+		}
+	}
+	if rule := lookupRule(req); rule != "" {
+		out.Name, out.Version = cleanText(req.Name, maxLookupName), cleanText(req.Version, maxLookupVersion)
+		out.State, out.Rule = LookupMalformed, rule
+		return out, nil
+	}
+
+	limit := s.lookupLimit
+	if limit == 0 {
+		limit = lookupTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if s.lookups.acquire(ctx, s.store.Settings().ResolveParallelism) != nil {
+		return out, nil
+	}
+	defer s.lookups.release()
+
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	cut := now().UTC().Add(-time.Duration(s.store.Settings().MinReleaseAgeDays) * 24 * time.Hour)
+	if req.Ecosystem == store.NPM {
+		s.lookupNPM(ctx, req, cut, &out)
+	} else {
+		s.lookupPip(ctx, req, cut, &out)
+	}
+	return out, nil
+}
+
+// lookupRule names the rule a name or a version breaks, or returns "".
+func lookupRule(req LookupRequest) string {
+	if req.Ecosystem == store.NPM {
+		switch {
+		case !npm.ValidName(req.Name):
+			return "An npm name is at most 214 characters: letters, digits, - . _ and ~, with an optional @scope/"
+		case req.Version != "" && (len(req.Version) > maxLookupVersion || !npm.IsExactVersion(req.Version)):
+			return "An npm version is exact, such as 1.2.3, in at most 64 characters"
+		}
+		return ""
+	}
+	switch {
+	case len(req.Name) > maxLookupName || !pip.ValidName(req.Name):
+		return "A PyPI name is at most 214 characters: letters, digits, - . and _, starting and ending with a letter or digit"
+	case req.Version != "" && (len(req.Version) > maxLookupVersion || !pip.IsExactVersion(req.Version)):
+		return "A pip version is exact, such as 1.2.3, with no wildcard or local part, in at most 64 characters"
+	}
+	return ""
+}
+
+func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, cut time.Time, out *Lookup) {
+	p, err := s.reg.Packument(ctx, req.Name)
+	if errors.Is(err, npm.ErrNotFound) {
+		out.State = LookupUnknown
+		return
+	}
+	if err != nil {
+		return
+	}
+	versions := make([]string, 0, len(p.Versions))
+	for v := range p.Versions {
+		versions = append(versions, v)
+	}
+	_, exists := p.Versions[req.Version]
+	if !settle(store.NPM, out, versions, p.Published, cut, req.Version, exists) {
+		return
+	}
+	meta := p.Versions[out.Version]
+	if name := cleanText(meta.NPMUser.Name, publisherLimit); name != "" {
+		out.Publisher = Publisher{State: "named", Name: name}
+	}
+	out.Licence = statedLicence(meta.Licence())
+}
+
+func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Time, out *Lookup) {
+	s.mu.Lock()
+	index := s.index
+	s.mu.Unlock()
+	if index == nil {
+		return
+	}
+	releases, err := index.Releases(ctx, req.Name)
+	if errors.Is(err, pip.ErrNotFound) {
+		out.State = LookupUnknown
+		return
+	}
+	if err != nil {
+		return
+	}
+	named, exists := "", false
+	files := map[string][]pip.IndexFile{}
+	dates := map[string]time.Time{}
+	var versions []string
+	for _, r := range releases {
+		isNamed := req.Version != "" && pip.SameVersion(r.Version, req.Version)
+		if isNamed {
+			named, exists = r.Version, true
+		}
+		// pip installs a release whose every file is yanked only when its
+		// version is pinned.
+		if !isNamed && allYanked(r.Files) {
+			continue
+		}
+		versions = append(versions, r.Version)
+		files[r.Version] = r.Files
+		if t, ok := firstUpload(r.Files); ok {
+			dates[r.Version] = t
+		}
+	}
+	if req.Version != "" && !exists {
+		named = req.Version
+	}
+	published := func(v string) (time.Time, bool) { t, ok := dates[v]; return t, ok }
+	if !settle(store.Pip, out, versions, published, cut, named, exists) {
+		return
+	}
+	chosen := files[out.Version]
+	slices.SortStableFunc(chosen, func(a, b pip.IndexFile) int { return boolOrder(isWheel(b), isWheel(a)) })
+	if repo, attested, err := index.Publisher(ctx, chosen[0]); err == nil {
+		out.Publisher = Publisher{State: "no-attestation"}
+		if attested {
+			out.Publisher = Publisher{State: "named", Name: cleanText(repo, publisherLimit)}
+		}
+	}
+	for _, f := range chosen {
+		if f.Metadata {
+			if licence, err := index.Licence(ctx, f); err == nil {
+				out.Licence = statedLicence(licence)
+			}
+			break
+		}
+	}
+}
+
+// settle sets the state, the version, its date, the accepted version and
+// the majors of a lookup, and reports whether the version's facts are to
+// be read: when it is found or too new.
+func settle(eco store.Ecosystem, out *Lookup, versions []string, published func(string) (time.Time, bool), cut time.Time, named string, exists bool) bool {
+	taken, majors, tooNew := acceptedVersions(eco, versions, published, cut, named)
+	out.Majors, out.Accepted = majors, taken
+	switch {
+	case named == "" && taken != "":
+		out.State, out.Version = LookupFound, taken
+	case named == "" && tooNew:
+		out.State = LookupTooNew
+		return false
+	case named == "":
+		return false
+	case !exists:
+		out.State = LookupUnknown
+		return false
+	case taken == named:
+		out.State = LookupFound
+	case tooNew:
+		out.State, out.Version = LookupTooNew, named
+	default:
+		return false
+	}
+	if t, ok := published(out.Version); ok {
+		out.Published = t.UTC().Format(time.RFC3339)
+	}
+	return true
+}
+
+func statedLicence(expression string) Licence {
+	if text := cleanText(expression, licenceLimit); text != "" {
+		return Licence{State: "stated", Expression: text}
+	}
+	return Licence{State: "not-stated"}
+}
+
+// acceptedVersions applies the age rule to versions: a version is
+// accepted when its date is known and at least the age old (published at
+// or before cut), and a pre-release only when it is the named one. With
+// no name, taken is the newest accepted version; with one, the named
+// version when accepted, else the newest accepted inside its major, and
+// tooNew reports a named version published after cut or, with no name,
+// releases all published after cut. majors holds the newest accepted
+// release of each major, newest first, at most 20.
+func acceptedVersions(eco store.Ecosystem, versions []string, published func(string) (time.Time, bool), cut time.Time, named string) (taken string, majors []string, tooNew bool) {
+	rules := versionRulesOf(eco)
+	var sorted []string
+	for _, v := range versions {
+		if rules.valid(v) {
+			sorted = append(sorted, v)
+		}
+	}
+	slices.SortFunc(sorted, func(a, b string) int { return rules.compare(b, a) })
+	namedMajor := ""
+	if named != "" && rules.valid(named) {
+		namedMajor = rules.major(named)
+	}
+	seen := map[string]bool{}
+	for _, v := range sorted {
+		date, ok := published(v)
+		young := ok && date.After(cut)
+		if young && (v == named || named == "" && !rules.pre(v)) {
+			tooNew = true
+		}
+		if !ok || date.After(cut) || (rules.pre(v) && v != named) {
+			continue
+		}
+		if v == named {
+			taken = v
+		}
+		if rules.pre(v) {
+			continue
+		}
+		major := rules.major(v)
+		if taken == "" && (named == "" || major == namedMajor) {
+			taken = v
+		}
+		if !seen[major] && len(majors) < maxMajors {
+			seen[major] = true
+			majors = append(majors, v)
+		}
+	}
+	if named == "" && taken != "" {
+		tooNew = false
+	}
+	return taken, majors, tooNew
+}
+
+// versionRules orders and classifies the versions of one ecosystem.
+type versionRules struct {
+	valid   func(string) bool
+	compare func(a, b string) int
+	pre     func(string) bool
+	major   func(string) string
+}
+
+func versionRulesOf(eco store.Ecosystem) versionRules {
+	if eco == store.Pip {
+		return versionRules{valid: pip.IsExactVersion, compare: pip.CompareVersions, pre: pip.PreRelease, major: pip.Major}
+	}
+	parse := func(v string) *semver.Version {
+		parsed, err := semver.StrictNewVersion(v)
+		if err != nil {
+			return nil
+		}
+		return parsed
+	}
+	return versionRules{
+		valid:   func(v string) bool { return parse(v) != nil },
+		compare: func(a, b string) int { return parse(a).Compare(parse(b)) },
+		pre:     func(v string) bool { return parse(v).Prerelease() != "" },
+		major:   func(v string) string { return strconv.FormatUint(parse(v).Major(), 10) },
+	}
+}
+
+func allYanked(files []pip.IndexFile) bool {
+	for _, f := range files {
+		if !f.Yanked {
+			return false
+		}
+	}
+	return true
+}
+
+// firstUpload is the earliest upload time of a release's files: the
+// release's date. A release with no dated file has none.
+func firstUpload(files []pip.IndexFile) (time.Time, bool) {
+	var first time.Time
+	for _, f := range files {
+		if !f.UploadTime.IsZero() && (first.IsZero() || f.UploadTime.Before(first)) {
+			first = f.UploadTime
+		}
+	}
+	return first, !first.IsZero()
+}
+
+func isWheel(f pip.IndexFile) bool {
+	_, err := pip.ParseWheelName(f.Filename)
+	return err == nil
+}
+
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
+}

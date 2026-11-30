@@ -65,6 +65,75 @@ func (e EventKind) Valid() bool {
 	}
 }
 
+// Defines values for LookupState.
+const (
+	LookupStateFound        LookupState = "found"
+	LookupStateMalformed    LookupState = "malformed"
+	LookupStateNotAvailable LookupState = "not-available"
+	LookupStateTooNew       LookupState = "too-new"
+	LookupStateUnknown      LookupState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LookupState enum.
+func (e LookupState) Valid() bool {
+	switch e {
+	case LookupStateFound:
+		return true
+	case LookupStateMalformed:
+		return true
+	case LookupStateNotAvailable:
+		return true
+	case LookupStateTooNew:
+		return true
+	case LookupStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LookupLicenceState.
+const (
+	LookupLicenceStateNotAvailable LookupLicenceState = "not-available"
+	LookupLicenceStateNotStated    LookupLicenceState = "not-stated"
+	LookupLicenceStateStated       LookupLicenceState = "stated"
+)
+
+// Valid indicates whether the value is a known member of the LookupLicenceState enum.
+func (e LookupLicenceState) Valid() bool {
+	switch e {
+	case LookupLicenceStateNotAvailable:
+		return true
+	case LookupLicenceStateNotStated:
+		return true
+	case LookupLicenceStateStated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LookupPublisherState.
+const (
+	LookupPublisherStateNamed         LookupPublisherState = "named"
+	LookupPublisherStateNoAttestation LookupPublisherState = "no-attestation"
+	LookupPublisherStateNotAvailable  LookupPublisherState = "not-available"
+)
+
+// Valid indicates whether the value is a known member of the LookupPublisherState enum.
+func (e LookupPublisherState) Valid() bool {
+	switch e {
+	case LookupPublisherStateNamed:
+		return true
+	case LookupPublisherStateNoAttestation:
+		return true
+	case LookupPublisherStateNotAvailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PipBlockingKind.
 const (
 	HashMismatch   PipBlockingKind = "hash-mismatch"
@@ -485,6 +554,75 @@ type LogData struct {
 	Line string `json:"line"`
 }
 
+// Lookup What the registry or the index says of a package. The instance accepts the newest release at least the minimum release age old, inside the named version's major, and a pre-release only when named.
+type Lookup struct {
+	// Accepted The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none
+	Accepted *string `json:"accepted,omitempty"`
+
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// Licence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
+	Licence LookupLicence `json:"licence"`
+
+	// Majors The newest accepted version of each major, newest first, at most 20
+	Majors *[]string `json:"majors,omitempty"`
+	Name   string    `json:"name"`
+
+	// Published When the version was published, absent when the source gives no date
+	Published *time.Time `json:"published,omitempty"`
+
+	// Publisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
+	Publisher LookupPublisher `json:"publisher"`
+
+	// Rule The rule a malformed name or version breaks, present only then
+	Rule *string `json:"rule,omitempty"`
+
+	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+	State LookupState `json:"state"`
+
+	// Version The version taken, or the named one; absent when none is known
+	Version *string `json:"version,omitempty"`
+}
+
+// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+type LookupState string
+
+// LookupLicence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
+type LookupLicence struct {
+	// Expression Printable characters only, at most 200 and three dots; present when stated
+	Expression *string            `json:"expression,omitempty"`
+	State      LookupLicenceState `json:"state"`
+}
+
+// LookupLicenceState defines model for LookupLicence.State.
+type LookupLicenceState string
+
+// LookupPublisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
+type LookupPublisher struct {
+	// Name Printable characters only, at most 100 and three dots; present when named
+	Name  *string              `json:"name,omitempty"`
+	State LookupPublisherState `json:"state"`
+}
+
+// LookupPublisherState defines model for LookupPublisher.State.
+type LookupPublisherState string
+
+// LookupRequest One package to look up
+type LookupRequest struct {
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// Name The package name as typed
+	Name string `json:"name"`
+
+	// Project The project the package would be added to, absent for an add without a project
+	Project *string `json:"project,omitempty"`
+
+	// Version An exact version; absent for the newest version the instance accepts
+	Version *string `json:"version,omitempty"`
+}
+
 // PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 type PipAnalysisResult struct {
 	// Advisories What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date.
@@ -883,6 +1021,9 @@ type CreateProjectMultipartBody struct {
 	Requirements *[]openapi_types.File `json:"requirements,omitempty"`
 }
 
+// LookupPackageJSONRequestBody defines body for LookupPackage for application/json ContentType.
+type LookupPackageJSONRequestBody = LookupRequest
+
 // CreateProjectMultipartRequestBody defines body for CreateProject for multipart/form-data ContentType.
 type CreateProjectMultipartRequestBody CreateProjectMultipartBody
 
@@ -1043,6 +1184,9 @@ type ServerInterface interface {
 	// WatchJob Server-sent events of the running job
 	// (GET /jobs/current/events)
 	WatchJob(w http.ResponseWriter, r *http.Request)
+	// LookupPackage Look up the version of a package the instance would take, with its facts
+	// (POST /lookups)
+	LookupPackage(w http.ResponseWriter, r *http.Request)
 	// ListProjects List projects with their last analysis and export
 	// (GET /projects)
 	ListProjects(w http.ResponseWriter, r *http.Request, params ListProjectsParams)
@@ -1141,6 +1285,20 @@ func (siw *ServerInterfaceWrapper) WatchJob(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.WatchJob(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LookupPackage operation middleware
+func (siw *ServerInterfaceWrapper) LookupPackage(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LookupPackage(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1820,6 +1978,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance", wrapper.GetInstance)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance/logo", wrapper.GetInstanceLogo)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/signing-key", wrapper.GetSigningKey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/lookups", wrapper.LookupPackage)
 
 	return m
 }
@@ -2011,6 +2170,45 @@ type WatchJobdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response WatchJobdefaultApplicationProblemPlusJSONResponse) VisitWatchJobResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupPackageRequestObject struct {
+	Body *LookupPackageJSONRequestBody
+}
+
+type LookupPackageResponseObject interface {
+	VisitLookupPackageResponse(w http.ResponseWriter) error
+}
+
+type LookupPackage200JSONResponse Lookup
+
+func (response LookupPackage200JSONResponse) VisitLookupPackageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupPackagedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response LookupPackagedefaultApplicationProblemPlusJSONResponse) VisitLookupPackageResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -2730,6 +2928,9 @@ type StrictServerInterface interface {
 	// WatchJob Server-sent events of the running job
 	// (GET /jobs/current/events)
 	WatchJob(ctx context.Context, request WatchJobRequestObject) (WatchJobResponseObject, error)
+	// LookupPackage Look up the version of a package the instance would take, with its facts
+	// (POST /lookups)
+	LookupPackage(ctx context.Context, request LookupPackageRequestObject) (LookupPackageResponseObject, error)
 	// ListProjects List projects with their last analysis and export
 	// (GET /projects)
 	ListProjects(ctx context.Context, request ListProjectsRequestObject) (ListProjectsResponseObject, error)
@@ -2890,6 +3091,37 @@ func (sh *strictHandler) WatchJob(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(WatchJobResponseObject); ok {
 		if err := validResponse.VisitWatchJobResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LookupPackage operation middleware
+func (sh *strictHandler) LookupPackage(w http.ResponseWriter, r *http.Request) {
+	var request LookupPackageRequestObject
+
+	var body LookupPackageJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.LookupPackage(ctx, request.(LookupPackageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LookupPackage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LookupPackageResponseObject); ok {
+		if err := validResponse.VisitLookupPackageResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

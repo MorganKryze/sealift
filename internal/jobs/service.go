@@ -120,6 +120,13 @@ type Service struct {
 	// afterNewDir, when set by a test, runs once a queued job has its
 	// directory and before the service tracks it.
 	afterNewDir func()
+
+	// lookups bounds the lookups that run at once (see Lookup). now, the
+	// clock of their age rule, and lookupLimit, their time bound, are set
+	// by tests; time.Now and lookupTimeout apply when they are not.
+	lookups     lookupSlots
+	now         func() time.Time
+	lookupLimit time.Duration
 }
 
 // NewService builds a Service and registers it as the queue's finalize
