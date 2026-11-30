@@ -135,7 +135,7 @@ function Ids({ ids }: { ids: string[] }) {
 }
 
 /** Every CVE the review leaves, one row per dependency and version, worst first, with the fix or the reason it was carried. */
-export function CvesLeft({ left }: { left: SignedReview["left"] }) {
+export function CvesLeft({ left, kept = [] }: { left: SignedReview["left"]; kept?: SignedReview["kept"] }) {
   const rows = leftRows(left)
   const unknown = rows.some((r) => r.counts[4] > 0)
   const shown = SEVERITIES.filter((s) => s !== "unknown" || unknown)
@@ -212,6 +212,12 @@ export function CvesLeft({ left }: { left: SignedReview["left"] }) {
                     {r.reasons.map((reason) => (
                       <Reason key={reason} text={reason} />
                     ))}
+                    {r.reasons.length === 0 && kept.some((k) => k.name === r.dependency) ? (
+                      <span className="inline-flex items-center gap-1.5 text-[13px] text-muted">
+                        <Columns2 aria-hidden="true" className="size-3.5 flex-none" />
+                        Kept on its major
+                      </span>
+                    ) : null}
                   </td>
                 </tr>
               </tbody>
@@ -223,7 +229,7 @@ export function CvesLeft({ left }: { left: SignedReview["left"] }) {
   )
 }
 
-/** Each major jump with its family, its packages from and to, and its reason in full. */
+/** Each major jump with its family, its package count and its reason in full; Changes lists the packages. */
 export function Jumps({ jumps }: { jumps: SignedReview["jumps"] }) {
   return (
     <Block tone="info" icon={<ChevronsUp aria-hidden="true" className="size-4 flex-none text-info" />} heading={<>{"Major jumps, carried with "}<b className="font-semibold">{plural(jumps.length, "reason")}</b></>} after={<Term id="major-jump" />}>
@@ -233,13 +239,6 @@ export function Jumps({ jumps }: { jumps: SignedReview["jumps"] }) {
             <div className="min-w-0">
               <p className="font-semibold text-ink [overflow-wrap:anywhere]">{j.family ?? j.packages[0]?.name}</p>
               <p className="text-xs text-muted">{plural(j.packages.length, "package")}</p>
-              <ul className="mt-1.5 grid gap-0.5">
-                {j.packages.map((p) => (
-                  <li key={p.name} className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
-                    <span className="text-ink-2 [overflow-wrap:anywhere]">{p.name}</span> <From from={p.from} to={p.to} />
-                  </li>
-                ))}
-              </ul>
             </div>
             <Reason text={j.reason} />
           </li>
@@ -270,7 +269,7 @@ export function Yanked({ yanked }: { yanked: NonNullable<SignedReview["yanked"]>
   )
 }
 
-function Group({ icon, count, one, many, head, rows }: { icon: ReactNode; count: number; one: string; many: string; head?: string[]; rows?: ReactNode[] }) {
+function Group({ icon, count, one, many, head, rows, aside }: { icon: ReactNode; count: number; one: string; many: string; head?: string[]; rows?: ReactNode[]; aside?: ReactNode }) {
   const [open, setOpen] = useState(false)
   const id = useId()
   const bodyId = useId()
@@ -283,6 +282,7 @@ function Group({ icon, count, one, many, head, rows }: { icon: ReactNode; count:
           <b className="font-semibold text-ink">{plural(count, "package")}</b>
           {` ${count === 1 ? one : many}`}
         </h3>
+        {aside ? <span className="ml-auto text-[13px] text-muted">{aside}</span> : null}
       </div>
       {listed && head ? (
         <div className="overflow-x-auto px-4 pb-3">
@@ -315,6 +315,32 @@ const td = "border-b border-rule py-1.5 pr-4 align-top [overflow-wrap:anywhere]"
 export function Changes({ review }: { review: SignedReview }) {
   return (
     <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">
+      {review.jumps.length > 0 ? (
+        <Group
+          icon={<ChevronsUp aria-hidden="true" className="size-4 flex-none text-info" />}
+          count={review.jumps.reduce((n, j) => n + j.packages.length, 0)}
+          one="on a major jump"
+          many="on a major jump"
+          aside={`in ${plural(review.jumps.length, "family", "families")}`}
+          head={["Package", "Version"]}
+          rows={review.jumps.flatMap((j, i) => [
+            <tr key={`family-${i}`}>
+              <th scope="rowgroup" colSpan={2} className={cn(td, "pt-3 text-left font-normal text-muted")}>
+                <b className="font-semibold text-ink">{j.family ?? j.packages[0]?.name}</b>
+                {` · ${plural(j.packages.length, "package")}`}
+              </th>
+            </tr>,
+            ...j.packages.map((p) => (
+              <tr key={`${i}-${p.name}`}>
+                <td className={cn(td, "text-ink")}>{p.name}</td>
+                <td className={td}>
+                  <From from={p.from} to={p.to} />
+                </td>
+              </tr>
+            )),
+          ])}
+        />
+      ) : null}
       <Group
         icon={<ArrowUpRight aria-hidden="true" className="size-4 flex-none text-ink-2" />}
         count={review.updates.length}

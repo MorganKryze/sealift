@@ -197,7 +197,7 @@ describe("Report", () => {
     expect(text(rows[0])).toContain("CVE-2024-1039")
   })
 
-  it("lists each jump with its family, its moves and its reason in full", () => {
+  it("lists each jump with its family, its package count and its reason in full", () => {
     const long = (n: number) => `${n} ${"r".repeat(296)}`
     const jumps: Signed["jumps"] = [
       { family: "React 19", packages: [{ name: "react", from: "18.3.1", to: "19.2.0" }, { name: "react-dom", from: "18.3.1", to: "19.2.0" }], reason: long(1) },
@@ -209,11 +209,48 @@ describe("Report", () => {
     expect(entries).toHaveLength(12)
     expect(text(entries[0])).toContain("React 19")
     expect(text(entries[0])).toContain("2 packages")
-    expect(text(entries[0])).toContain("react 18.3.1 to 19.2.0")
+    expect(text(entries[0])).not.toContain("18.3.1")
     expect(text(entries[0])).toContain(long(1))
     expect(text(entries[11])).toContain("lone-10")
     expect(text(entries[11])).toContain(long(12))
     expect(text(block("Result").querySelector("[data-band]"))).toContain("1,300 packages in Nexus")
+  })
+
+  it("groups the packages on a major jump by family first in Changes", () => {
+    const jumps: Signed["jumps"] = [
+      { family: "React 19", packages: [{ name: "react", from: "18.3.1", to: "19.2.0" }, { name: "react-dom", from: "18.3.1", to: "19.2.0" }], reason: "Moved in PR #508" },
+      { packages: [{ name: "uuid", from: "9.0.1", to: "13.0.0" }], reason: "Only v4 ids" },
+    ]
+    render(<Report report={report({ review: { ...report().review, signed: signed({ jumps }) } })} />)
+    const changes = block("Changes")
+    const group = within(changes).getByRole("heading", { name: "3 packages on a major jump" }).closest("section") as HTMLElement
+    expect(changes.querySelector("section")).toBe(group)
+    expect(text(group)).toContain("in 2 families")
+    const rows = within(group).getAllByRole("row").map((r) => [...r.children].map(text).join(" "))
+    expect(rows).toEqual(["Package Version", "React 19 · 2 packages", "react 18.3.1 to 19.2.0", "react-dom 18.3.1 to 19.2.0", "uuid · 1 package", "uuid 9.0.1 to 13.0.0"])
+  })
+
+  it("draws no major jump group when nothing jumped", () => {
+    render(<Report report={report()} />)
+    expect(within(block("Changes")).queryByRole("heading", { name: /on a major jump/ })).toBeNull()
+  })
+
+  it("says Kept on its major on a left CVE row the review kept on its major", () => {
+    render(<Report report={report()} />)
+    const kept = document.querySelector('[data-dependency="webpack-dev-server@4.15.2"]') as HTMLElement
+    expect(text(kept)).toContain("Kept on its major")
+    const carried = document.querySelector('[data-dependency="html-minifier@4.0.0"]') as HTMLElement
+    expect(text(carried)).not.toContain("Kept on its major")
+  })
+
+  it("draws the Major jumps figure in the jump colour once something jumped", () => {
+    const { unmount } = render(<Report report={report()} />)
+    const last = () => within(within(block("Result")).getAllByRole("table")[0]).getAllByRole("cell").at(-1)
+    expect(last()).not.toHaveClass("text-info")
+    unmount()
+    const figures = { updated: 1, cvesBefore: [0, 0, 0, 0, 0], cvesAfter: [0, 0, 0, 0, 0], carried: 0, jumps: 15 }
+    render(<Report report={report({ review: { ...report().review, figures } })} />)
+    expect(last()).toHaveClass("text-info")
   })
 
   it("groups the changes with their counts and no Left column", () => {

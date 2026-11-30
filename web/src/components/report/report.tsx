@@ -112,7 +112,7 @@ function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["fig
                 </td>
               )
             })}
-            <td className={cn(td, "border-l border-rule text-[19px] font-semibold text-ink tabular-nums")}>{COUNT.format(figures.jumps)}</td>
+            <td className={cn(td, "border-l border-rule text-[19px] font-semibold tabular-nums", figures.jumps > 0 ? "text-info" : "text-ink")}>{COUNT.format(figures.jumps)}</td>
           </tr>
         </tbody>
       </table>
@@ -211,7 +211,7 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
           <ReviewAbsent review={report.review} />
         </div>
         {report.missing.length > 0 ? <MissingPackages missing={report.missing} ecosystem={report.ecosystem} /> : null}
-        {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} /> : null}
+        {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} kept={signed.kept} /> : null}
         {signed && signed.jumps.length > 0 ? <Jumps jumps={signed.jumps} /> : null}
         {signed && signed.yanked.length > 0 ? <Yanked yanked={signed.yanked} /> : null}
       </Section>
