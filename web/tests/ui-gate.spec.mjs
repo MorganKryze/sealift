@@ -298,7 +298,7 @@ import { test, expect } from "@playwright/test"
 import AxeBuilder from "@axe-core/playwright"
 
 import { IMPORT, startImportFixtures } from "./import-fixtures.mjs"
-import { REPORT, seedReports } from "./report-fixtures.mjs"
+import { AUDIT, REPORT, seedReports } from "./report-fixtures.mjs"
 
 const GATE = new URL("./gate/", import.meta.url)
 for (const name of existsSync(GATE) ? readdirSync(GATE).filter((f) => f.endsWith(".mjs")).sort() : []) {
@@ -673,7 +673,7 @@ for (const state of UI.answers) {
   }
 }
 
-for (const route of [...IMPORT.routes, ...REPORT.routes]) {
+for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
   for (const width of route.widths ?? UI.widths) {
     for (const theme of UI.themes) {
       const label = route.path + (route.name ? ` ${route.name}` : "") + (route.hold ? " loading" : "") + (route.open ? ` ${route.open.name}` : "")
@@ -736,9 +736,22 @@ for (const route of [...IMPORT.routes, ...REPORT.routes]) {
               }
             }
             if (route.hover) await p.getByRole(route.hover.role, { name: route.hover.name, exact: true }).hover()
+            if (route.focus) await p.getByRole(route.focus.role, { name: route.focus.name, exact: true }).focus()
+            if (route.scroll) await p.evaluate((part) => window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * part), route.scroll)
           },
           extra: async (p) => {
             const violations = await p.evaluate(() => window.__violations)
+            // A table whose head and foot must stay in view while its rows scroll under the 52 px top bar.
+            const unstuck = route.sticky
+              ? await p.evaluate(() => {
+                  const head = document.querySelector("thead").getBoundingClientRect()
+                  const foot = document.querySelector("tfoot").getBoundingClientRect()
+                  return [
+                    ...(Math.abs(head.top - 52) > 1 ? [`thead: its top sits at ${Math.round(head.top)} px, not under the 52 px top bar`] : []),
+                    ...(Math.abs(foot.bottom - window.innerHeight) > 1 ? [`tfoot: its bottom sits at ${Math.round(foot.bottom)} px, not at the window's ${window.innerHeight}`] : []),
+                  ]
+                })
+              : []
             const shown = await p.evaluate((selector) =>
               [...document.querySelectorAll(selector)]
                 .filter((b) => b.getBoundingClientRect().width > 0 && b.querySelector(":scope > .sr-only").getBoundingClientRect().width > 1)
@@ -746,6 +759,7 @@ for (const route of [...IMPORT.routes, ...REPORT.routes]) {
             release()
             return [
               ...stray,
+              ...unstuck.map((u) => `${where} · ${u}`),
               ...violations.map((v) => `${where} · content security policy: ${v}`),
               ...shown.map((t) => `${where} · button "${t}": the hidden label is visible, so the stylesheet lacks .sr-only`),
             ]
@@ -788,7 +802,7 @@ const PHONE = {
     { path: "/update", ready: "3 checks to fix first", file: fileAt("billing-api/package.json") },
   ],
   // `columns` names blocks that must keep a readable width: a fixed grid squeezed them to nothing, and the text then ran over its neighbours inside the row, which the overflow check cannot see.
-  import: [{ path: "/import", user: "alice", ready: "Not imported yet", columns: { selector: "#content li > div:first-child", min: 200 } }, ...REPORT.phone],
+  import: [{ path: "/import", user: "alice", ready: "Not imported yet", columns: { selector: "#content li > div:first-child", min: 200 } }, ...REPORT.phone, ...AUDIT.phone],
 }
 
 for (const route of [...PHONE.collection.map((r) => ({ ...r, role: "collection" })), ...PHONE.import.map((r) => ({ ...r, role: "import" }))]) {

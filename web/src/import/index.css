@@ -4,6 +4,7 @@
 @source "./";
 @source "../components/import";
 @source "../components/report";
+@source "../components/audit";
 @source "../components/home";
 @source "../components/copy-control.tsx";
 @source "../components/job-progress.tsx";

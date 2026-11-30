@@ -60,23 +60,27 @@ function crossingReview(review) {
   return { updated: review.updates.length + jumps, cvesBefore: review.cves.before, ...(review.cves.after ? { cvesAfter: review.cves.after } : {}), carried, jumps }
 }
 
-function importOf({ id, user, project, ecosystem = "npm", file, packages, review, size, sealedAt }) {
+// An import as the store writes it. A 0.8.0 import keeps the review's figures only, a 0.7.0 one reads no crossing, and a
+// refusal at the signature reads nothing of the manifest.
+function importOf({ id, user, project, ecosystem = "npm", file, packages, review, size, sealedAt, outcome = "complete", version = "0.9.0" }) {
   const createdAt = iso(id)
   const root = ecosystem === "pip" ? "packages/pip/" : "packages/npm/"
-  const folder = `${createdAt.slice(0, 10)}-${project}/`
+  const folder = `${createdAt.slice(0, 10)}-${project ?? file.replace(/\.tar\.gz$/, "")}/`
   const archiveKey = `${root}${folder}${file}`
   const archiveSha = sha(`report-${id}`)
   const n = (state) => packages.filter((p) => p.state === state).length
+  const refused = outcome === "refused"
+  const keeps = version === "0.9.0" && !refused && review
   const report = {
-    outcome: "complete", reason: "", unencrypted: false, importVersion: "0.9.0",
-    archive: { file, sha256: archiveSha, size },
-    toolVersion: "0.9.0", analysisId: "20261120T083000Z",
+    outcome, reason: refused ? "the manifest's signature does not verify with the trusted key" : "", unencrypted: false, importVersion: version,
+    archive: { file, sha256: refused ? "" : archiveSha, size: refused ? 0 : size },
+    toolVersion: refused ? "" : version, analysisId: "20261120T083000Z",
     ...(ecosystem === "pip" ? { ecosystem: "pip" } : {}),
     target: ecosystem === "pip" ? { os: "linux", cpu: "x86_64", libc: "", node: "", pnpmVer: "", python: "3.11.2", glibc: "2.28" } : { os: "linux", cpu: "x64", libc: "glibc", node: "22.17.1", pnpmVer: "12.3.4" },
     nexus: { url: "http://127.0.0.1:18093", repository: ecosystem === "pip" ? "pypi-internal" : "npm-internal" },
-    counts: { published: n("published"), present: n("present"), failed: 0 },
-    packages, archiveChecked: true, publicKeySha256: sha(`report-key-${user}`),
-    crossing: { project, sealedAt, packages: packages.length, review: crossingReview(review) },
+    counts: { published: n("published"), present: n("present"), failed: n("failed") },
+    packages, archiveChecked: !refused, publicKeySha256: sha(`report-key-${user}`),
+    ...(project && !refused ? { crossing: { project, sealedAt, packages: packages.length, ...(review ? { review: crossingReview(review) } : {}) } } : {}),
   }
   const queuedAt = later(createdAt, 0)
   return {
@@ -86,10 +90,10 @@ function importOf({ id, user, project, ecosystem = "npm", file, packages, review
       manifest: { key: `${root}${folder}manifest.json`, etag: `"${sha(`${archiveKey}m`).slice(0, 32)}"`, size: 4_200 },
       signature: { key: `${root}${folder}manifest.json.sig`, etag: `"${sha(`${archiveKey}s`).slice(0, 32)}"`, size: 64 },
       expectedSha256: archiveSha,
-      attempts: [{ n: 1, status: "ended", queuedAt, startedAt: later(queuedAt, 1), endedAt: later(queuedAt, 11), outcome: "complete", report, removal: { removed: true, reason: "" } }],
-      kept: { review: true, carried: carriedOf(review) },
+      attempts: [{ n: 1, status: "ended", queuedAt, startedAt: later(queuedAt, 1), endedAt: later(queuedAt, 11), outcome, report, ...(outcome === "complete" ? { removal: { removed: true, reason: "" } } : {}) }],
+      ...(keeps ? { kept: { review: true, carried: carriedOf(review) } } : {}),
     },
-    review: { project, ...review },
+    review: keeps ? { project, ...review } : undefined,
     archiveSha,
   }
 }
@@ -199,12 +203,49 @@ const worst = () => {
   })
 }
 
+const failing = (total, failed) =>
+  npmPackages(total, 0).map((p, i) => (i < failed ? { ...p, state: "failed", reason: "Nexus answered 502", kind: "nexus" } : p))
+
+const smallReview = (i) => ({
+  cveDatabase: "2026-11-20",
+  cves: { before: vec(i % 3, 5 + (i % 7), 9, 2, i % 9 === 4 ? 3 : 0), after: vec(0, 1 + (i % 2), 3 + (i % 11 === 6 ? 12 : 0), 1, i % 9 === 4 ? 1 : 0) },
+  updates: [], kept: [],
+  jumps: i % 4 === 0 ? [family("React 19", [["react", "18.3.1", "19.2.0"], ["react-dom", "18.3.1", "19.2.0"]], "The new router needs React 19. On staging since 14 Nov, no regression in the kiosk flows.")] : [],
+  left: i % 3 === 0 ? [{ dependency: "xlsx", version: "0.18.5", id: "CVE-2023-30533", severity: "HIGH", package: "xlsx", fixedIn: "", reason: "We only parse spreadsheets our own export writes. SheetJS ships its fixed versions outside the npm registry." }] : [],
+  unchanged: 10,
+})
+
+// November: every result, by four users besides the reports above, with a record shaped as 0.7.0 and one as 0.8.0 wrote them.
+const november = () => [
+  importOf({ id: "20261118T101500Z-e0000011", user: "ines.haddad", project: "search-indexer", file: "search-indexer-2026-11-18.tar.gz", size: 4_200_000, sealedAt: "2026-11-17T16:00:00Z", packages: npmPackages(412, 20), review: smallReview(1) }),
+  importOf({ id: "20261117T141000Z-e0000012", user: "karim.benali", project: "admin-console", file: "admin-console-2026-11-17.tar.gz", size: 9_100_000, sealedAt: "2026-11-16T16:00:00Z", packages: failing(860, 3), review: smallReview(4), outcome: "incomplete" }),
+  importOf({ id: "20261116T093000Z-e0000013", user: "karim.benali", file: "pdf-renderer-2026-11-16.tar.gz", size: 1_000_000, packages: [], outcome: "refused" }),
+  importOf({ id: "20261112T110000Z-e0000014", user: "m.lefevre-ext", project: "docs-site", file: "docs-site-2026-11-12.tar.gz", size: 2_000_000, sealedAt: "2026-11-11T16:00:00Z", packages: npmPackages(318, 0).map((p, i) => (i < 40 ? p : { ...p, state: "pending" })), review: smallReview(2), outcome: "cancelled" }),
+  importOf({ id: "20261111T080000Z-e0000015", user: "m.lefevre-ext", project: "data-pipeline", ecosystem: "pip", file: "data-pipeline-2026-11-11.tar.gz", size: 3_000_000, sealedAt: "2026-11-10T16:00:00Z", packages: npmPackages(150, 0).map((p, i) => (i < 90 ? p : { ...p, state: "failed", reason: "interrupted", kind: "interrupted" })), review: smallReview(5), outcome: "interrupted" }),
+  importOf({ id: "20261125T120000Z-e0000016", user: "ines.haddad", file: "warehouse-scanner.tar.gz", size: 600_000, packages: npmPackages(88, 0), version: "0.7.0" }),
+  importOf({ id: "20261128T120000Z-e0000017", user: "ines.haddad", project: "kiosk-ui", file: "kiosk-ui-2026-11-28.tar.gz", size: 19_640_000, sealedAt: "2026-11-27T16:00:00Z", packages: npmPackages(1107, 40), review: smallReview(0), version: "0.8.0" }),
+]
+
+// July: 60 imports, the longest names and a 58-character username among them; August holds none.
+const july = () =>
+  Array.from({ length: 60 }, (_, i) => {
+    const day = String(2 + (i % 26)).padStart(2, "0")
+    const stamp = `202607${day}T${String(9 + (i % 5)).padStart(2, "0")}${String(i % 60).padStart(2, "0")}00Z-f00000${String(i).padStart(2, "0")}`
+    const user = ["lea.martin", "ines.haddad", "karim.benali", "m.lefevre-ext", LONG_USER][i % 5]
+    const project = ["customer-onboarding-document-verification-service", "web-portal", "Charset_Normalizer-mirror", "search-indexer"][i % 4]
+    const outcome = i % 10 === 3 ? "incomplete" : i % 10 === 7 ? "refused" : "complete"
+    return importOf({
+      id: stamp, user, project: outcome === "refused" ? undefined : project, file: outcome === "refused" && i === 7 ? LONG_FILE : `${project}-2026-07-${day}.tar.gz`, size: 1_000_000 + i,
+      sealedAt: `2026-07-${day}T06:00:00Z`, packages: outcome === "incomplete" ? failing(12 + i, 2) : outcome === "refused" ? [] : npmPackages(12 + i, 2), review: outcome === "refused" ? undefined : smallReview(i), outcome,
+    })
+  })
+
 /** Writes every report's record and kept review under the data directory, as the store keeps them. */
 export function seedReports(data) {
-  for (const { record, review } of [usual(), quiet(), loaded(), worst()]) {
+  for (const { record, review } of [usual(), quiet(), loaded(), worst(), ...november(), ...july()]) {
     const folder = join(data, "imports", record.user, record.id)
     mkdirSync(folder, { recursive: true })
-    writeFileSync(join(folder, "review.json"), `${JSON.stringify(review)}\n`, { mode: 0o600 })
+    if (review) writeFileSync(join(folder, "review.json"), `${JSON.stringify(review)}\n`, { mode: 0o600 })
     writeFileSync(join(folder, "import.json"), `${JSON.stringify(record, null, 2)}\n`)
   }
 }
@@ -241,4 +282,24 @@ export const REPORT = {
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 40", opens: { role: "button", name: "Show fewer" } } },
   ],
   phone: [{ path: WORST, user: "bob", ready: "Integrity" }],
+}
+
+const monthName = (d) => new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }).format(d)
+const now = new Date()
+const NOVEMBER = "/audit?month=2026-11"
+const USUAL_CROSSING = /^web-portal · 26 Nov/
+
+// The audit, read by bob. The current month's state visits the bare address, whatever the run's month holds; the others
+// sit in fixed months: November with every result, August empty, July with 60 imports.
+export const AUDIT = {
+  routes: [
+    { path: "/audit", user: "bob", name: "now", ready: "Export CSV", hover: { role: "button", name: monthName(new Date(now.getFullYear(), now.getMonth() + 1, 1)) } },
+    { path: NOVEMBER, user: "bob", name: "hover", ready: "warehouse-scanner.tar.gz", hover: { role: "link", name: USUAL_CROSSING } },
+    { path: NOVEMBER, user: "bob", name: "focus", ready: "warehouse-scanner.tar.gz", widths: [1024], focus: { role: "link", name: USUAL_CROSSING } },
+    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
+    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "1 known CVE", said: "Dev dependency, runs at build time on our own HTML" } },
+    { path: "/audit?month=2026-08", user: "bob", ready: "Nothing crossed this month" },
+    { path: "/audit?month=2026-07", user: "bob", name: "scrolled", ready: "Export CSV", scroll: 0.5, sticky: true },
+  ],
+  phone: [{ path: NOVEMBER, user: "bob", ready: "2 major jumps, carried CVEs not recorded" }],
 }

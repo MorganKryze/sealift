@@ -55,18 +55,19 @@ afterEach(() => {
 })
 
 describe("the import side's frame", () => {
-  it("lists Home and Imports, Instance at the bottom and the user's initials", async () => {
+  it("lists Home, Imports and Audit, Instance at the bottom and the user's initials", async () => {
     await renderInstance()
     const list = within(places()).getByRole("list")
     expect(within(list).getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Home", "/"],
       ["Imports", "/imports"],
+      ["Audit", "/audit"],
     ])
     const links = within(places()).getAllByRole("link")
-    expect(links.map((l) => l.textContent)).toEqual(["Home", "Imports", "Instance"])
-    expect(links[2]).toHaveAttribute("href", "/instance")
-    expect(links[2]).toHaveAttribute("aria-current", "page")
-    expect(list).not.toContainElement(links[2])
+    expect(links.map((l) => l.textContent)).toEqual(["Home", "Imports", "Audit", "Instance"])
+    expect(links[3]).toHaveAttribute("href", "/instance")
+    expect(links[3]).toHaveAttribute("aria-current", "page")
+    expect(list).not.toContainElement(links[3])
     expect(within(places()).getByText("LM")).toBeInTheDocument()
     expect(within(places()).getByText("Signed in as lea.martin")).toBeInTheDocument()
   })
