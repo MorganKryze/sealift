@@ -105,8 +105,8 @@ When a screen changes, re-read the pages that describe it, since they quote its 
 | Imports (import service) | `docs/importing.md`, `docs/air-gap.md` |
 | Import: the queue, Check, publishing, Cancel, the causes and Done (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/troubleshooting.md`, `lab/README.md` |
 | Instance (import service) | `docs/importing.md`, `docs/air-gap.md` |
-| An import's report (import service) | `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
-| Audit and its CSV (import service) | `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
+| An import's report (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
+| Audit and its CSV (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
 
 Retake the screenshots in `docs/assets/` from a fresh volume, analysing the project in [Getting started](docs/getting-started.md), so the numbers on them match the text.
 
