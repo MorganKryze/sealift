@@ -752,6 +752,31 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
                   ]
                 })
               : []
+            // Text boxes of two head cells that intersect: a total too wide for its column prints over its neighbour, which neither the overflow check nor axe sees.
+            const crossed = route.path.startsWith("/audit") && width >= 640
+              ? await p.evaluate(() => {
+                  const boxes = [...document.querySelectorAll("thead th")].map((th) => {
+                    const rects = []
+                    const walker = document.createTreeWalker(th, NodeFilter.SHOW_TEXT)
+                    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                      // Text kept for assistive technology sits in a 1 px clip, yet its range still spans its full width.
+                      if (!node.textContent.trim() || node.parentElement.closest(".sr-only")) continue
+                      const range = document.createRange()
+                      range.selectNodeContents(node)
+                      rects.push(...[...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1))
+                    }
+                    return { name: th.innerText.replace(/\s+/g, " ").trim(), rects }
+                  })
+                  const found = []
+                  for (let i = 0; i < boxes.length; i++) {
+                    for (let j = i + 1; j < boxes.length; j++) {
+                      const hit = boxes[i].rects.some((a) => boxes[j].rects.some((b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5))
+                      if (hit) found.push(`thead: "${boxes[i].name}" and "${boxes[j].name}" overlap`)
+                    }
+                  }
+                  return found
+                })
+              : []
             const shown = await p.evaluate((selector) =>
               [...document.querySelectorAll(selector)]
                 .filter((b) => b.getBoundingClientRect().width > 0 && b.querySelector(":scope > .sr-only").getBoundingClientRect().width > 1)
@@ -760,6 +785,7 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
             return [
               ...stray,
               ...unstuck.map((u) => `${where} · ${u}`),
+              ...crossed.map((c) => `${where} · ${c}`),
               ...violations.map((v) => `${where} · content security policy: ${v}`),
               ...shown.map((t) => `${where} · button "${t}": the hidden label is visible, so the stylesheet lacks .sr-only`),
             ]

@@ -292,12 +292,16 @@ describe("the audit", () => {
     expect(table().querySelector("tfoot")).toHaveClass("sticky")
   })
 
-  it("keeps each severity's total in the head on one line past a phone, so the marks share a baseline", async () => {
+  it("keeps each severity's mark on one line and lets a moved total wrap under it", async () => {
     await open("/audit?month=2026-11")
     await screen.findByRole("link", { name: "web-portal · 26 Nov" })
     const heads = [...table().querySelectorAll("thead tr:nth-child(2) th")]
     expect(heads).toHaveLength(4)
-    for (const th of heads) expect(th.querySelector("span.mt-1 > span")).toHaveClass("sm:whitespace-nowrap")
+    for (const th of heads) {
+      expect(th.firstElementChild).toHaveClass("whitespace-nowrap")
+      expect(th.querySelector("span.mt-1 > span")).toHaveClass("flex-wrap")
+      expect(th.querySelector("span.mt-1 > span")).not.toHaveClass("sm:flex-nowrap")
+    }
   })
 
   it("puts Audit in the Offline places", async () => {
