@@ -413,3 +413,42 @@ func TestCountsThePackagesInNexusAndKeepsNoPackageForTheAudit(t *testing.T) {
 		}
 	}
 }
+
+// plantNaming writes a complete record in alice's folder at id whose fields
+// are changed by change.
+func plantNaming(t *testing.T, root, id string, change func(*Import)) {
+	t.Helper()
+	at, err := time.Parse(idLayout, id[:len(idLayout)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp := Import{FormatVersion: FormatVersion, ID: id, User: "alice", CreatedAt: at,
+		Archive: testArchiveObject, Manifest: testManifestObject, Signature: &testSignatureObject, Attempts: []Attempt{}}
+	change(&imp)
+	b, err := json.Marshal(imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantBytes(t, root, "alice", id, recordFile, b)
+}
+
+func TestLeavesOutARecordNamingAnotherUserIDOrFormat(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	good := idAt(at, 0)
+	plantNaming(t, root, good, func(*Import) {})
+	plantNaming(t, root, idAt(at, 1), func(i *Import) { i.User = "bob" })
+	plantNaming(t, root, idAt(at, 2), func(i *Import) { i.ID = idAt(at, 9) })
+	plantNaming(t, root, idAt(at, 3), func(i *Import) { i.FormatVersion = FormatVersion + 1 })
+	imps, more, damaged, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || more != 0 {
+		t.Fatalf("Range = more %d, %v", more, err)
+	}
+	if got := idsOf(imps); len(got) != 1 || got[0] != "alice/"+good {
+		t.Errorf("Range listed %v, want only %s", got, good)
+	}
+	if damaged < 2 {
+		t.Errorf("damaged = %d, want the other id and the other format counted", damaged)
+	}
+}
