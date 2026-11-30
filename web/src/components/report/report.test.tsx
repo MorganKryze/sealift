@@ -341,7 +341,7 @@ describe("Report", () => {
     const jumps = [{ family: "<i>fam</i>", packages: [{ name: "b", from: "1.0.0", to: "2.0.0" }], reason: evil }]
     const { container } = render(<Report report={report({ review: { ...report().review, signed: signed({ left, jumps }) } })} />)
     expect(container.querySelector("img, b:not([class]), i")).toBeNull()
-    expect(screen.getAllByText(new RegExp(evil.replace(/[()]/g, "\\$&")))).toHaveLength(2)
+    expect(screen.getAllByText(new RegExp(evil.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toHaveLength(2)
   })
 
   it("reads the report again every 5 s while queued or running", () => {
