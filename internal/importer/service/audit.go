@@ -18,7 +18,7 @@ func (h *Handlers) GetAudit(_ context.Context, req GetAuditRequestObject) (GetAu
 	if !from.Before(to) || to.Sub(from) > maxAuditSpan {
 		return GetAuditdefaultApplicationProblemPlusJSONResponse{StatusCode: 400, Body: newProblem(400, "Bad request", "the range must be a start before an end, at most 32 days apart")}, nil
 	}
-	imps, more, err := h.store.Range(from, to, imports.MaxAuditImports)
+	imps, more, damaged, err := h.store.Range(from, to, imports.MaxAuditImports)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func (h *Handlers) GetAudit(_ context.Context, req GetAuditRequestObject) (GetAu
 	if err != nil {
 		return nil, err
 	}
-	out := Audit{From: from, To: to, Imports: make([]AuditRow, 0, len(imps)), More: more, Total: total, Oldest: oldest}
+	out := Audit{From: from, To: to, Imports: make([]AuditRow, 0, len(imps)), More: more, Damaged: damaged, Total: total, Oldest: oldest}
 	for _, imp := range imps {
 		out.Imports = append(out.Imports, auditRowOf(imp))
 	}

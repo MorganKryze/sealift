@@ -1243,6 +1243,9 @@ components:
         more:
           type: integer
           description: The imports of the range left out past the first 1,000
+        damaged:
+          type: integer
+          description: The records of the range the service could not read, left out of imports and logged
         total:
           type: integer
           description: The imports the instance holds, in every range
@@ -1255,6 +1258,7 @@ components:
         - to
         - imports
         - more
+        - damaged
         - total
     AuditRow:
       type: object

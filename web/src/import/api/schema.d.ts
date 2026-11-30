@@ -566,6 +566,8 @@ export interface components {
             imports: components["schemas"]["AuditRow"][];
             /** @description The imports of the range left out past the first 1,000 */
             more: number;
+            /** @description The records of the range the service could not read, left out of imports and logged */
+            damaged: number;
             /** @description The imports the instance holds, in every range */
             total: number;
             /**

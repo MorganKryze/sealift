@@ -301,7 +301,9 @@ type Attempt struct {
 
 // Audit defines model for Audit.
 type Audit struct {
-	From time.Time `json:"from"`
+	// Damaged The records of the range the service could not read, left out of imports and logged
+	Damaged int       `json:"damaged"`
+	From    time.Time `json:"from"`
 
 	// Imports Every user's imports created in the range, newest first, at most 1,000
 	Imports []AuditRow `json:"imports"`

@@ -851,3 +851,18 @@ func TestShowsAnotherUserNoInternalTextOfARefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswersADamagedRecordAsNoImport(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete))))
+	if err := os.WriteFile(filepath.Join(r.root, "alice", id1, "import.json"), []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "no import has this address") {
+		t.Errorf("a damaged record answers %d %s, want the not-found answer", rec.Code, rec.Body)
+	}
+	if !strings.Contains(r.logs.String(), "could not read an import") {
+		t.Errorf("no log line for the damaged record:\n%s", r.logs.String())
+	}
+}

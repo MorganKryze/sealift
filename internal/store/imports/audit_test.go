@@ -116,7 +116,7 @@ func TestListsEveryUsersImportsCreatedInTheRangeNewestFirst(t *testing.T) {
 	plantComplete(t, root, "carol", idAt(december, 0))
 	plantComplete(t, root, "carol", idAt(november.Add(-time.Second), 0))
 
-	imps, more, err := s.Range(november, december, MaxAuditImports)
+	imps, more, _, err := s.Range(november, december, MaxAuditImports)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestListsEveryUsersImportsCreatedInTheRangeNewestFirst(t *testing.T) {
 		t.Errorf("Range = %v, more %d, want %v, more 0", got, more, want)
 	}
 	for range 5 {
-		again, _, err := s.Range(november, december, MaxAuditImports)
+		again, _, _, err := s.Range(november, december, MaxAuditImports)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,12 +158,13 @@ func TestReadsNoRecordOutsideTheRange(t *testing.T) {
 	var imps []Import
 	var more int
 	var err error
-	opened := pipesOpened([]string{before, after}, func() { imps, more, err = s.Range(november, december, MaxAuditImports) })
+	var damaged int
+	opened := pipesOpened([]string{before, after}, func() { imps, more, damaged, err = s.Range(november, december, MaxAuditImports) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(imps) != 1 || more != 0 {
-		t.Errorf("Range = %v, more %d, want alice's one import", idsOf(imps), more)
+	if len(imps) != 1 || more != 0 || damaged != 1 {
+		t.Errorf("Range = %v, more %d, damaged %d, want alice's one import and bob's damaged one", idsOf(imps), more, damaged)
 	}
 	if len(opened) > 0 {
 		t.Errorf("Range opened %v, records outside the range", opened)
@@ -205,7 +206,7 @@ func TestAnswersAtMost1000ImportsWithTheCountOfTheRestAndReadsNoKeptReview(t *te
 	var imps []Import
 	var more int
 	var err error
-	opened := pipesOpened([]string{oldest, review}, func() { imps, more, err = s.Range(november, december, MaxAuditImports) })
+	opened := pipesOpened([]string{oldest, review}, func() { imps, more, _, err = s.Range(november, december, MaxAuditImports) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,14 +234,14 @@ func TestListsA070RecordInItsMonth(t *testing.T) {
 		t.Fatal(err)
 	}
 	month := time.Date(created.Year(), created.Month(), 1, 0, 0, 0, 0, time.UTC)
-	imps, more, err := s.Range(month, month.AddDate(0, 1, 0), MaxAuditImports)
+	imps, more, _, err := s.Range(month, month.AddDate(0, 1, 0), MaxAuditImports)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(imps) != 1 || imps[0].ID != id || more != 0 {
 		t.Errorf("Range = %v, more %d, want the 0.7.0 record %s", idsOf(imps), more, id)
 	}
-	if imps, _, _ := s.Range(month.AddDate(0, 1, 0), month.AddDate(0, 2, 0), MaxAuditImports); len(imps) != 0 {
+	if imps, _, _, _ := s.Range(month.AddDate(0, 1, 0), month.AddDate(0, 2, 0), MaxAuditImports); len(imps) != 0 {
 		t.Errorf("the next month lists %v", idsOf(imps))
 	}
 }
@@ -309,11 +310,97 @@ func TestLeavesTheStoreFreeBetweenTheRecordsARangeReads(t *testing.T) {
 	// Range logs this record between the reads of the others.
 	plantBytes(t, root, "bob", idAt(day.Add(90*time.Second), 0), recordFile, []byte("{damaged"))
 
-	imps, _, err := s.Range(november, december, MaxAuditImports)
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(imps) != 3 || len(probe.free) != 1 || !probe.free[0] {
 		t.Errorf("Range answered %d imports, lock free at each line it logged: %v; want 3 imports and the lock free between records", len(imps), probe.free)
+	}
+}
+
+func TestReadsNoRecordWhileHoldingTheStore(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	id := idAt(time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC), 0)
+	plantComplete(t, root, "alice", id)
+	pipe := filepath.Join(root, "alice", id, recordFile)
+	plantPipe(t, pipe)
+
+	type answer struct {
+		imps          []Import
+		more, damaged int
+		err           error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		imps, more, damaged, err := s.Range(november, december, MaxAuditImports)
+		done <- answer{imps, more, damaged, err}
+	}()
+	// The pipe opens for a writer only once Range waits on it to read.
+	var w *os.File
+	for deadline := time.Now().Add(5 * time.Second); w == nil; {
+		f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			w = f
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Range never opened the record")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	free := s.mu.TryLock()
+	if free {
+		s.mu.Unlock()
+	}
+	if _, err := w.WriteString("{damaged"); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	got := <-done
+	if !free {
+		t.Error("Range held the store's lock while it read a record")
+	}
+	if got.err != nil || len(got.imps) != 0 || got.damaged != 1 {
+		t.Errorf("Range = %v, damaged %d, %v; want no import and one damaged", idsOf(got.imps), got.damaged, got.err)
+	}
+	if !strings.Contains(logs.String(), "skipping a damaged import") {
+		t.Errorf("Range logged no damaged record:\n%s", logs)
+	}
+}
+
+func TestReadsNoPackageNameOrNoteForTheAudit(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	id := idAt(at, 0)
+	imp := Import{
+		FormatVersion: FormatVersion, ID: id, User: "alice", CreatedAt: at,
+		Archive: testArchiveObject, Manifest: testManifestObject, Signature: &testSignatureObject,
+		Attempts: []Attempt{{N: 1, Status: StatusEnded, QueuedAt: &at, EndedAt: &at, Outcome: importer.OutcomeIncomplete,
+			Report: importer.Report{Outcome: importer.OutcomeIncomplete, Packages: []importer.Result{
+				{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Published, Note: "uploaded"},
+				{Name: "a", Version: "1.0.0", File: "a-1.0.0.tgz", State: importer.Failed, Reason: "not reached"},
+				{Name: "b", Version: "1.0.0", File: "b-1.0.0.tgz", State: importer.Failed, Kind: importer.KindNexus, Reason: "nexus said 500 at https://nexus.internal/x"},
+			}}}},
+	}
+	b, err := json.Marshal(imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantBytes(t, root, "alice", id, recordFile, b)
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %v, %v", idsOf(imps), err)
+	}
+	got := imps[0].Attempts[0].Report.Packages
+	want := []importer.Result{
+		{File: "left-pad-1.3.0.tgz", State: importer.Published},
+		{File: "a-1.0.0.tgz", State: importer.Failed, Reason: "not reached"},
+		{File: "b-1.0.0.tgz", State: importer.Failed, Kind: importer.KindNexus},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("Range read the packages %+v, want only their file, state, kind and an interruption's reason %+v", got, want)
 	}
 }

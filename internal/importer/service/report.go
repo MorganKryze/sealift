@@ -16,7 +16,7 @@ import (
 var lowerHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // noImport is the one answer of every report address that names no import:
-// unknown, removed, or with a user or an id that cannot be one.
+// unknown, removed, unreadable, or with a user or an id that cannot be one.
 func noImport() GetReportdefaultApplicationProblemPlusJSONResponse {
 	return GetReportdefaultApplicationProblemPlusJSONResponse{StatusCode: 404, Body: newProblem(404, "Not found", "no import has this address")}
 }
@@ -33,7 +33,9 @@ func (h *Handlers) GetReport(_ context.Context, req GetReportRequestObject) (Get
 		return noImport(), nil
 	}
 	if err != nil {
-		return nil, err
+		// A record the store cannot read names no import this page can show.
+		h.log.Warn("could not read an import", "user", req.User, "id", req.ImportId, "error", cleanText(err.Error()))
+		return noImport(), nil
 	}
 	var signed *archive.Review
 	if reviewStateOf(imp) == ReviewStateKept {

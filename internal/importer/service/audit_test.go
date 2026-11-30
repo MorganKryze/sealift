@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -202,5 +204,21 @@ func TestGivesTheCensusWithAnEmptyMonth(t *testing.T) {
 	}
 	if !a.From.Equal(auditFrom) || !a.To.Equal(auditTo) {
 		t.Errorf("audit from %s to %s, want the range asked", a.From, a.To)
+	}
+}
+
+func TestCountsADamagedRecordOfTheRange(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete))))
+	dir := filepath.Join(r.root, "alice", id2)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "import.json"), []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := readAudit(t, r.get(auditPath(auditFrom, auditTo), "b"))
+	if len(a.Imports) != 1 || a.Damaged != 1 {
+		t.Errorf("audit lists %d imports with %d damaged, want 1 and 1 damaged", len(a.Imports), a.Damaged)
 	}
 }

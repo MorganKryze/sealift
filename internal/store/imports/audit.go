@@ -1,12 +1,16 @@
 package imports
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/MorganKryze/sealift/internal/importer"
 )
 
 // MaxAuditImports bounds the records Range reads for one answer.
@@ -24,10 +28,11 @@ type named struct {
 // matches the range on directory names before it reads any record, reads at
 // most limit records (MaxAuditImports when limit is out of 1 to
 // MaxAuditImports), and returns how many imports of the range it left out.
-// It reads no kept review. A damaged record is logged and left out. It holds
-// the store's lock for one record at a time, so the import that runs and
-// every other call wait for one read at most.
-func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more int, err error) {
+// It reads no kept review. A damaged record is logged, left out and counted
+// in damaged. It holds the store's lock only to list the folders: a record
+// is replaced by a rename, so a read without the lock finds the old record
+// or the new one whole, and the import that runs never waits on the audit.
+func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more, damaged int, err error) {
 	if limit < 1 || limit > MaxAuditImports {
 		limit = MaxAuditImports
 	}
@@ -40,7 +45,7 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more int, e
 	})
 	s.mu.Unlock()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	slices.SortFunc(found, func(a, b named) int {
 		if c := b.created.Compare(a.created); c != 0 {
@@ -56,16 +61,19 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more int, e
 	}
 	imps = make([]Import, 0, len(found))
 	for _, n := range found {
-		s.mu.Lock()
-		imp, err := s.read(n.user, n.id)
-		s.mu.Unlock()
+		imp, err := s.readForAudit(n.user, n.id)
+		if errors.Is(err, ErrNotFound) {
+			// Removed since its folder was listed.
+			continue
+		}
 		if err != nil {
 			s.log.Warn("skipping a damaged import", "user", n.user, "id", n.id, "err", err)
+			damaged++
 			continue
 		}
 		imps = append(imps, imp)
 	}
-	return imps, more, nil
+	return imps, more, damaged, nil
 }
 
 // Census counts the imports of every user and finds when the oldest was
@@ -114,4 +122,70 @@ func (s *Store) eachNamed(fn func(named)) error {
 		}
 	}
 	return nil
+}
+
+// The audit's shape of a record: each package keeps the fields that say
+// whether it is in Nexus, so a month of records with long package lists
+// costs the answer their files and states alone.
+type (
+	auditImport struct {
+		Import
+		Attempts []auditAttempt `json:"attempts"`
+	}
+	auditAttempt struct {
+		Attempt
+		Report auditReport `json:"report"`
+	}
+	auditReport struct {
+		importer.Report
+		Packages []auditPackage `json:"packages"`
+	}
+	auditPackage struct {
+		File   string         `json:"file"`
+		State  importer.State `json:"state"`
+		Kind   importer.Kind  `json:"kind"`
+		Reason interruption   `json:"reason"`
+	}
+)
+
+// interruption keeps a package's reason only when it says, as a record of
+// sealift 0.4.0 does, that the attempt stopped before the package.
+type interruption string
+
+func (r *interruption) UnmarshalJSON(b []byte) error {
+	switch string(b) {
+	case `"interrupted"`:
+		*r = "interrupted"
+	case `"not reached"`:
+		*r = "not reached"
+	}
+	return nil
+}
+
+// readForAudit reads the record of user's import id in the audit's shape,
+// without the store's lock.
+func (s *Store) readForAudit(user, id string) (Import, error) {
+	b, err := os.ReadFile(filepath.Join(s.dir(user, id), recordFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return Import{}, ErrNotFound
+	}
+	if err != nil {
+		return Import{}, fmt.Errorf("imports: %w", err)
+	}
+	var rec auditImport
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return Import{}, fmt.Errorf("imports: damaged record: %w", err)
+	}
+	imp := rec.Import
+	imp.Attempts = make([]Attempt, len(rec.Attempts))
+	for i, a := range rec.Attempts {
+		imp.Attempts[i] = a.Attempt
+		imp.Attempts[i].Report = a.Report.Report
+		pkgs := make([]importer.Result, len(a.Report.Packages))
+		for j, p := range a.Report.Packages {
+			pkgs[j] = importer.Result{File: p.File, State: p.State, Kind: p.Kind, Reason: string(p.Reason)}
+		}
+		imp.Attempts[i].Report.Packages = pkgs
+	}
+	return checked(imp, user, id)
 }

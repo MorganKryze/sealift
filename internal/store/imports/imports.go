@@ -489,6 +489,12 @@ func (s *Store) read(user, id string) (Import, error) {
 	if err := json.Unmarshal(b, &imp); err != nil {
 		return Import{}, fmt.Errorf("imports: damaged record: %w", err)
 	}
+	return checked(imp, user, id)
+}
+
+// checked is imp, read from user's folder at id, once it names that import
+// in the format this store reads.
+func checked(imp Import, user, id string) (Import, error) {
 	switch {
 	case imp.FormatVersion != FormatVersion:
 		return Import{}, fmt.Errorf("imports: format version %d is not %d", imp.FormatVersion, FormatVersion)
