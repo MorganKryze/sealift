@@ -60,9 +60,11 @@ function crossingReview(review) {
   return { updated: review.updates.length + jumps, cvesBefore: review.cves.before, ...(review.cves.after ? { cvesAfter: review.cves.after } : {}), carried, jumps }
 }
 
-// An import as the store writes it. A 0.8.0 import keeps the review's figures only, a 0.7.0 one reads no crossing, and a
-// refusal at the signature reads nothing of the manifest.
-function importOf({ id, user, project, ecosystem = "npm", file, packages, review, size, sealedAt, outcome = "complete", version = "0.9.0" }) {
+// An import as the store writes it. A 0.8.0 import keeps the review's figures only, a 0.7.0 one reads no crossing, a 0.4.0
+// one records neither the key nor whether the archive passed, a refusal at the signature reads nothing of the manifest, and
+// one at the archive check keeps the sha256 it measured. `sealedBy` names the version that sealed the archive, `problem` the
+// rule a review kept out broke.
+function importOf({ id, user, project, ecosystem = "npm", file, packages, review, size, sealedAt, outcome = "complete", version = "0.9.0", sealedBy = version, refusedBy = "signature", received, problem }) {
   const createdAt = iso(id)
   const root = ecosystem === "pip" ? "packages/pip/" : "packages/npm/"
   const folder = `${createdAt.slice(0, 10)}-${project ?? file.replace(/\.tar\.gz$/, "")}/`
@@ -70,17 +72,22 @@ function importOf({ id, user, project, ecosystem = "npm", file, packages, review
   const archiveSha = sha(`report-${id}`)
   const n = (state) => packages.filter((p) => p.state === state).length
   const refused = outcome === "refused"
-  const keeps = version === "0.9.0" && !refused && review
+  const unread = refused && refusedBy === "signature"
+  const keeps = version === "0.9.0" && !unread && review
+  const oldest = version === "0.4.0"
+  const crossed = ["0.8.0", "0.9.0"].includes(version) && project && !unread
+  const measured = received ?? (version === "0.9.0" && !refused ? archiveSha : undefined)
+  const reason = !refused ? "" : unread ? "the manifest is signed by another key" : `archive sha256 ${measured} differs from the manifest's ${archiveSha}`
   const report = {
-    outcome, reason: refused ? "the manifest's signature does not verify with the trusted key" : "", unencrypted: false, importVersion: version,
-    archive: { file, sha256: refused ? "" : archiveSha, size: refused ? 0 : size },
-    toolVersion: refused ? "" : version, analysisId: "20261120T083000Z",
+    outcome, reason, unencrypted: false, importVersion: version,
+    archive: { file, sha256: unread ? "" : archiveSha, size: unread ? 0 : size },
+    toolVersion: unread ? "" : sealedBy, analysisId: "20261120T083000Z",
     ...(ecosystem === "pip" ? { ecosystem: "pip" } : {}),
     target: ecosystem === "pip" ? { os: "linux", cpu: "x86_64", libc: "", node: "", pnpmVer: "", python: "3.11.2", glibc: "2.28" } : { os: "linux", cpu: "x64", libc: "glibc", node: "22.17.1", pnpmVer: "12.3.4" },
     nexus: { url: "http://127.0.0.1:18093", repository: ecosystem === "pip" ? "pypi-internal" : "npm-internal" },
     counts: { published: n("published"), present: n("present"), failed: n("failed") },
-    packages, archiveChecked: !refused, publicKeySha256: sha(`report-key-${user}`),
-    ...(project && !refused ? { crossing: { project, sealedAt, packages: packages.length, ...(review ? { review: crossingReview(review) } : {}) } } : {}),
+    packages, ...(oldest ? {} : { archiveChecked: !refused, publicKeySha256: sha(`report-key-${user}`) }), ...(measured ? { receivedSha256: measured } : {}),
+    ...(crossed ? { crossing: { project, sealedAt, packages: packages.length, ...(review ? { review: crossingReview(review) } : {}) } } : {}),
   }
   const queuedAt = later(createdAt, 0)
   return {
@@ -91,9 +98,9 @@ function importOf({ id, user, project, ecosystem = "npm", file, packages, review
       signature: { key: `${root}${folder}manifest.json.sig`, etag: `"${sha(`${archiveKey}s`).slice(0, 32)}"`, size: 64 },
       expectedSha256: archiveSha,
       attempts: [{ n: 1, status: "ended", queuedAt, startedAt: later(queuedAt, 1), endedAt: later(queuedAt, 11), outcome, report, ...(outcome === "complete" ? { removal: { removed: true, reason: "" } } : {}) }],
-      ...(keeps ? { kept: { review: true, carried: carriedOf(review) } } : {}),
+      ...(problem ? { kept: { review: false, problem, carried: [] } } : keeps ? { kept: { review: true, carried: carriedOf(review) } } : {}),
     },
-    review: keeps ? { project, ...review } : undefined,
+    review: keeps && !problem ? { project, ...review } : undefined,
     archiveSha,
   }
 }
@@ -218,12 +225,33 @@ const smallReview = (i) => ({
 // November: every result, by four users besides the reports above, with a record shaped as 0.7.0 and one as 0.8.0 wrote them.
 const november = () => [
   importOf({ id: "20261118T101500Z-e0000011", user: "ines.haddad", project: "search-indexer", file: "search-indexer-2026-11-18.tar.gz", size: 4_200_000, sealedAt: "2026-11-17T16:00:00Z", packages: npmPackages(412, 20), review: smallReview(1) }),
-  importOf({ id: "20261117T141000Z-e0000012", user: "karim.benali", project: "admin-console", file: "admin-console-2026-11-17.tar.gz", size: 9_100_000, sealedAt: "2026-11-16T16:00:00Z", packages: failing(860, 3), review: smallReview(4), outcome: "incomplete" }),
+  importOf({ id: "20261117T141000Z-e0000012", user: "karim.benali", project: "admin-console", file: "admin-console-2026-11-17.tar.gz", size: 9_100_000, sealedAt: "2026-11-16T16:00:00Z", packages: failing(860, 3).map((p, i) => (i === 0 ? { ...p, reason: "Nexus answered 413", nexusStatus: 413 } : p)), review: smallReview(4), outcome: "incomplete" }),
   importOf({ id: "20261116T093000Z-e0000013", user: "karim.benali", file: "pdf-renderer-2026-11-16.tar.gz", size: 1_000_000, packages: [], outcome: "refused" }),
   importOf({ id: "20261112T110000Z-e0000014", user: "m.lefevre-ext", project: "docs-site", file: "docs-site-2026-11-12.tar.gz", size: 2_000_000, sealedAt: "2026-11-11T16:00:00Z", packages: npmPackages(318, 0).map((p, i) => (i < 40 ? p : { ...p, state: "pending" })), review: smallReview(2), outcome: "cancelled" }),
   importOf({ id: "20261111T080000Z-e0000015", user: "m.lefevre-ext", project: "data-pipeline", ecosystem: "pip", file: "data-pipeline-2026-11-11.tar.gz", size: 3_000_000, sealedAt: "2026-11-10T16:00:00Z", packages: npmPackages(150, 0).map((p, i) => (i < 90 ? p : { ...p, state: "failed", reason: "interrupted", kind: "interrupted" })), review: smallReview(5), outcome: "interrupted" }),
   importOf({ id: "20261125T120000Z-e0000016", user: "ines.haddad", file: "warehouse-scanner.tar.gz", size: 600_000, packages: npmPackages(88, 0), version: "0.7.0" }),
   importOf({ id: "20261128T120000Z-e0000017", user: "ines.haddad", project: "kiosk-ui", file: "kiosk-ui-2026-11-28.tar.gz", size: 19_640_000, sealedAt: "2026-11-27T16:00:00Z", packages: npmPackages(1107, 40), review: smallReview(0), version: "0.8.0" }),
+]
+
+// The report's other states, read by bob: records as sealift 0.7.0 and 0.4.0 wrote them, an archive of 0.8.0 that a 0.7.0
+// import did not record, a review kept out and a refusal at the archive check.
+export const STATE_IDS = {
+  old: "20261120T101500Z-e0000021",
+  oldWorst: "20261121T081200Z-e0000022",
+  notRecorded: "20261122T091000Z-e0000023",
+  oldest: "20261119T090000Z-e0000024",
+  keptOut: "20261123T140000Z-e0000025",
+  refusedArchive: "20261124T160000Z-e0000026",
+  running: "20261126T120000Z-e0000027",
+}
+
+const states = () => [
+  importOf({ id: STATE_IDS.old, user: "lea.martin", file: "web-portal-2026-11-19.tar.gz", size: 100_400_000, packages: npmPackages(1284, 13), version: "0.7.0" }),
+  importOf({ id: STATE_IDS.oldWorst, user: LONG_USER, ecosystem: "pip", file: LONG_FILE, size: 9_999_999_999, packages: npmPackages(1300, 300), version: "0.7.0" }),
+  importOf({ id: STATE_IDS.notRecorded, user: "lea.martin", file: "billing-api-2026-11-21.tar.gz", size: 4_096_000, packages: npmPackages(212, 0), version: "0.7.0", sealedBy: "0.8.0" }),
+  importOf({ id: STATE_IDS.oldest, user: "lea.martin", file: "web-portal-2026-11-18.tar.gz", size: 99_100_000, packages: npmPackages(1279, 0), version: "0.4.0" }),
+  importOf({ id: STATE_IDS.keptOut, user: "lea.martin", project: "billing-api", file: "billing-api-2026-11-22.tar.gz", size: 4_100_000, sealedAt: "2026-11-22T16:00:00Z", packages: npmPackages(212, 4), review: smallReview(3), problem: "review.left[2].reason is longer than 4096 characters" }),
+  importOf({ id: STATE_IDS.refusedArchive, user: "lea.martin", project: "web-portal", file: "web-portal-2026-11-24.tar.gz", size: 101_200_000, sealedAt: "2026-11-24T08:00:00Z", packages: [], review: smallReview(6), outcome: "refused", refusedBy: "archive", received: sha("bytes changed on the way") }),
 ]
 
 // July: 60 imports, the longest names and a 58-character username among them; August holds none.
@@ -242,7 +270,7 @@ const july = () =>
 
 /** Writes every report's record and kept review under the data directory, as the store keeps them. */
 export function seedReports(data) {
-  for (const { record, review } of [usual(), quiet(), loaded(), worst(), ...november(), ...july()]) {
+  for (const { record, review } of [usual(), quiet(), loaded(), worst(), ...november(), ...states(), ...july()]) {
     const folder = join(data, "imports", record.user, record.id)
     mkdirSync(folder, { recursive: true })
     if (review) writeFileSync(join(folder, "review.json"), `${JSON.stringify(review)}\n`, { mode: 0o600 })
@@ -263,9 +291,28 @@ const paste = (value) => async (page) => {
   }, value)
 }
 
+// An import the server would mark interrupted at its start, answered as the contract shapes it while it runs.
+const running = () => ({
+  id: STATE_IDS.running, importer: "lea.martin", createdAt: iso(STATE_IDS.running), outcome: "running", ecosystem: "npm",
+  folder: "2026-11-26-web-portal/", file: "web-portal-2026-11-26.tar.gz", repository: "npm-internal", packages: { inNexus: 412, total: 1284 }, missing: [],
+  crossing: { project: "web-portal", sealedAt: "2026-11-26T08:00:00Z", packages: 1284 }, sealedBy: "0.9.0", importedBy: "0.9.0",
+  archive: { size: 101_300_000, sha256: sha("running"), receivedSha256: sha("running") },
+  checks: { signature: "passed", archive: "passed", packages: "not-checked", publicKeySha256: sha("report-key-lea.martin") },
+  review: {
+    state: "kept", cveDatabase: "2026-11-25",
+    figures: { updated: 2, cvesBefore: vec(0, 3, 4, 1), cvesAfter: vec(0, 1, 2, 1), carried: 0, jumps: 0 },
+    signed: { updates: USUAL_UPDATES.slice(0, 2), kept: [], jumps: [], left: [], unchanged: 40, yanked: [] },
+  },
+})
+const answer = (path, body) => (page) => page.route(`**/api${path}`, (r) => r.fulfill({ json: body() }))
+
 const USUAL = at("lea.martin", REPORT_IDS.usual)
 const LOADED = at("lea.martin", REPORT_IDS.loaded)
 const WORST = at(LONG_USER, REPORT_IDS.worst)
+const OLD = at("lea.martin", STATE_IDS.old)
+const INCOMPLETE = at("karim.benali", "20261117T141000Z-e0000012")
+const REFUSED_ARCHIVE = at("lea.martin", STATE_IDS.refusedArchive)
+const NOWHERE = at("bob", "20261126T000000Z-0000dead")
 
 // Every report is read by bob, who started none of them. Widths beyond the usual two stand for 200 % zoom at 1280.
 export const REPORT = {
@@ -280,8 +327,23 @@ export const REPORT = {
     { path: LOADED, user: "bob", ready: "Integrity", open: { role: "button", name: "Show the 40 ids", opens: { role: "button", name: "Hide the ids" } } },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280, 640] },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 40", opens: { role: "button", name: "Show fewer" } } },
+    { path: OLD, user: "bob", name: "equal", before: paste(states()[0].archiveSha), ready: "Not carried by this archive", open: { role: "button", name: "Compare", opens: { role: "textbox", name: "Compare with the connected side" } } },
+    { path: OLD, user: "bob", ready: "Not carried by this archive", open: { role: "button", name: "What these checks mean", said: "A fingerprint of the file. One changed byte gives another one." } },
+    { path: OLD, user: "bob", ready: "Not carried by this archive", grant: ["clipboard-read", "clipboard-write"], open: { role: "button", name: "Copy link", said: "Copied" } },
+    { path: at(LONG_USER, STATE_IDS.oldWorst), user: "bob", ready: "Not carried by this archive" },
+    { path: at("lea.martin", STATE_IDS.notRecorded), user: "bob", ready: "Not recorded by this import" },
+    { path: at("ines.haddad", "20261128T120000Z-e0000017"), user: "bob", ready: "Not recorded by this import" },
+    { path: at("lea.martin", STATE_IDS.oldest), user: "bob", ready: "Not carried by this archive" },
+    { path: at("lea.martin", STATE_IDS.keptOut), user: "bob", ready: "The signed review could not be read" },
+    { path: INCOMPLETE, user: "bob", ready: "3 packages not in Nexus", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
+    { path: INCOMPLETE, user: "karim.benali", name: "importer", ready: "Open the import" },
+    { path: at("karim.benali", "20261116T093000Z-e0000013"), user: "bob", ready: "the manifest is signed by another key" },
+    { path: REFUSED_ARCHIVE, user: "bob", name: "equal", before: paste(sha("bytes changed on the way")), ready: "Not read", open: { role: "button", name: "Compare", opens: { role: "textbox", name: "Compare with the connected side" } } },
+    { path: at("lea.martin", STATE_IDS.running), user: "bob", before: answer(at("lea.martin", STATE_IDS.running), running), ready: "in Nexus so far" },
+    { path: NOWHERE, user: "bob", ready: "Open the audit", widths: [1280] },
+    { path: NOWHERE, user: "bob", name: "focus", ready: "Open the audit", widths: [1024], focus: { role: "link", name: "Open the audit" } },
   ],
-  phone: [{ path: WORST, user: "bob", ready: "Integrity" }],
+  phone: [{ path: WORST, user: "bob", ready: "Integrity" }, { path: "/", user: "alice", ready: "who brought what" }],
 }
 
 const monthName = (d) => new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }).format(d)
