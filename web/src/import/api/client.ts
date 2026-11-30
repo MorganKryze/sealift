@@ -43,13 +43,14 @@ const gatewayProblem = (status: number): Problem =>
         detail: `The gateway refused the request with status ${status} and answered with its own page, not the import service's.`,
       }
 
-// The only paths the screens may call: an import id starts with a letter or digit, so it never reads as a dot segment.
-const CONTRACT = /^\/(me|archives|imports(\/[A-Za-z0-9][A-Za-z0-9._-]*(\/(retry|cancel))?)?)$/
+// The only paths the screens may call: an import id starts with a letter or digit, and an escaped username with
+// anything but a dot, so neither reads as a dot segment.
+const CONTRACT = /^\/(me|archives|imports(\/[A-Za-z0-9][A-Za-z0-9._-]*(\/(retry|cancel))?)?|reports\/[A-Za-z0-9%_~-][A-Za-z0-9%._~-]*\/[A-Za-z0-9][A-Za-z0-9._-]*)$/
 
 const JSON_TYPES = ["application/json", "application/problem+json"]
 
 /** Calls the import contract under /api and returns the parsed body, or throws SessionEnded or ImportApiError. */
-export async function importFetch<T>(path: "/me" | "/archives" | "/imports" | `/imports/${string}`, init?: RequestInit): Promise<T> {
+export async function importFetch<T>(path: "/me" | "/archives" | "/imports" | `/imports/${string}` | `/reports/${string}/${string}`, init?: RequestInit): Promise<T> {
   if (!CONTRACT.test(path)) {
     throw new Error(`${path} is not part of the import contract`)
   }

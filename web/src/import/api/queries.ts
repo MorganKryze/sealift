@@ -78,6 +78,23 @@ export function useImport(id: string): UseQueryResult<Import, Error> {
   })
 }
 
+export type ImportReport = components["schemas"]["ImportReport"]
+
+/** How often a report reads again: every 5 s while its import is queued or running. */
+export function reportPollInterval(report: ImportReport | undefined): number | false {
+  return report?.outcome === "queued" || report?.outcome === "running" ? 5000 : false
+}
+
+/** The report of any user's import, by its importer and id. */
+export function useReport(user: string, id: string): UseQueryResult<ImportReport, Error> {
+  return useQuery({
+    queryKey: ["reports", user, id],
+    queryFn: () => importFetch<ImportReport>(`/reports/${encodeURIComponent(user)}/${encodeURIComponent(id)}`),
+    refetchInterval: (query) => reportPollInterval(query.state.data),
+    retry: retryOnlyTransient,
+  })
+}
+
 /** An expected sha256 is empty or 64 hex digits once trimmed. */
 export function validSha256(s: string): boolean {
   const t = s.trim()

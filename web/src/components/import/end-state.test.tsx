@@ -493,15 +493,31 @@ describe("EndState, every package in Nexus", () => {
     expect(screen.getByTestId("pr-comment").textContent).toContain("not carried by this archive")
   })
 
-  it("shows no report row and no Open the report", async () => {
+  it("ends the comment with the report's absolute address", async () => {
     renderEnd(done())
-    fireEvent.click(await screen.findByRole("button", { name: "Preview" }))
-    expect(screen.getByRole("button", { name: "Preview" })).toHaveAttribute("aria-expanded", "true")
-    const preview = screen.getByTestId("pr-comment").textContent ?? ""
-    expect(preview).toContain(`| sealift`)
-    expect(preview).toContain(`web-portal · ${day("2026-11-26T09:00:00Z")}`)
-    expect(preview).not.toMatch(/Import report|https?:/)
-    expect(screen.queryByText(/Open the report/)).toBeNull()
+    await screen.findByRole("link", { name: "Open the report" })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    const rows = cells(screen.getByTestId("pr-comment").textContent ?? "")
+    expect(rows.at(-1)).toEqual(["Import report", `${location.origin}/reports/lea.martin/20261105T161200Z-a1000003`])
+    expect(cells(prComment({ instance: "sealift", crossing: "x", inNexus: 1, archiveSha256: ARCHIVE_SHA })).at(-1)?.[0]).toBe("Archive sha256")
+  })
+
+  it("escapes the address cell as the other cells", () => {
+    const markdown = prComment({ instance: "sealift", crossing: "x", inNexus: 1, archiveSha256: ARCHIVE_SHA, reportUrl: String.raw`https://import.example/reports/a|b\/1` })
+    const last = markdown.split("\n").at(-1) ?? ""
+    expect(last).toContain(String.raw`https://import.example/reports/a\|b\\/1`)
+    expect(last.match(/(?<!\\)(\\\\)*\|/g)).toHaveLength(3)
+    expect(new Set(markdown.split("\n").map((line) => line.length)).size).toBe(1)
+  })
+
+  it("shows Open the report beside Done", async () => {
+    const { container } = renderEnd(done())
+    const open = await screen.findByRole("link", { name: "Open the report" })
+    expect(open).toHaveAttribute("href", "/reports/lea.martin/20261105T161200Z-a1000003")
+    const done_ = screen.getByRole("link", { name: "Done" })
+    expect(open.parentElement).toBe(done_.parentElement)
+    expect(open.compareDocumentPosition(done_) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect([...container.querySelectorAll("button, a")].filter((el) => el.classList.contains("bg-ink")).map((el) => el.textContent)).toEqual(["Copy"])
   })
 
   it("folds the comment and makes Copy the only primary", async () => {
@@ -515,12 +531,13 @@ describe("EndState, every package in Nexus", () => {
   it("copies the comment and announces Copied", async () => {
     const writeText = vi.fn(async () => {})
     renderEnd(done())
-    const copy = await screen.findByRole("button", { name: "Copy the comment" })
+    await screen.findByRole("link", { name: "Open the report" })
+    const copy = screen.getByRole("button", { name: "Copy the comment" })
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } })
     fireEvent.click(copy)
     const said = await screen.findByText("Copied")
     expect(said.closest("[aria-live=polite]")).not.toBeNull()
-    expect(writeText).toHaveBeenCalledWith(prComment({ instance: "sealift", crossing: `web-portal · ${day("2026-11-26T09:00:00Z")}`, inNexus: 1284, review: REVIEW, archiveSha256: ARCHIVE_SHA }))
+    expect(writeText).toHaveBeenCalledWith(prComment({ instance: "sealift", crossing: `web-portal · ${day("2026-11-26T09:00:00Z")}`, inNexus: 1284, review: REVIEW, archiveSha256: ARCHIVE_SHA, reportUrl: `${location.origin}/reports/lea.martin/20261105T161200Z-a1000003` }))
   })
 
   it("keeps Done enabled and leading Home", async () => {

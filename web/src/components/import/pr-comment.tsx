@@ -14,9 +14,10 @@ const sum = (values: number[]) => values.reduce((total, n) => total + n, 0)
 
 /**
  * The comment a developer pastes in the review of the change that brought these packages: a Markdown table headed by the instance
- * and the crossing. Every row but the first is read from the signed manifest; a manifest with no review says so in its rows.
+ * and the crossing. Every row but the first and the report's address is read from the signed manifest; a manifest with no review
+ * says so in its rows.
  */
-export function prComment(input: { instance: string; crossing: string; inNexus: number; review?: CrossingReview; archiveSha256: string }): string {
+export function prComment(input: { instance: string; crossing: string; inNexus: number; review?: CrossingReview; archiveSha256: string; reportUrl?: string }): string {
   const { review } = input
   const cves = review ? `${COUNT.format(sum(review.cvesBefore))} → ${review.cvesAfter ? COUNT.format(sum(review.cvesAfter)) : "not checked together"}` : NOT_CARRIED
   const rows: [string, string][] = [
@@ -27,9 +28,10 @@ export function prComment(input: { instance: string; crossing: string; inNexus: 
     ["Carried with a reason", review ? COUNT.format(review.carried) : NOT_CARRIED],
     ["Major jumps", review ? COUNT.format(review.jumps) : NOT_CARRIED],
     ["Archive sha256", input.archiveSha256],
+    ...(input.reportUrl ? [["Import report", input.reportUrl] as [string, string]] : []),
   ]
-  // A pipe in a name would open a column, and a backslash before it would undo its escape; the instance and the crossing
-  // come from deploy settings and a signed manifest.
+  // A pipe in a name would open a column, and a backslash before it would undo its escape; the instance, the crossing and
+  // the report's address come from deploy settings, a signed manifest and the page's origin.
   const cell = (text: string) => text.replace(/[\\|]/g, "\\$&")
   const left = Math.max(...rows.map(([label]) => cell(label).length))
   const right = Math.max(...rows.map(([, value]) => cell(value).length))

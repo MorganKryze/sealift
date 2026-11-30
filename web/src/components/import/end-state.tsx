@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCheck,
+  FileText,
   CircleAlert,
   CirclePause,
   CircleQuestionMark,
@@ -29,6 +30,7 @@ import { compareFingerprint, Fingerprint } from "@/components/fingerprint/finger
 import { ContactCard, useBrand } from "@/components/frame/brand"
 import { LogBlock } from "@/components/job-progress"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { reportAddress } from "@/components/report/report"
 import { Term } from "@/components/ui/term"
 import { ImportApiError } from "@/import/api/client"
 import { useMe, useRetryImport } from "@/import/api/queries"
@@ -499,7 +501,9 @@ function DoneEnd({ imp }: { imp: Import }) {
   const inNexus = c.published + c.present
   const name = importName(imp)
   const user = me.data?.user
-  const markdown = prComment({ instance: brand.name, crossing: name, inNexus, review: a.report.crossing?.review, archiveSha256: a.report.archive.sha256 })
+  // Only the importer reads this page, so the signed-in user names the report's address.
+  const reportUrl = user ? reportAddress(location.origin, user, imp.id) : undefined
+  const markdown = prComment({ instance: brand.name, crossing: name, inNexus, review: a.report.crossing?.review, archiveSha256: a.report.archive.sha256, reportUrl })
   return (
     <section aria-labelledby="end-heading" className="mx-auto mt-6 w-full max-w-190">
       <div className="flex items-start gap-4">
@@ -538,7 +542,13 @@ function DoneEnd({ imp }: { imp: Import }) {
         <Checks publicKeySha256={a.report.publicKeySha256} archiveSha256={a.report.archive.sha256} packages={{ checked: inNexus, total: c.total }} />
       </div>
       <PrComment markdown={markdown} />
-      <div className="mt-7 flex justify-end">
+      <div className="mt-7 flex flex-wrap justify-end gap-3">
+        {user ? (
+          <Link to="/reports/$user/$importId" params={{ user, importId: imp.id }} className={buttonVariants({ variant: "ghost", size: "page" })}>
+            <FileText aria-hidden="true" />
+            Open the report
+          </Link>
+        ) : null}
         <Link to="/" className={buttonVariants({ variant: "outline", size: "page" })}>
           <Check aria-hidden="true" />
           Done
