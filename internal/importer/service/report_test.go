@@ -677,3 +677,22 @@ func TestPassesThePackagesCheckOnlyOnACompleteImport(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswersNoAfterCountWhereTheReviewHasNone(t *testing.T) {
+	r := newReportRig(t)
+	rep := endedReport(importer.OutcomeComplete, pkg("a", importer.Published))
+	rep.Crossing.Review.CVEsAfter = nil
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, rep)))
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	got := readReport(t, rec)
+	if f := got.Review.Figures; f == nil || !reflect.DeepEqual(f.CvesBefore, []int{1, 3, 2, 1, 0}) || f.CvesAfter != nil {
+		t.Errorf("figures %s, want the before counts and no after count", mustJSON(got.Review.Figures))
+	}
+	row := rowOf(t, readAudit(t, r.get(auditPath(auditFrom, auditTo), "b")), id1)
+	if f := row.Review.Figures; f == nil || !reflect.DeepEqual(f.CvesBefore, []int{1, 3, 2, 1, 0}) || f.CvesAfter != nil {
+		t.Errorf("audit figures %s, want the before counts and no after count", mustJSON(row.Review.Figures))
+	}
+	if strings.Contains(rec.Body.String(), "cvesAfter") {
+		t.Errorf("the report names an after count:\n%s", rec.Body)
+	}
+}
