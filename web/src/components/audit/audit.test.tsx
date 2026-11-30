@@ -250,6 +250,22 @@ describe("the audit", () => {
     click.mockRestore()
   })
 
+  it("says how many records of the month could not be read", async () => {
+    answer = () => json(audit(NOVEMBER, { damaged: 3 }))
+    await open("/audit?month=2026-11")
+    expect(await screen.findByText("3 records of this month could not be read.")).toBeInTheDocument()
+  })
+
+  it("names the CSV for the current month when the address asks for a later one", async () => {
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    await open("/audit?month=2099-01")
+    await screen.findByRole("link", { name: "web-portal · 26 Nov" })
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }))
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved sealift-audit-2026-11.csv")
+    click.mockRestore()
+  })
+
   it("says when the audit was read", async () => {
     await open("/audit?month=2026-11")
     expect(await screen.findByText("As of today, 21:00")).toBeInTheDocument()
