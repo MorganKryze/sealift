@@ -888,3 +888,53 @@ func TestAnswersAKeptReviewTheStoreCannotReadAsNotRecorded(t *testing.T) {
 		}
 	}
 }
+
+func TestCountsAnEarlierPublishOnlyForAPackageTheLatestListingDidNotReach(t *testing.T) {
+	r := newReportRig(t)
+	first := endedReport(importer.OutcomeComplete, pkg("a", importer.Published), pkg("b", importer.Published))
+	// The retry reached a and failed it, and stopped before b.
+	second := endedReport(importer.OutcomeIncomplete, failedPkg("a", importer.KindNexus, "Nexus answered 502"), failedPkg("b", importer.KindInterrupted, ""))
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, first), ended(2, importer.OutcomeIncomplete, second)))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Packages != (PackagesInNexus{InNexus: 1, Total: 2}) || len(got.Missing) != 1 || got.Missing[0].Name != "a" {
+		t.Errorf("packages %+v, missing %s, want b alone counted from the first attempt and a missing", got.Packages, mustJSON(got.Missing))
+	}
+}
+
+func TestListsTheMissingOfTheLastEndedAttemptWhileARetryRuns(t *testing.T) {
+	r := newReportRig(t)
+	first := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindNexus, "Nexus answered 502"))
+	running := imports.Attempt{N: 2, Status: imports.StatusRunning, QueuedAt: at(20), StartedAt: at(21),
+		Report: endedReport("", pkg("a", importer.Present), pkg("b", importer.Pending))}
+	r.plant(t, record(id1, ended(1, importer.OutcomeIncomplete, first), running))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if len(got.Missing) != 1 || got.Missing[0].Name != "b" || got.Missing[0].Kind == nil || *got.Missing[0].Kind != MissingPackageKindNexus {
+		t.Errorf("missing %s, want b as the ended attempt left it, not pending in the running one", mustJSON(got.Missing))
+	}
+}
+
+func TestShowsTheChecksOfAnImportCancelledWhileQueuedAsNotChecked(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, imports.Attempt{N: 1, Status: imports.StatusEnded, QueuedAt: at(0), EndedAt: at(1), Outcome: "cancelled",
+		Report: importer.Report{Outcome: "cancelled", Reason: "cancelled", Packages: []importer.Result{}}}))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	want := ReportChecks{Signature: CheckStateNotChecked, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked}
+	if !reflect.DeepEqual(got.Checks, want) {
+		t.Errorf("checks %s, want three not checked", mustJSON(got.Checks))
+	}
+}
+
+func TestShowsTheReceivedSHA256OfTheDecidingAttempt(t *testing.T) {
+	r := newReportRig(t)
+	refusedWith := func(n int, received string) imports.Attempt {
+		rep := endedReport(importer.OutcomeRefused)
+		unchecked := false
+		rep.Reason, rep.ArchiveChecked, rep.ReceivedSHA256 = "archive sha256 does not match", &unchecked, received
+		return ended(n, importer.OutcomeRefused, rep)
+	}
+	r.plant(t, record(id1, refusedWith(1, testMeasuredSHA256), refusedWith(2, testArchiveSHA256)))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Archive.ReceivedSha256 == nil || *got.Archive.ReceivedSha256 != testArchiveSHA256 {
+		t.Errorf("archive %s, want the second attempt's received sha256", mustJSON(got.Archive))
+	}
+}
