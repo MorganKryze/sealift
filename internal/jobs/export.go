@@ -719,6 +719,7 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 	// The name goes as the store holds it: a name the import's rule refuses
 	// drops the name only, never the review.
 	review.Project = e.Project.Name
+	review.CVEDatabase = cveDatabaseDay(readAnalysisStatus(e.Analysis.Dir).TrivyDBDate)
 	if err := archive.CheckReview(review, archive.NPM); err != nil {
 		return fmt.Errorf("jobs: the import would keep the review out: %w", err)
 	}
@@ -875,7 +876,7 @@ func currentVersionOf(r Result, name string) string {
 }
 
 // analysisStatus reads the few fields of the analysis' status.json that
-// summary.md needs. It is a local, minimal copy rather than the type
+// summary.md and the manifest's review need. It is a local, minimal copy rather than the type
 // analysis.go owns: a field this export cannot read stays at its zero
 // value instead of failing the export over a report of secondary
 // importance.
@@ -897,13 +898,23 @@ func readAnalysisStatus(dir string) analysisStatus {
 		err = json.Unmarshal(data, &status)
 	}
 	if err != nil {
-		// summary.md still gets written with zero dates and versions: a
-		// report of secondary importance should not fail the export over
-		// a status.json that is missing or corrupt, but a silent miss here
-		// is hard to diagnose from the outside.
-		slog.Warn("jobs: could not read analysis status for summary.md", "path", path, "error", err)
+		// summary.md still gets written with zero dates and versions, and
+		// the review with no database date: a report of secondary
+		// importance should not fail the export over a status.json that
+		// is missing or corrupt, but a silent miss here is hard to
+		// diagnose from the outside.
+		slog.Warn("jobs: could not read analysis status for summary.md and the review", "path", path, "error", err)
 	}
 	return status
+}
+
+// cveDatabaseDay is the day a review signs for the CVE database of t, in
+// UTC, or "" for the zero time an analysis without a date records.
+func cveDatabaseDay(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.DateOnly)
 }
 
 func (e *Export) writeSummary(shipped []shippedPackage, arch report.ArchiveManifest, projected *rank.Vector) error {

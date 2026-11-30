@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,16 +39,24 @@ type Review struct {
 	// Project is the name of the project the export ran for, as the
 	// connected side's store holds it. A review written by 0.7.0 or earlier
 	// has none.
-	Project   string         `json:"project,omitempty"`
-	CVEs      ReviewCVEs     `json:"cves"`
-	Updates   []ReviewUpdate `json:"updates"`
-	Kept      []ReviewKept   `json:"kept"`
-	Jumps     []ReviewJump   `json:"jumps"`
-	Left      []ReviewCVE    `json:"left"`
-	Unchanged int            `json:"unchanged"`
+	Project string `json:"project,omitempty"`
+	// CVEDatabase is the UTC day, YYYY-MM-DD, of the CVE database the
+	// counts were measured against. A review written by 0.8.0 or earlier
+	// has none.
+	CVEDatabase string         `json:"cveDatabase,omitempty"`
+	CVEs        ReviewCVEs     `json:"cves"`
+	Updates     []ReviewUpdate `json:"updates"`
+	Kept        []ReviewKept   `json:"kept"`
+	Jumps       []ReviewJump   `json:"jumps"`
+	Left        []ReviewCVE    `json:"left"`
+	Unchanged   int            `json:"unchanged"`
 	// Yanked is left out when the set carries no yanked release, so such a
 	// review, npm's among them, keeps the bytes it had before the list.
 	Yanked []ReviewYanked `json:"yanked,omitempty"`
+	// Dropped names the optional fields the import read and dropped for
+	// breaking their rule, "review.project" and "review.cveDatabase", so
+	// the caller can log them. It is never written.
+	Dropped []string `json:"-"`
 }
 
 // ReviewCVEs counts the project's CVEs before the selection and once it
@@ -202,9 +211,11 @@ var severities = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"}
 // rawReview keeps a missing vector apart from a zero one, and a vector of
 // the wrong length apart from a short one Go would pad with zeros.
 type rawReview struct {
-	// Project is raw so a name of the wrong type drops the name only.
-	Project json.RawMessage `json:"project"`
-	CVEs    *struct {
+	// Project and CVEDatabase are raw so a value of the wrong type drops
+	// that field only.
+	Project     json.RawMessage `json:"project"`
+	CVEDatabase json.RawMessage `json:"cveDatabase"`
+	CVEs        *struct {
 		Before []*int `json:"before"`
 		After  []*int `json:"after"`
 	} `json:"cves"`
@@ -259,7 +270,14 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 			return nil, fmt.Sprintf("review.%s holds more than %d entries", l.name, maxReviewEntries)
 		}
 	}
-	r := &Review{Project: readProject(raw.Project)}
+	r := &Review{}
+	var dropped bool
+	if r.Project, dropped = readProject(raw.Project); dropped {
+		r.Dropped = append(r.Dropped, "review.project")
+	}
+	if r.CVEDatabase, dropped = readCVEDatabase(raw.CVEDatabase); dropped {
+		r.Dropped = append(r.Dropped, "review.cveDatabase")
+	}
 	if raw.CVEs == nil || raw.CVEs.Before == nil {
 		return nil, "review.cves.before is missing"
 	}
@@ -330,24 +348,51 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 	return r, ""
 }
 
-// readProject reads the project's name a review carries, trimmed, or
-// returns "" when it carries none or one that breaks the rule: a string of
-// at most maxProjectBytes, 1 to maxProjectRunes characters once trimmed, of
-// the characters a reason holds. A name that breaks it never keeps the
-// review out.
-func readProject(data json.RawMessage) string {
-	var name string
-	if len(data) == 0 || json.Unmarshal(data, &name) != nil || len(name) > maxProjectBytes {
-		return ""
+// readProject reads the project's name a review carries, trimmed. It
+// returns "" when the review carries none, and "" and dropped for one that
+// breaks the rule: a string of at most maxProjectBytes, 1 to
+// maxProjectRunes characters once trimmed, of the characters a reason
+// holds. A name that breaks it never keeps the review out.
+func readProject(data json.RawMessage) (name string, dropped bool) {
+	if absent(data) {
+		return "", false
+	}
+	if json.Unmarshal(data, &name) != nil || len(name) > maxProjectBytes {
+		return "", true
 	}
 	if strings.IndexFunc(name, func(r rune) bool { return !reasonRune(r) }) >= 0 {
-		return ""
+		return "", true
 	}
 	name = strings.TrimSpace(name)
 	if n := utf8.RuneCountInString(name); n == 0 || n > maxProjectRunes {
-		return ""
+		return "", true
 	}
-	return name
+	return name, false
+}
+
+// readCVEDatabase reads the CVE database's day a review carries. It returns
+// "" when the review carries none, and "" and dropped for one that is not
+// a calendar date written YYYY-MM-DD. A day that breaks it never keeps the
+// review out.
+func readCVEDatabase(data json.RawMessage) (day string, dropped bool) {
+	if absent(data) {
+		return "", false
+	}
+	// The length check comes first, so a long value is never parsed.
+	if len(data) != len(`"`+time.DateOnly+`"`) || json.Unmarshal(data, &day) != nil {
+		return "", true
+	}
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return "", true
+	}
+	return day, false
+}
+
+// absent tells an optional field the review does not carry, missing or
+// null, from one it carries.
+func absent(data json.RawMessage) bool {
+	data = bytes.TrimSpace(data)
+	return len(data) == 0 || string(data) == "null"
 }
 
 func (rules nameRules) yanked(at string, y ReviewYanked) string {

@@ -197,20 +197,25 @@ func verifyStream(r io.Reader, sum Summary, files []expected, opts VerifyOptions
 	if src.err != nil {
 		return nil, fmt.Errorf("read the archive: %w", src.err)
 	}
-	if size != sum.Size {
-		return nil, refuse("archive size is %d bytes, the manifest says %d", size, sum.Size)
-	}
 	got := hex.EncodeToString(digest.Sum(nil))
-	if got != sum.SHA256 {
-		return nil, refuse("archive sha256 %s differs from the manifest's %s", got, sum.SHA256)
+	err := scanErr
+	switch {
+	case size != sum.Size:
+		err = refuse("archive size is %d bytes, the manifest says %d", size, sum.Size)
+	case got != sum.SHA256:
+		err = refuse("archive sha256 %s differs from the manifest's %s", got, sum.SHA256)
+	case opts.ExpectedSHA256 != "" && got != strings.ToLower(opts.ExpectedSHA256):
+		err = refuse("archive sha256 %s differs from the expected sha256 %s", got, strings.ToLower(opts.ExpectedSHA256))
+	case scanErr == nil:
+		return copies, nil
 	}
-	if opts.ExpectedSHA256 != "" && got != strings.ToLower(opts.ExpectedSHA256) {
-		return nil, refuse("archive sha256 %s differs from the expected sha256 %s", got, strings.ToLower(opts.ExpectedSHA256))
+	// Past the declared size the read stopped one byte in, so the digest
+	// covers part of the file and is not the archive's.
+	var refusal *Refusal
+	if errors.As(err, &refusal) && size <= sum.Size {
+		refusal.SHA256 = got
 	}
-	if scanErr != nil {
-		return nil, scanErr
-	}
-	return copies, nil
+	return nil, err
 }
 
 type writerFunc func([]byte) (int, error)

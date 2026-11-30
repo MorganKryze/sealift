@@ -770,3 +770,137 @@ func TestVerifyRefusesRelativeDir(t *testing.T) {
 		})
 	}
 }
+
+// noise returns n bytes gzip cannot shrink.
+func noise(n int) string {
+	var b []byte
+	sum := sha256.Sum256([]byte("noise"))
+	for len(b) < n {
+		b = append(b, sum[:]...)
+		sum = sha256.Sum256(sum[:])
+	}
+	return string(b[:n])
+}
+
+// measuredRefusal returns the refusal err holds, failing the test on any
+// other error.
+func measuredRefusal(t *testing.T, err error) *Refusal {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("want a *Refusal, got %T: %v", err, err)
+	}
+	return r
+}
+
+func TestVerifyNamesTheMeasuredSHA256OnARefusalAfterTheArchiveWasRead(t *testing.T) {
+	tests := []struct {
+		name   string
+		items  func() []item
+		edit   func(f *fixture)
+		reason string
+	}{
+		{name: "size", edit: func(f *fixture) { f.m.Archive.Size++ }, reason: "archive size"},
+		{name: "sha256", edit: func(f *fixture) { f.m.Archive.SHA256 = otherSHA256 }, reason: "differs from the manifest"},
+		{name: "expected sha256", edit: func(f *fixture) { f.opts.ExpectedSHA256 = otherSHA256 }, reason: "expected sha256"},
+		{
+			name:   "an entry refused by the scan",
+			items:  func() []item { return append(baseItems(), reg("out/extra.tgz", "x")) },
+			reason: "out/extra.tgz is not listed",
+		},
+		{
+			// The scan stops at the entry's header, far from the end, so
+			// only the drain reads the rest of the archive.
+			name: "an entry refused 256 KiB before the end",
+			items: func() []item {
+				return append(baseItems()[:1], reg("out/extra.tgz", noise(256<<10)), reg("out/"+alphaFile, alphaBody), reg("out/"+betaFile, betaBody))
+			},
+			reason: "out/extra.tgz is not listed",
+		},
+		{
+			name:   "a tarball refused by its digest",
+			items:  func() []item { return replace(baseItems(), "out/"+alphaFile, reg("out/"+alphaFile, "tampered")) },
+			reason: alphaFile + " does not match its shipped sha512",
+		},
+		{
+			name:   "not an archive",
+			items:  func() []item { return nil },
+			edit:   func(f *fixture) { f.data = []byte("plain text"); f.m.Archive = digestOf(f.data) },
+			reason: "not a gzip-compressed tar",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := baseItems()
+			if tt.items != nil {
+				items = tt.items()
+			}
+			f := newFixture(t, items)
+			if tt.edit != nil {
+				tt.edit(&f)
+			}
+			_, err := f.verify()
+			assertRefusal(t, err, tt.reason)
+			if want := digestOf(f.data).SHA256; measuredRefusal(t, err).SHA256 != want {
+				t.Errorf("refusal sha256 = %q, want the archive's %q", measuredRefusal(t, err).SHA256, want)
+			}
+		})
+	}
+	t.Run("pip", func(t *testing.T) {
+		f := newPipFixture(t, pipItems())
+		f.m.Archive.SHA256 = otherSHA256
+		_, err := f.verify()
+		assertRefusal(t, err, "differs from the manifest")
+		if want := digestOf(f.data).SHA256; measuredRefusal(t, err).SHA256 != want {
+			t.Errorf("refusal sha256 = %q, want the archive's %q", measuredRefusal(t, err).SHA256, want)
+		}
+	})
+}
+
+func TestVerifyNamesNoSHA256OnARefusalBeforeTheArchiveIsRead(t *testing.T) {
+	tests := []struct {
+		name   string
+		verify func(t *testing.T) error
+		reason string
+	}{
+		{"a shipped digest that is not hex", func(t *testing.T) error {
+			f := newFixture(t, baseItems())
+			f.m.Packages[0].ShippedSHA512 = "not hex"
+			_, err := f.verify()
+			return err
+		}, "shippedSha512 is not hex"},
+		{"an unusable integrity", func(t *testing.T) error {
+			f := newFixture(t, baseItems())
+			f.m.Packages[1].OriginalIntegrity = "md5-owned"
+			_, err := f.verify()
+			return err
+		}, "originalIntegrity is not usable"},
+		{"a wheel sha256 that is not hex", func(t *testing.T) error {
+			f := newPipFixture(t, pipItems())
+			f.m.Packages[0].SHA256 = "not hex"
+			_, err := f.verify()
+			return err
+		}, "sha256 is not hex"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.verify(t)
+			assertRefusal(t, err, tt.reason)
+			if got := measuredRefusal(t, err).SHA256; got != "" {
+				t.Errorf("refusal sha256 = %q, want none before the archive is read", got)
+			}
+		})
+	}
+}
+
+// An archive longer than its manifest says is read only to one byte past
+// the declared size, so the digest covers part of the file and is not named.
+func TestVerifyNamesNoSHA256WhenTheArchiveRunsPastItsDeclaredSize(t *testing.T) {
+	f := newFixture(t, baseItems())
+	f.m.Archive.Size--
+	_, err := f.verify()
+	assertRefusal(t, err, "archive size")
+	if got := measuredRefusal(t, err).SHA256; got != "" {
+		t.Errorf("refusal sha256 = %q, want none for a digest of part of the file", got)
+	}
+}

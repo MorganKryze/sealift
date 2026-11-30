@@ -2329,3 +2329,48 @@ func TestPipExportSignsTheProjectsNameInTheReview(t *testing.T) {
 		t.Error("the archive's bytes changed with the project's name")
 	}
 }
+
+// pipExportWithDatabaseDate runs a pip export whose analysis records day as
+// its database's date, or none when day is empty, and returns the manifest
+// it signed.
+func pipExportWithDatabaseDate(t *testing.T, day string) []byte {
+	t.Helper()
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	path := filepath.Join(f.ref.Dir, "status.json")
+	var status map[string]any
+	if err := json.Unmarshal(readFile(t, path), &status); err != nil {
+		t.Fatal(err)
+	}
+	delete(status, "trivyDbDate")
+	if day != "" {
+		status["trivyDbDate"] = day
+	}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := f.newPipExport(t)
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	assertSigned(t, e.Dir, f.st.SigningKey())
+	return readFile(t, filepath.Join(e.Dir, "manifest.json"))
+}
+
+func TestPipExportSignsTheCVEDatabaseDateInTheReview(t *testing.T) {
+	manifest := pipExportWithDatabaseDate(t, "2026-11-29T23:30:00-02:00")
+	if got, ok := signedDatabaseDate(t, manifest, "2026-11-30"); !ok || got != "2026-11-30" {
+		t.Errorf("review.cveDatabase = %q (written: %v), want \"2026-11-30\"", got, ok)
+	}
+}
+
+func TestPipExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
+	for _, day := range []string{"", "0001-01-01T00:00:00Z"} {
+		if got, ok := signedDatabaseDate(t, pipExportWithDatabaseDate(t, day), ""); ok {
+			t.Errorf("trivyDbDate %q: review.cveDatabase = %q, want no key", day, got)
+		}
+	}
+}

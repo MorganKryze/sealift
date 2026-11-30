@@ -740,6 +740,7 @@ func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveMani
 	review := PipReviewOf(e.Analysis.Result, e.Reasons)
 	// As the npm export does: a name the import refuses drops the name only.
 	review.Project = e.Project.Name
+	review.CVEDatabase = cveDatabaseDay(readAnalysisStatus(e.Analysis.Dir).TrivyDBDate)
 	if err := archive.CheckReview(review, archive.Pip); err != nil {
 		return fmt.Errorf("jobs: the review would not read at import: %w", err)
 	}

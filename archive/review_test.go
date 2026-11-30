@@ -237,7 +237,7 @@ func TestParseManifestReadsTheReviewExample(t *testing.T) {
 	if m.ReviewProblem != "" || m.Review == nil {
 		t.Fatalf("Review = %+v, ReviewProblem = %q", m.Review, m.ReviewProblem)
 	}
-	if len(m.Review.Jumps) != 1 || len(m.Review.Jumps[0].Packages) != 2 || len(m.Review.Left) != 2 || m.Review.Unchanged != 12 {
+	if len(m.Review.Jumps) != 1 || len(m.Review.Jumps[0].Packages) != 2 || len(m.Review.Left) != 2 || m.Review.Unchanged != 12 || m.Review.CVEDatabase != "2026-11-29" {
 		t.Errorf("Review = %+v", m.Review)
 	}
 }
@@ -402,8 +402,13 @@ func TestDropsAnUnreadableProjectAndKeepsTheReview(t *testing.T) {
 			}
 			doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
 			doc["project"] = project
+			want := wantReview("jinja2", "3.1.4", "3.1.6")
+			// A null project reads as none written, so nothing was dropped.
+			if project != nil {
+				want.Dropped = []string{"review.project"}
+			}
 			for eco, got := range parseBoth(t, doc) {
-				if got.problem != "" || !reflect.DeepEqual(got.review, wantReview("jinja2", "3.1.4", "3.1.6")) {
+				if got.problem != "" || !reflect.DeepEqual(got.review, want) {
 					t.Errorf("%s: read %+v, %q, want the whole review with no project", eco, got.review, got.problem)
 				}
 			}
@@ -492,5 +497,129 @@ func TestCheckReviewReadsTheYankedList(t *testing.T) {
 			}
 			assertRepeatsNoValue(t, err)
 		})
+	}
+}
+
+// An import that predates the database date reads a review carrying it as
+// it reads any other review: the key is optional and changes no format.
+func TestKeepsTheReviewOfAManifestWhoseReviewCarriesTheDatabaseDate(t *testing.T) {
+	doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+	doc["cveDatabase"] = "2026-11-29"
+	want := wantReview("jinja2", "3.1.4", "3.1.6")
+	for eco, got := range parseBoth(t, doc) {
+		if got.problem != "" || got.review == nil {
+			t.Fatalf("%s: read %+v, %q, want the review kept", eco, got.review, got.problem)
+		}
+		if !reflect.DeepEqual(got.review.CVEs, want.CVEs) || !reflect.DeepEqual(got.review.Updates, want.Updates) || !reflect.DeepEqual(got.review.Jumps, want.Jumps) ||
+			!reflect.DeepEqual(got.review.Left, want.Left) || got.review.Unchanged != want.Unchanged {
+			t.Errorf("%s: read %+v, want %+v", eco, got.review, want)
+		}
+	}
+}
+
+func TestReadsTheDatabaseDateAReviewCarries(t *testing.T) {
+	for _, day := range []string{"2026-11-29", "2028-02-29", "1999-12-31"} {
+		doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+		doc["cveDatabase"] = day
+		want := wantReview("jinja2", "3.1.4", "3.1.6")
+		want.CVEDatabase = day
+		for eco, got := range parseBoth(t, doc) {
+			if got.problem != "" || !reflect.DeepEqual(got.review, want) {
+				t.Errorf("%s: read %+v, %q, want the date %q", eco, got.review, got.problem, day)
+			}
+		}
+	}
+}
+
+func TestDropsAMalformedDatabaseDateAndKeepsTheReview(t *testing.T) {
+	for name, day := range map[string]any{
+		"month 13":             "2026-13-01",
+		"a number":             20261129,
+		"300 bytes":            "2026-11-29" + strings.Repeat("0", 290),
+		"February 30":          "2026-02-30",
+		"February 29 of 2026":  "2026-02-29",
+		"a date and a time":    "2026-11-29T06:12:44Z",
+		"one-digit month":      "2026-1-29",
+		"a space before":       " 2026-11-29",
+		"empty":                "",
+		"an object":            map[string]any{"day": "2026-11-29"},
+		"a bidirectional mark": "2026-11-29\u202e",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+			doc["cveDatabase"] = day
+			want := wantReview("jinja2", "3.1.4", "3.1.6")
+			want.Dropped = []string{"review.cveDatabase"}
+			for eco, got := range parseBoth(t, doc) {
+				if got.problem != "" || !reflect.DeepEqual(got.review, want) {
+					t.Errorf("%s: read %+v, %q, want the whole review with no date", eco, got.review, got.problem)
+				}
+			}
+		})
+	}
+	doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+	doc["cveDatabase"] = nil
+	for eco, got := range parseBoth(t, doc) {
+		if got.problem != "" || !reflect.DeepEqual(got.review, wantReview("jinja2", "3.1.4", "3.1.6")) {
+			t.Errorf("%s: a null date read %+v, %q, want it read as none written", eco, got.review, got.problem)
+		}
+	}
+}
+
+func TestNamesADroppedProjectAndADroppedDate(t *testing.T) {
+	tests := []struct {
+		name    string
+		project any
+		day     any
+		dropped []string
+	}{
+		{"both", "pdf\u202erenderer", "2026-13-01", []string{"review.project", "review.cveDatabase"}},
+		{"the project", 42, "2026-11-29", []string{"review.project"}},
+		{"the date", "pdf-renderer", 42, []string{"review.cveDatabase"}},
+		{"neither", "pdf-renderer", "2026-11-29", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+			doc["project"], doc["cveDatabase"] = tt.project, tt.day
+			for eco, got := range parseBoth(t, doc) {
+				if got.review == nil || !slices.Equal(got.review.Dropped, tt.dropped) {
+					t.Errorf("%s: read %+v, %q, want dropped %q", eco, got.review, got.problem, tt.dropped)
+				}
+			}
+		})
+	}
+	doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+	if got := parseBoth(t, doc)["npm"]; got.review == nil || got.review.Dropped != nil {
+		t.Errorf("a review with neither field read %+v, want nothing dropped", got.review)
+	}
+	r := wantReview("jinja2", "3.1.4", "3.1.6")
+	r.Dropped = []string{"review.project", "review.cveDatabase"}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(data)), "dropped") {
+		t.Errorf("a review writes the fields it dropped: %s", data)
+	}
+}
+
+func TestCheckReviewAcceptsAReviewWithItsDate(t *testing.T) {
+	r := wantReview("jinja2", "3.1.4", "3.1.6")
+	r.CVEDatabase = "2026-11-29"
+	for _, e := range []Ecosystem{NPM, Pip} {
+		if err := CheckReview(*r, e); err != nil {
+			t.Errorf("CheckReview(%s) refused a review with its date: %v", e, err)
+		}
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"cveDatabase":"2026-11-29"`) {
+		t.Errorf("review = %s, want the date under cveDatabase", data)
+	}
+	if data, _ := json.Marshal(wantReview("jinja2", "3.1.4", "3.1.6")); strings.Contains(string(data), "cveDatabase") {
+		t.Errorf("a review with no date writes the key: %s", data)
 	}
 }
