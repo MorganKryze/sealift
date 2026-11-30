@@ -694,7 +694,8 @@ func (e *Export) writeReports(ctx context.Context, emit func(Event), shipped []s
 		return err
 	}
 	projected := e.projected()
-	if err := e.writeManifest(shipped, arch, key, projected); err != nil {
+	status := readAnalysisStatus(e.Analysis.Dir)
+	if err := e.writeManifest(shipped, arch, key, projected, status); err != nil {
 		emitFailedStep(emit, "reports", time.Since(start), err)
 		return err
 	}
@@ -702,7 +703,7 @@ func (e *Export) writeReports(ctx context.Context, emit func(Event), shipped []s
 		emitFailedStep(emit, "reports", time.Since(start), err)
 		return err
 	}
-	if err := e.writeSummary(shipped, arch, projected); err != nil {
+	if err := e.writeSummary(shipped, arch, projected, status); err != nil {
 		emitFailedStep(emit, "reports", time.Since(start), err)
 		return err
 	}
@@ -714,12 +715,12 @@ func (e *Export) writeReports(ctx context.Context, emit func(Event), shipped []s
 // the same bytes, so the signature covers exactly what a reader finds. The
 // review is checked by the import's own rules first: an import keeps out a
 // review it cannot read, and the reasons in it would be lost unseen.
-func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveManifest, key store.SigningKey, projected *rank.Vector) error {
+func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveManifest, key store.SigningKey, projected *rank.Vector, status analysisStatus) error {
 	review := ReviewOf(e.Analysis.Result, e.Request, projected)
 	// The name goes as the store holds it: a name the import's rule refuses
 	// drops the name only, never the review.
 	review.Project = e.Project.Name
-	review.CVEDatabase = cveDatabaseDay(readAnalysisStatus(e.Analysis.Dir).TrivyDBDate)
+	review.CVEDatabase = cveDatabaseDay(status.TrivyDBDate)
 	if err := archive.CheckReview(review, archive.NPM); err != nil {
 		return fmt.Errorf("jobs: the import would keep the review out: %w", err)
 	}
@@ -876,10 +877,10 @@ func currentVersionOf(r Result, name string) string {
 }
 
 // analysisStatus reads the few fields of the analysis' status.json that
-// summary.md and the manifest's review need. It is a local, minimal copy rather than the type
-// analysis.go owns: a field this export cannot read stays at its zero
-// value instead of failing the export over a report of secondary
-// importance.
+// summary.md and the manifest's review need. It is a local, minimal copy
+// rather than the type analysis.go owns: a field this export cannot read
+// stays at its zero value instead of failing the export over a report of
+// secondary importance.
 type analysisStatus struct {
 	CreatedAt    time.Time `json:"createdAt"`
 	TrivyVersion string    `json:"trivyVersion"`
@@ -905,20 +906,25 @@ func readAnalysisStatus(dir string) analysisStatus {
 		// diagnose from the outside.
 		slog.Warn("jobs: could not read analysis status for summary.md and the review", "path", path, "error", err)
 	}
+	// One day for the review and summary.md, the UTC one.
+	status.TrivyDBDate = status.TrivyDBDate.UTC()
 	return status
 }
 
 // cveDatabaseDay is the day a review signs for the CVE database of t, in
-// UTC, or "" for the zero time an analysis without a date records.
+// UTC, or "" for the zero time an analysis without a date records and for
+// a year YYYY-MM-DD cannot write.
 func cveDatabaseDay(t time.Time) string {
 	if t.IsZero() {
+		return ""
+	}
+	if y := t.UTC().Year(); y < 0 || y > 9999 {
 		return ""
 	}
 	return t.UTC().Format(time.DateOnly)
 }
 
-func (e *Export) writeSummary(shipped []shippedPackage, arch report.ArchiveManifest, projected *rank.Vector) error {
-	status := readAnalysisStatus(e.Analysis.Dir)
+func (e *Export) writeSummary(shipped []shippedPackage, arch report.ArchiveManifest, projected *rank.Vector, status analysisStatus) error {
 
 	var deps []report.DependencyChange
 	var signals []report.SignalNote

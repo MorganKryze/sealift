@@ -16,6 +16,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1588,7 +1589,7 @@ func TestExportRefusesAManifestTheImportCannotRead(t *testing.T) {
 	}
 	exp := h.newExport(t, analysisDir, exportDir, false)
 	shipped := []shippedPackage{{File: strings.Repeat("a", archive.MaxManifestSize)}}
-	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil)
+	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
 	if err == nil || !strings.Contains(err.Error(), "larger than the 16777216 bytes the import reads") {
 		t.Fatalf("writeManifest = %v, want the manifest refused for its size", err)
 	}
@@ -2020,10 +2021,66 @@ func TestExportSignsTheCVEDatabaseDateInTheReview(t *testing.T) {
 	}
 }
 
+func TestExportSummaryNamesTheDatabaseDayTheReviewSigns(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	status := `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0","trivyDbDate":"2026-11-29T23:30:00-02:00"}`
+	if err := os.WriteFile(filepath.Join(analysisDir, "status.json"), []byte(status), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := h.newExport(t, analysisDir, exportDir, false).Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	summary, err := os.ReadFile(filepath.Join(exportDir, "summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(summary, []byte("- Trivy DB date: 2026-11-30\n")) {
+		t.Errorf("summary.md does not name the UTC day the review signs, 2026-11-30:\n%s", summary)
+	}
+}
+
+// captureWarnings sends the default logger to a buffer for the test's
+// length and returns a function that reads what it holds.
+func captureWarnings(t *testing.T) func() string {
+	t.Helper()
+	var logged bytes.Buffer
+	var mu sync.Mutex
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lockedWriter{w: &logged, mu: &mu}, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return logged.String()
+	}
+}
+
+func TestExportWarnsOnceAboutAnUnreadableAnalysisStatus(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	if err := os.WriteFile(filepath.Join(analysisDir, "status.json"), []byte("{"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	logged := captureWarnings(t)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := h.newExport(t, analysisDir, exportDir, false).Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := strings.Count(logged(), "could not read analysis status"); n != 1 {
+		t.Errorf("the export warned %d times about the analysis status, want once:\n%s", n, logged())
+	}
+}
+
 func TestExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
 	for name, status := range map[string]string{
-		"no date":       `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0"}`,
-		"the zero time": `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0","trivyDbDate":"0001-01-01T00:00:00Z"}`,
+		"no date":                `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0"}`,
+		"the zero time":          `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0","trivyDbDate":"0001-01-01T00:00:00Z"}`,
+		"after year 9999 in UTC": `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0","trivyDbDate":"9999-12-31T23:30:00-01:00"}`,
+		"before year 0 in UTC":   `{"createdAt":"2026-11-29T08:00:00Z","trivyVersion":"0.72.0","trivyDbDate":"0000-01-01T00:30:00+01:00"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, ok := signedDatabaseDate(t, exportWithDatabaseDate(t, status), ""); ok {

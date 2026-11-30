@@ -378,7 +378,8 @@ func readCVEDatabase(data json.RawMessage) (day string, dropped bool) {
 	if absent(data) {
 		return "", false
 	}
-	// The length check comes first, so a long value is never parsed.
+	// The length check comes first, so a long value is never parsed and a
+	// day written with a JSON escape never passes.
 	if len(data) != len(`"`+time.DateOnly+`"`) || json.Unmarshal(data, &day) != nil {
 		return "", true
 	}

@@ -566,6 +566,20 @@ func TestDropsAMalformedDatabaseDateAndKeepsTheReview(t *testing.T) {
 	}
 }
 
+func TestDropsADatabaseDateWrittenWithAnEscape(t *testing.T) {
+	doc := reviewDoc("jinja2", "3.1.4", "3.1.6")
+	// The escape decodes to a valid day; the rule reads the value as
+	// written.
+	doc["cveDatabase"] = json.RawMessage(`"\u0032026-11-29"`)
+	want := wantReview("jinja2", "3.1.4", "3.1.6")
+	want.Dropped = []string{"review.cveDatabase"}
+	for eco, got := range parseBoth(t, doc) {
+		if got.problem != "" || !reflect.DeepEqual(got.review, want) {
+			t.Errorf("%s: read %+v, %q, want the whole review with no date", eco, got.review, got.problem)
+		}
+	}
+}
+
 func TestNamesADroppedProjectAndADroppedDate(t *testing.T) {
 	tests := []struct {
 		name    string

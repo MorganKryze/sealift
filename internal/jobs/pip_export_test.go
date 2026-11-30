@@ -2001,7 +2001,7 @@ func TestPipExportRefusesAManifestTheImportCannotRead(t *testing.T) {
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	e := f.newPipExport(t)
 	w := pipWheelFile{PipPackage: PipPackage{Name: "demo", Version: "1.0", Wheel: &PipWheel{File: strings.Repeat("a", archive.MaxManifestSize)}}}
-	err := e.writeManifest([]pipWheelFile{w}, report.ArchiveManifest{}, f.st.SigningKey())
+	err := e.writeManifest([]pipWheelFile{w}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
 	if err == nil || !strings.Contains(err.Error(), "larger than the 16777216 bytes the import reads") {
 		t.Fatalf("writeManifest = %v, want the manifest refused for its size", err)
 	}
@@ -2367,8 +2367,47 @@ func TestPipExportSignsTheCVEDatabaseDateInTheReview(t *testing.T) {
 	}
 }
 
+func TestPipExportSummaryNamesTheDatabaseDayTheReviewSigns(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	path := filepath.Join(f.ref.Dir, "status.json")
+	var status map[string]any
+	if err := json.Unmarshal(readFile(t, path), &status); err != nil {
+		t.Fatal(err)
+	}
+	status["trivyDbDate"] = "2026-11-29T23:30:00-02:00"
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := f.newPipExport(t)
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary := readFile(t, filepath.Join(e.Dir, "summary.md")); !bytes.Contains(summary, []byte("- Trivy DB date: 2026-11-30\n")) {
+		t.Errorf("summary.md does not name the UTC day the review signs, 2026-11-30:\n%s", summary)
+	}
+}
+
+func TestPipExportWarnsOnceAboutAnUnreadableAnalysisStatus(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	if err := os.WriteFile(filepath.Join(f.ref.Dir, "status.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logged := captureWarnings(t)
+	e := f.newPipExport(t)
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := strings.Count(logged(), "could not read analysis status"); n != 1 {
+		t.Errorf("the export warned %d times about the analysis status, want once:\n%s", n, logged())
+	}
+}
+
 func TestPipExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
-	for _, day := range []string{"", "0001-01-01T00:00:00Z"} {
+	for _, day := range []string{"", "0001-01-01T00:00:00Z", "9999-12-31T23:30:00-01:00", "0000-01-01T00:30:00+01:00"} {
 		if got, ok := signedDatabaseDate(t, pipExportWithDatabaseDate(t, day), ""); ok {
 			t.Errorf("trivyDbDate %q: review.cveDatabase = %q, want no key", day, got)
 		}
