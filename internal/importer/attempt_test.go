@@ -3,6 +3,8 @@ package importer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1044,4 +1046,205 @@ func TestRetryOfOneCauseReportsAnUnlistedPackageLiveAsItEnds(t *testing.T) {
 	if l := ended["left-pad"]; l.State != Published {
 		t.Errorf("left-pad as it ended = %+v, want published", l)
 	}
+}
+
+// signedCall is one call of Progress.Signed.
+type signedCall struct {
+	review  *archive.Review
+	problem string
+}
+
+// recordSigned makes a's progress record each Signed call, and "signed" and
+// "listed" in the order they come.
+func recordSigned(a *Attempt) (calls *[]signedCall, events *[]string) {
+	calls, events = &[]signedCall{}, &[]string{}
+	a.Progress.Signed = func(review *archive.Review, problem string) {
+		*calls = append(*calls, signedCall{review, problem})
+		*events = append(*events, "signed")
+	}
+	a.Progress.Listed = func(Report) { *events = append(*events, "listed") }
+	return calls, events
+}
+
+func TestAttemptGivesTheSignedReviewToTheProgressOnceTheSignatureVerifies(t *testing.T) {
+	check := func(t *testing.T, rep Report, calls []signedCall, events []string) {
+		t.Helper()
+		if rep.Outcome != OutcomeComplete {
+			t.Fatalf("outcome %q (%s)", rep.Outcome, rep.Reason)
+		}
+		if len(calls) != 1 || calls[0].problem != "" || calls[0].review == nil {
+			t.Fatalf("Signed was called %d times with %+v, want once with the review", len(calls), calls)
+		}
+		r := calls[0].review
+		if r.Project != "pdf-renderer" || len(r.Left) != 4 || len(r.Jumps) != 2 || r.Unchanged != 7 {
+			t.Errorf("Signed got the review %+v, want the signed one", r)
+		}
+		if !slices.Equal(events, []string{"signed", "listed"}) {
+			t.Errorf("events %q, want the review before the list", events)
+		}
+	}
+	t.Run("npm", func(t *testing.T) {
+		r := newRunFixture(t)
+		r.serveUploads()
+		addReview(t, r.opts.Manifest, crossingReviewDoc())
+		a := r.attemptOf(t)
+		calls, events := recordSigned(&a)
+		rep := r.runAttempt(t, a)
+		check(t, rep, *calls, *events)
+	})
+	t.Run("pip", func(t *testing.T) {
+		p := newPipFixture(t)
+		addReview(t, p.files.Manifest, crossingReviewDoc())
+		var calls *[]signedCall
+		var events *[]string
+		rep, _ := p.attempt(t, archive.Pip, func(a *Attempt) { calls, events = recordSigned(a) })
+		check(t, rep, *calls, *events)
+	})
+	t.Run("a manifest with no review", func(t *testing.T) {
+		r := newRunFixture(t)
+		r.serveUploads()
+		a := r.attemptOf(t)
+		calls, _ := recordSigned(&a)
+		r.runAttempt(t, a)
+		if len(*calls) != 1 || (*calls)[0].review != nil || (*calls)[0].problem != "" {
+			t.Errorf("Signed got %+v, want one call with no review and no problem", *calls)
+		}
+	})
+}
+
+func TestAttemptGivesTheProblemOfAReviewKeptOut(t *testing.T) {
+	review := crossingReviewDoc()
+	review["unchanged"] = -1
+	t.Run("npm", func(t *testing.T) {
+		r := newRunFixture(t)
+		r.serveUploads()
+		addReview(t, r.opts.Manifest, review)
+		a := r.attemptOf(t)
+		calls, _ := recordSigned(&a)
+		r.runAttempt(t, a)
+		if len(*calls) != 1 || (*calls)[0].review != nil || (*calls)[0].problem != "review.unchanged is negative" {
+			t.Errorf("Signed got %+v, want one call with the problem only", *calls)
+		}
+	})
+	t.Run("pip", func(t *testing.T) {
+		p := newPipFixture(t)
+		addReview(t, p.files.Manifest, review)
+		var calls *[]signedCall
+		p.attempt(t, archive.Pip, func(a *Attempt) { calls, _ = recordSigned(a) })
+		if len(*calls) != 1 || (*calls)[0].review != nil || (*calls)[0].problem != "review.unchanged is negative" {
+			t.Errorf("Signed got %+v, want one call with the problem only", *calls)
+		}
+	})
+}
+
+func TestAttemptGivesNothingBeforeTheSignatureVerifies(t *testing.T) {
+	other, _ := newTestKey()
+	for name, setup := range map[string]func(a *Attempt){
+		"another key": func(a *Attempt) {
+			a.Settings.PublicKey, a.Settings.PublicKeySHA256 = other, archive.PublicKeySHA256(other)
+		},
+		"unsigned": func(a *Attempt) {
+			a.Source.Signature = func(context.Context) (io.ReadCloser, error) { return nil, ErrUnsigned }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunFixture(t)
+			addReview(t, r.opts.Manifest, crossingReviewDoc())
+			a := r.attemptOf(t)
+			setup(&a)
+			calls, _ := recordSigned(&a)
+			if rep := r.runAttempt(t, a); rep.Outcome != OutcomeRefused {
+				t.Fatalf("outcome %q (%s), want refused", rep.Outcome, rep.Reason)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("Signed got %+v before the signature verified", *calls)
+			}
+		})
+	}
+	t.Run("pip, another key", func(t *testing.T) {
+		p := newPipFixture(t)
+		addReview(t, p.files.Manifest, crossingReviewDoc())
+		p.settings.PublicKey, p.settings.PublicKeySHA256 = other, archive.PublicKeySHA256(other)
+		var calls *[]signedCall
+		p.attempt(t, archive.Pip, func(a *Attempt) { calls, _ = recordSigned(a) })
+		if len(*calls) != 0 {
+			t.Errorf("Signed got %+v before the signature verified", *calls)
+		}
+	})
+}
+
+// fileSHA256 is the hex sha256 of the file at path.
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestAttemptKeepsTheMeasuredSHA256OfAnArchiveRefusedAtItsCheck(t *testing.T) {
+	t.Run("npm", func(t *testing.T) {
+		r := newRunFixture(t)
+		a := r.attemptOf(t)
+		a.ExpectedSHA256 = wrongSHA256
+		rep := r.runAttempt(t, a)
+		want := fileSHA256(t, r.opts.Archive)
+		if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, "differs from the expected sha256") {
+			t.Fatalf("outcome %q (%s), want a refusal at the expected sha256", rep.Outcome, rep.Reason)
+		}
+		if rep.ReceivedSHA256 != want {
+			t.Errorf("received sha256 %q, want the measured %q", rep.ReceivedSHA256, want)
+		}
+	})
+	t.Run("pip", func(t *testing.T) {
+		p := newPipFixture(t)
+		rep, _ := p.attempt(t, archive.Pip, func(a *Attempt) { a.ExpectedSHA256 = wrongSHA256 })
+		want := fileSHA256(t, p.files.Archive)
+		if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, "differs from the expected sha256") {
+			t.Fatalf("outcome %q (%s), want a refusal at the expected sha256", rep.Outcome, rep.Reason)
+		}
+		if rep.ReceivedSHA256 != want {
+			t.Errorf("received sha256 %q, want the measured %q", rep.ReceivedSHA256, want)
+		}
+	})
+}
+
+func TestAttemptKeepsNoSHA256OnASignatureRefusal(t *testing.T) {
+	other, _ := newTestKey()
+	r := newRunFixture(t)
+	a := r.attemptOf(t)
+	a.Settings.PublicKey, a.Settings.PublicKeySHA256 = other, archive.PublicKeySHA256(other)
+	rep := r.runAttempt(t, a)
+	if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, "signed by another key") {
+		t.Fatalf("outcome %q (%s), want a signature refusal", rep.Outcome, rep.Reason)
+	}
+	if rep.ReceivedSHA256 != "" {
+		t.Errorf("received sha256 %q on a signature refusal, want none", rep.ReceivedSHA256)
+	}
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "receivedSha256") {
+		t.Errorf("the report names a received sha256: %s", b)
+	}
+}
+
+func TestAttemptKeepsTheManifestsSHA256OnAnArchiveThatPassed(t *testing.T) {
+	t.Run("npm", func(t *testing.T) {
+		r := newRunFixture(t)
+		r.serveUploads()
+		rep := r.runAttempt(t, r.attemptOf(t))
+		if rep.Outcome != OutcomeComplete || rep.Archive.SHA256 == "" || rep.ReceivedSHA256 != rep.Archive.SHA256 {
+			t.Errorf("outcome %q, received sha256 %q, want the manifest's %q", rep.Outcome, rep.ReceivedSHA256, rep.Archive.SHA256)
+		}
+	})
+	t.Run("pip", func(t *testing.T) {
+		rep, _ := newPipFixture(t).attempt(t, archive.Pip)
+		if rep.Outcome != OutcomeComplete || rep.Archive.SHA256 == "" || rep.ReceivedSHA256 != rep.Archive.SHA256 {
+			t.Errorf("outcome %q, received sha256 %q, want the manifest's %q", rep.Outcome, rep.ReceivedSHA256, rep.Archive.SHA256)
+		}
+	})
 }

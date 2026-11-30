@@ -1,0 +1,174 @@
+package imports
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/MorganKryze/sealift/archive"
+)
+
+// reviewFile holds the signed review an import kept, beside its record.
+const reviewFile = "review.json"
+
+// maxKeptReview bounds review.json: the review comes from a manifest of at
+// most archive.MaxManifestSize bytes, and written again without HTML
+// escapes it stays within twice that.
+const maxKeptReview = 2 * archive.MaxManifestSize
+
+// The kinds of a carried item.
+const (
+	carriedCVE    = "cve"
+	carriedJump   = "jump"
+	carriedYanked = "yanked"
+)
+
+// Kept is what an import kept of the signed review, at the first attempt
+// whose signature verified and whose manifest parsed. Neither Review nor
+// Problem is set when the manifest carried no review.
+type Kept struct {
+	Review  bool      `json:"review"`            // review.json holds the signed review
+	Problem string    `json:"problem,omitempty"` // names the field, repeats no value
+	Dropped []string  `json:"dropped,omitempty"`
+	Carried []Carried `json:"carried"`
+}
+
+// Carried is one thing the review carries with a reason: the CVEs of one
+// dependency and version, a jump, or a yanked release.
+type Carried struct {
+	Kind    string   `json:"kind"` // cve, jump or yanked
+	Subject string   `json:"subject"`
+	IDs     []string `json:"ids,omitempty"`
+	Moves   int      `json:"moves,omitempty"`
+	Reason  string   `json:"reason"`
+}
+
+// errKept stops Keep's update once the import keeps a review.
+var errKept = errors.New("imports: the import already keeps its review")
+
+// Keep records what running attempt n read of the signed review: the review
+// itself in review.json, or the problem that kept it out, with the items it
+// carries. Only the first call of an import writes; later ones change
+// nothing.
+func (s *Store) Keep(user, id string, n int, review *archive.Review, problem string) error {
+	var data []byte
+	if review != nil {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(review); err != nil {
+			return fmt.Errorf("imports: %w", err)
+		}
+		data = buf.Bytes()
+		if len(data) > maxKeptReview {
+			review, data, problem = nil, nil, fmt.Sprintf("review is larger than the %d bytes an import keeps", maxKeptReview)
+		}
+	}
+	kept := &Kept{Review: review != nil, Problem: problem, Carried: carriedOf(review)}
+	if review != nil {
+		kept.Dropped = review.Dropped
+	}
+	_, err := s.update(user, id, func(imp *Import) (string, error) {
+		if _, err := running(imp, n); err != nil {
+			return "", err
+		}
+		if imp.Kept != nil {
+			return "", errKept
+		}
+		// The file is in place before the record names it.
+		if data != nil {
+			if err := writeWhole(filepath.Join(s.dir(user, id), reviewFile), data); err != nil {
+				return "", err
+			}
+		}
+		imp.Kept = kept
+		return "", nil
+	})
+	if errors.Is(err, errKept) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if kept.Problem != "" {
+		s.log.Warn("kept a signed review out", "user", user, "id", id, "problem", kept.Problem)
+	}
+	if len(kept.Dropped) > 0 {
+		s.log.Warn("dropped a signed field", "user", user, "id", id, "fields", kept.Dropped)
+	}
+	return nil
+}
+
+// KeptReview reads the signed review the import keeps, or nil when its
+// record keeps none.
+func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
+	if !ValidUser(user) || !ValidID(id) {
+		return nil, ErrNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	imp, err := s.read(user, id)
+	if err != nil {
+		return nil, err
+	}
+	if imp.Kept == nil || !imp.Kept.Review {
+		return nil, nil
+	}
+	f, err := os.Open(filepath.Join(s.dir(user, id), reviewFile))
+	if err != nil {
+		return nil, fmt.Errorf("imports: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxKeptReview+1))
+	if err != nil {
+		return nil, fmt.Errorf("imports: %w", err)
+	}
+	if len(b) > maxKeptReview {
+		return nil, fmt.Errorf("imports: the kept review is larger than %d bytes", maxKeptReview)
+	}
+	var r archive.Review
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("imports: damaged kept review: %w", err)
+	}
+	return &r, nil
+}
+
+// carriedOf lists what r carries with a reason, in the review's order: the
+// CVEs of each dependency and version under one reason, each jump with the
+// number of packages it moves, each yanked release.
+func carriedOf(r *archive.Review) []Carried {
+	out := []Carried{}
+	if r == nil {
+		return out
+	}
+	type cveKey struct{ subject, reason string }
+	at := map[cveKey]int{}
+	for _, l := range r.Left {
+		if l.Reason == "" {
+			continue
+		}
+		k := cveKey{l.Dependency + "@" + l.Version, l.Reason}
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, Carried{Kind: carriedCVE, Subject: k.subject, Reason: l.Reason})
+		}
+		out[i].IDs = append(out[i].IDs, l.ID)
+	}
+	for _, j := range r.Jumps {
+		subject := j.Family
+		if subject == "" && len(j.Packages) > 0 {
+			subject = j.Packages[0].Name
+		}
+		out = append(out, Carried{Kind: carriedJump, Subject: subject, Moves: len(j.Packages), Reason: j.Reason})
+	}
+	for _, y := range r.Yanked {
+		out = append(out, Carried{Kind: carriedYanked, Subject: y.Dependency + "@" + y.Version, Reason: y.Reason})
+	}
+	return out
+}

@@ -39,6 +39,11 @@ type Report struct {
 	// the signature verifies. A record written by 0.7.0 or earlier, and a
 	// report refused before the signature verified, have none.
 	Crossing *Crossing `json:"crossing,omitempty"`
+	// ReceivedSHA256 is the sha256 of the archive the attempt read to its
+	// end: the measured one on an archive refused at its check, the
+	// manifest's on one that passed. A refusal before the archive was read
+	// and a record written by sealift 0.8.0 or earlier have none.
+	ReceivedSHA256 string `json:"receivedSha256,omitempty"`
 }
 
 // Crossing names an archive's crossing from its signed manifest: the

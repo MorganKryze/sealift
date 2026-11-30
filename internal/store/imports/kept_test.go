@@ -1,0 +1,312 @@
+package imports
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/importer"
+)
+
+// signedReview is a review that carries two CVEs of one dependency and
+// version under one reason, one of another dependency, one without a
+// reason, a family jump, a lone jump and a yanked release.
+func signedReview() *archive.Review {
+	after := [5]int{0, 1, 3, 1, 0}
+	left := func(dep, version, id, reason string) archive.ReviewCVE {
+		return archive.ReviewCVE{Dependency: dep, Version: version, ID: id, Severity: "HIGH", Package: dep, Reason: reason}
+	}
+	move := func(name string) archive.ReviewMove {
+		return archive.ReviewMove{Name: name, From: "1.0.0", To: "2.0.0"}
+	}
+	return &archive.Review{
+		Project:     "pdf-renderer",
+		CVEDatabase: "2026-11-29",
+		CVEs:        archive.ReviewCVEs{Before: [5]int{1, 4, 6, 2, 0}, After: &after},
+		Updates:     []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0", Fixed: [5]int{0, 1, 0, 0, 0}}},
+		Kept:        []archive.ReviewKept{},
+		Jumps: []archive.ReviewJump{
+			{Family: "jinja 3", Packages: []archive.ReviewMove{move("jinja2"), move("markupsafe")}, Reason: "The templates moved to the next line."},
+			{Packages: []archive.ReviewMove{move("certifi")}, Reason: "The new line drops an old root."},
+		},
+		Left: []archive.ReviewCVE{
+			left("html5lib", "1.0.0", "CVE-2024-0001", "No release fixes it; the parser reads our own pages only."),
+			left("lxml", "4.9.0", "CVE-2024-0003", "No release fixes it; the feature is off."),
+			left("html5lib", "1.0.0", "CVE-2024-0002", "No release fixes it; the parser reads our own pages only."),
+			left("chardet", "5.0.0", "CVE-2024-0004", ""),
+		},
+		Unchanged: 7,
+		Yanked:    []archive.ReviewYanked{{Dependency: "urllib3", Version: "2.0.0", IndexReason: "broken wheel", Reason: "Pinned by the vendor's client."}},
+	}
+}
+
+// runningImport creates an import for alice and starts its first attempt.
+func runningImport(t *testing.T, s *Store) Import {
+	t.Helper()
+	imp := newImport(t, s, "alice")
+	if _, _, err := s.Begin("alice", imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	return imp
+}
+
+// nextAttempt ends the running attempt of imp incomplete, retries it and
+// starts the retry, and returns its number.
+func nextAttempt(t *testing.T, s *Store, imp Import) int {
+	t.Helper()
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := got.Attempts[len(got.Attempts)-1].N
+	if err := s.Finish(imp.User, imp.ID, n, importer.Report{Outcome: importer.OutcomeIncomplete}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Retry(imp.User, imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, next, err := s.Begin(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+func readKept(t *testing.T, s *Store, imp Import) *Kept {
+	t.Helper()
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got.Kept
+}
+
+func TestKeepsTheReviewOncePerImportAndNeverChangesItOnALaterAttempt(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 2, signedReview(), ""); err == nil {
+		t.Error("Keep took a review for an attempt that is not the latest")
+	}
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "alice", imp.ID, "review.json")
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, path, 0o600)
+	kept := readKept(t, s, imp)
+	if kept == nil || !kept.Review || kept.Problem != "" || len(kept.Carried) != 5 {
+		t.Fatalf("kept %+v, want the review and its five carried items", kept)
+	}
+
+	n := nextAttempt(t, s, imp)
+	other := signedReview()
+	other.Project, other.Unchanged = "another-project", 99
+	other.Dropped = []string{"review.cveDatabase"}
+	if err := s.Keep("alice", imp.ID, n, other, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Keep("alice", imp.ID, n, nil, "review.unchanged is negative"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, after) {
+		t.Errorf("a later attempt changed review.json:\n%s\nwant\n%s", after, first)
+	}
+	if got := readKept(t, s, imp); !reflect.DeepEqual(got, kept) {
+		t.Errorf("a later attempt changed the record's kept %+v, want %+v", got, kept)
+	}
+	review, err := s.KeptReview("alice", imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := signedReview(); !reflect.DeepEqual(review, want) {
+		t.Errorf("kept review %+v, want the first attempt's %+v", review, want)
+	}
+}
+
+func TestKeepsTheProblemAndLogsItOnce(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	imp := runningImport(t, s)
+	const problem = "review.left[1].severity is not one of CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN"
+	if err := s.Keep("alice", imp.ID, 1, nil, problem); err != nil {
+		t.Fatal(err)
+	}
+	want := &Kept{Problem: problem, Carried: []Carried{}}
+	if got := readKept(t, s, imp); !reflect.DeepEqual(got, want) {
+		t.Errorf("kept %+v, want %+v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(root, "alice", imp.ID, "review.json")); !os.IsNotExist(err) {
+		t.Errorf("a review kept out left review.json: %v", err)
+	}
+	n := nextAttempt(t, s, imp)
+	if err := s.Keep("alice", imp.ID, n, nil, problem); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if c := strings.Count(out, "kept a signed review out"); c != 1 {
+		t.Errorf("the problem was logged %d times, want once:\n%s", c, out)
+	}
+	if !strings.Contains(out, "review.left[1].severity") || !strings.Contains(out, imp.ID) {
+		t.Errorf("the log line names neither the problem nor the import:\n%s", out)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err != nil || review != nil {
+		t.Errorf("KeptReview = %+v, %v, want no review", review, err)
+	}
+}
+
+func TestLogsADroppedProjectOnce(t *testing.T) {
+	s, logs := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	review := signedReview()
+	review.Project, review.Dropped = "", []string{"review.project"}
+	if err := s.Keep("alice", imp.ID, 1, review, ""); err != nil {
+		t.Fatal(err)
+	}
+	n := nextAttempt(t, s, imp)
+	if err := s.Keep("alice", imp.ID, n, review, ""); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if c := strings.Count(out, "dropped a signed field"); c != 1 || !strings.Contains(out, "review.project") {
+		t.Errorf("the drop was logged %d times, want once naming review.project:\n%s", c, out)
+	}
+	if kept := readKept(t, s, imp); kept == nil || !reflect.DeepEqual(kept.Dropped, []string{"review.project"}) {
+		t.Errorf("kept %+v, want review.project dropped", kept)
+	}
+}
+
+func TestListsEachCarriedItemWithItsReason(t *testing.T) {
+	want := []Carried{
+		{Kind: "cve", Subject: "html5lib@1.0.0", IDs: []string{"CVE-2024-0001", "CVE-2024-0002"}, Reason: "No release fixes it; the parser reads our own pages only."},
+		{Kind: "cve", Subject: "lxml@4.9.0", IDs: []string{"CVE-2024-0003"}, Reason: "No release fixes it; the feature is off."},
+		{Kind: "jump", Subject: "jinja 3", Moves: 2, Reason: "The templates moved to the next line."},
+		{Kind: "jump", Subject: "certifi", Moves: 1, Reason: "The new line drops an old root."},
+		{Kind: "yanked", Subject: "urllib3@2.0.0", Reason: "Pinned by the vendor's client."},
+	}
+	if got := carriedOf(signedReview()); !reflect.DeepEqual(got, want) {
+		t.Errorf("carried\n%+v\nwant\n%+v", got, want)
+	}
+	if got := carriedOf(&archive.Review{}); got == nil || len(got) != 0 {
+		t.Errorf("a review that carries nothing lists %#v, want an empty list", got)
+	}
+}
+
+func TestWritesTheReviewWholeThroughATemporaryFile(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	dir := filepath.Join(root, "alice", imp.ID)
+	// A directory in review.json's place makes the rename fail.
+	if err := os.MkdirAll(filepath.Join(dir, "review.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err == nil {
+		t.Error("Keep reported a review it could not write")
+	}
+	if kept := readKept(t, s, imp); kept != nil {
+		t.Errorf("the record names a review that was never written: %+v", kept)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "review.json.tmp")); !os.IsNotExist(err) {
+		t.Errorf("a failed keep left review.json.tmp: %v", err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(dir, "review.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "review.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got archive.Review
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("review.json does not read whole: %v", err)
+	}
+	if want := signedReview(); !reflect.DeepEqual(&got, want) {
+		t.Errorf("review.json holds %+v, want %+v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "review.json.tmp")); !os.IsNotExist(err) {
+		t.Errorf("review.json.tmp stays after the keep: %v", err)
+	}
+}
+
+func TestReadsAKeptReviewWithinItsBound(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "alice", imp.ID, "review.json")
+	b, err := json.Marshal(signedReview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := 2 * archive.MaxManifestSize
+	// Trailing spaces keep the JSON valid at any length.
+	if err := os.WriteFile(path, append(b, bytes.Repeat([]byte(" "), bound-len(b))...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err != nil || review == nil || review.Project != "pdf-renderer" {
+		t.Errorf("a review of %d bytes read %+v, %v, want it read", bound, review, err)
+	}
+	if err := os.WriteFile(path, append(b, bytes.Repeat([]byte(" "), bound+1-len(b))...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err == nil {
+		t.Errorf("a review of %d bytes read %+v, want an error", bound+1, review)
+	}
+	if err := os.WriteFile(path, b[:len(b)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err == nil {
+		t.Errorf("half a review read %+v, want an error", review)
+	}
+}
+
+func TestAnswersNoReviewForARecordThatKeepsNone(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	// A review.json the record does not name, as a crash before the
+	// record's write leaves, is never read.
+	b, err := json.Marshal(signedReview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", imp.ID, "review.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err != nil || review != nil {
+		t.Errorf("KeptReview = %+v, %v, want no review", review, err)
+	}
+	if err := s.Keep("alice", imp.ID, 1, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if kept := readKept(t, s, imp); kept == nil || kept.Review || kept.Problem != "" {
+		t.Errorf("a manifest with no review kept %+v, want neither a review nor a problem", kept)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err != nil || review != nil {
+		t.Errorf("KeptReview = %+v, %v, want no review", review, err)
+	}
+	for _, tc := range []struct{ user, id string }{{"bob", imp.ID}, {"alice", "20261106T101500Z-00000099"}, {"../alice", imp.ID}} {
+		if review, err := s.KeptReview(tc.user, tc.id); review != nil || err == nil {
+			t.Errorf("KeptReview(%q, %q) = %+v, %v, want not found", tc.user, tc.id, review, err)
+		}
+	}
+}

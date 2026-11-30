@@ -6,9 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -777,5 +779,40 @@ func TestQueueCancelOfAnAttemptThatCouldNotStartAnswersEnded(t *testing.T) {
 	close(h.release)
 	if !errors.Is(err, ErrEnded) {
 		t.Errorf("err = %v, want ErrEnded", err)
+	}
+}
+
+func TestQueueKeepsTheReviewTheRunGivesBeforeItsPackagesAreListed(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := newImport(t, s, "alice")
+	type seen struct {
+		kept   *Kept
+		review *archive.Review
+		err    error
+	}
+	inRun := make(chan seen, 1)
+	q := NewQueue(s, func(_ context.Context, i Import, _ string, p importer.Progress) (importer.Report, Remover) {
+		p.Signed(signedReview(), "")
+		got, _ := s.Get(i.User, i.ID)
+		review, err := s.KeptReview(i.User, i.ID)
+		inRun <- seen{got.Kept, review, err}
+		p.Listed(importer.Report{Packages: []importer.Result{{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Pending}}})
+		p.Ended(0, importer.Result{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Published})
+		return completeReport(), nil
+	}, quietLog())
+	t.Cleanup(q.Close)
+	q.Submit(imp.User, imp.ID)
+
+	during := waitFor(t, inRun, "the run to keep its review")
+	if during.err != nil || during.kept == nil || !during.kept.Review || !reflect.DeepEqual(during.review, signedReview()) {
+		t.Errorf("before the list the store kept %+v and the review %+v (%v), want the run's review", during.kept, during.review, during.err)
+	}
+	q.Close()
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome() != importer.OutcomeComplete || got.Kept == nil || len(got.Kept.Carried) != 5 {
+		t.Errorf("outcome %q, kept %+v, want a complete import that keeps its review", got.Outcome(), got.Kept)
 	}
 }

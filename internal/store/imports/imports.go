@@ -99,6 +99,9 @@ type Import struct {
 	Signature      *Object   `json:"signature,omitempty"`
 	ExpectedSHA256 string    `json:"expectedSha256"`
 	Attempts       []Attempt `json:"attempts"`
+	// Kept is what the import kept of the signed review, once per import.
+	// A record written by sealift 0.8.0 or earlier has none.
+	Kept *Kept `json:"kept,omitempty"`
 }
 
 // Outcome is the latest attempt's outcome, or "queued" or "running" while it
@@ -504,13 +507,18 @@ func (s *Store) write(imp Import) error {
 	if err != nil {
 		return fmt.Errorf("imports: %w", err)
 	}
-	dir := s.dir(imp.User, imp.ID)
-	tmp := filepath.Join(dir, recordFile+".tmp")
+	return writeWhole(filepath.Join(s.dir(imp.User, imp.ID), recordFile), append(b, '\n'))
+}
+
+// writeWhole replaces the file at path with data through path.tmp and a
+// rename, so a reader finds the old file or the new one, never a part.
+func writeWhole(path string, data []byte) error {
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("imports: %w", err)
 	}
-	_, err = f.Write(append(b, '\n'))
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -518,7 +526,7 @@ func (s *Store) write(imp Import) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, filepath.Join(dir, recordFile))
+		err = os.Rename(tmp, path)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)

@@ -2,6 +2,7 @@ package imports
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -985,5 +986,201 @@ func TestStoreKeepsTheCrossingThroughAWriteAndARead(t *testing.T) {
 				t.Errorf("crossing read back %+v, want %+v", c, crossing)
 			}
 		})
+	}
+}
+
+// record080 is an import as sealift 0.8.0 wrote it: a crossing with the
+// review's figures and no lists.
+const record080 = `{
+  "formatVersion": 1,
+  "id": "20261127T090000Z-00000000",
+  "user": "alice",
+  "createdAt": "2026-11-27T09:00:00Z",
+  "archive": {"key": "packages/pip/data/packages_pip.tar.gz", "etag": "\"dd\"", "size": 8192},
+  "manifest": {"key": "packages/pip/data/manifest.json", "etag": "\"ee\"", "size": 1300},
+  "signature": {"key": "packages/pip/data/manifest.json.sig", "etag": "\"ff\"", "size": 214},
+  "expectedSha256": "",
+  "attempts": [
+    {
+      "n": 1, "status": "ended",
+      "queuedAt": "2026-11-27T09:00:00Z", "startedAt": "2026-11-27T09:00:01Z", "endedAt": "2026-11-27T09:00:09Z",
+      "outcome": "incomplete",
+      "report": {
+        "outcome": "incomplete", "reason": "", "unencrypted": false, "importVersion": "0.8.0",
+        "archive": {"file": "packages_pip.tar.gz", "sha256": "9d2574892063f995fdf756bce07f46c1a5193e54cd52837ed91e32008ccf41ac", "size": 8192},
+        "toolVersion": "0.8.0", "analysisId": "20261127T080000Z",
+        "target": {"os": "linux", "cpu": "x86_64", "libc": "", "node": "", "pnpmVer": "", "python": "3.11.2", "glibc": "2.28"},
+        "nexus": {"url": "https://nexus.example:8443", "repository": "pypi-hosted"},
+        "counts": {"published": 0, "present": 0, "failed": 1},
+        "packages": [{"name": "six", "version": "1.16.0", "file": "six-1.16.0-py2.py3-none-any.whl", "state": "failed", "reason": "nexus answered 500", "note": "", "kind": "nexus"}],
+        "publicKeySha256": "1f3870be274f6c49b3e31a0c6728957f1f3870be274f6c49b3e31a0c6728957f",
+        "archiveChecked": true,
+        "ecosystem": "pip",
+        "crossing": {
+          "project": "data-tools", "sealedAt": "2026-11-27T08:30:00Z", "packages": 1,
+          "review": {"updated": 2, "cvesBefore": [1, 4, 6, 2, 0], "cvesAfter": [0, 1, 3, 1, 0], "carried": 1, "jumps": 1}
+        }
+      }
+    },
+    {
+      "n": 2, "status": "ended",
+      "queuedAt": "2026-11-27T09:10:00Z", "startedAt": "2026-11-27T09:10:01Z", "endedAt": "2026-11-27T09:10:04Z",
+      "outcome": "complete", "retry": ["six-1.16.0-py2.py3-none-any.whl"],
+      "report": {
+        "outcome": "complete", "reason": "", "unencrypted": false, "importVersion": "0.8.0",
+        "archive": {"file": "packages_pip.tar.gz", "sha256": "9d2574892063f995fdf756bce07f46c1a5193e54cd52837ed91e32008ccf41ac", "size": 8192},
+        "toolVersion": "0.8.0", "analysisId": "20261127T080000Z",
+        "target": {"os": "linux", "cpu": "x86_64", "libc": "", "node": "", "pnpmVer": "", "python": "3.11.2", "glibc": "2.28"},
+        "nexus": {"url": "https://nexus.example:8443", "repository": "pypi-hosted"},
+        "counts": {"published": 1, "present": 0, "failed": 0},
+        "packages": [{"name": "six", "version": "1.16.0", "file": "six-1.16.0-py2.py3-none-any.whl", "state": "published", "reason": "", "note": ""}],
+        "publicKeySha256": "1f3870be274f6c49b3e31a0c6728957f1f3870be274f6c49b3e31a0c6728957f",
+        "archiveChecked": true,
+        "ecosystem": "pip",
+        "crossing": {
+          "project": "data-tools", "sealedAt": "2026-11-27T08:30:00Z", "packages": 1,
+          "review": {"updated": 2, "cvesBefore": [1, 4, 6, 2, 0], "cvesAfter": [0, 1, 3, 1, 0], "carried": 1, "jumps": 1}
+        }
+      },
+      "removal": {"removed": true, "reason": ""}
+    }
+  ]
+}
+`
+
+// plantRecord writes data as the record of user's import id.
+func plantRecord(t *testing.T, root, user, id, data string) {
+	t.Helper()
+	dir := filepath.Join(root, user, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "import.json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadsRecordsWrittenBy070And080WithEveryAddedFieldAbsent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id, data string
+		crossing bool
+	}{
+		"0.7.0": {"20261123T141500Z-0c7e5a19", record070, false},
+		"0.8.0": {"20261127T090000Z-00000000", record080, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := testRoot(t)
+			s, _ := openStore(t, root)
+			plantRecord(t, root, "alice", tc.id, tc.data)
+			got, err := s.Get("alice", tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Kept != nil || got.Outcome() != importer.OutcomeComplete {
+				t.Errorf("kept %+v, outcome %q, want no kept review on a complete import", got.Kept, got.Outcome())
+			}
+			for _, a := range got.Attempts {
+				if a.Report.ReceivedSHA256 != "" || (a.Report.Crossing != nil) != tc.crossing {
+					t.Errorf("attempt %d: received sha256 %q, crossing %+v", a.N, a.Report.ReceivedSHA256, a.Report.Crossing)
+				}
+			}
+			if tc.crossing {
+				if r := got.Attempts[1].Report.Crossing.Review; r == nil || r.CVEsAfter == nil || r.Carried != 1 || r.Jumps != 1 {
+					t.Errorf("the 0.8.0 figures read %+v", r)
+				}
+			}
+			b, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{`"kept"`, `"receivedSha256"`} {
+				if strings.Contains(string(b), key) {
+					t.Errorf("the record reads back with %s, which it never held: %s", key, b)
+				}
+			}
+			if review, err := s.KeptReview("alice", tc.id); err != nil || review != nil {
+				t.Errorf("KeptReview = %+v, %v, want no review", review, err)
+			}
+			if list, err := s.List("alice"); err != nil || len(list) != 1 {
+				t.Errorf("List = %d imports, %v, want the record", len(list), err)
+			}
+		})
+	}
+}
+
+// fileSums is the sha256 of every file below root, by path.
+func fileSums(t *testing.T, root string) map[string][32]byte {
+	t.Helper()
+	sums := map[string][32]byte{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sums[path] = sha256.Sum256(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sums
+}
+
+func TestChangesNoStoredFileByReadingIt(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	plantRecord(t, root, "alice", "20261123T141500Z-0c7e5a19", record070)
+	plantRecord(t, root, "alice", "20261127T090000Z-00000000", record080)
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	before := fileSums(t, root)
+	for _, id := range []string{"20261123T141500Z-0c7e5a19", "20261127T090000Z-00000000", imp.ID} {
+		if _, err := s.Get("alice", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.KeptReview("alice", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if list, err := s.List("alice"); err != nil || len(list) != 3 {
+		t.Fatalf("List = %d imports, %v", len(list), err)
+	}
+	if after := fileSums(t, root); !reflect.DeepEqual(before, after) {
+		t.Errorf("reading changed the stored files: %d before, %d after", len(before), len(after))
+	}
+}
+
+func TestKeepsNoCVEsAfterWhenTheReviewHasNone(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	rep := listedReport()
+	rep.Crossing = &importer.Crossing{SealedAt: "2026-11-27T08:30:00Z", Packages: 2, Review: &importer.CrossingReview{CVEsBefore: [5]int{1, 4, 6, 2, 0}}}
+	if err := s.Listed("alice", imp.ID, 1, rep); err != nil {
+		t.Fatal(err)
+	}
+	review := signedReview()
+	review.CVEs.After = nil
+	if err := s.Keep("alice", imp.ID, 1, review, ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "alice", imp.ID)
+	for file, key := range map[string]string{"import.json": `"cvesAfter"`, "review.json": `"after"`} {
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), key) {
+			t.Errorf("%s names %s for a review with no after count: %s", file, key, b)
+		}
+	}
+	got, err := s.KeptReview("alice", imp.ID)
+	if err != nil || got == nil || got.CVEs.After != nil {
+		t.Errorf("KeptReview = %+v, %v, want a review with no after count", got, err)
 	}
 }

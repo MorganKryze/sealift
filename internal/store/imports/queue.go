@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -235,6 +236,11 @@ func (q *Queue) process(c *current) {
 	}
 	progress := importer.Progress{
 		Cancelled: c.cancel,
+		Signed: func(review *archive.Review, problem string) {
+			if err := q.s.Keep(it.user, it.id, n, review, problem); err != nil {
+				logf("could not keep the signed review", err)
+			}
+		},
 		Listed: func(rep importer.Report) {
 			if err := q.s.Listed(it.user, it.id, n, rep); err != nil {
 				logf("could not store the package list", err)

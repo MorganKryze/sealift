@@ -11,8 +11,9 @@ import (
 
 // Sweep runs at startup, before anything is queued. It ends every queued or
 // running attempt as interrupted, fails the packages still pending, and
-// removes working directories. It starts nothing. It returns the number of
-// attempts it marked; a damaged import is logged and left as it is.
+// removes working directories and the files a crash left half written. It
+// starts nothing. It returns the number of attempts it marked; a damaged
+// import is logged and left as it is.
 func (s *Store) Sweep() (marked int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -81,7 +82,7 @@ func (s *Store) sweepOne(user, id string) (int, error) {
 		return marked, err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" {
+		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" || e.Name() == reviewFile+".tmp" {
 			if err := os.RemoveAll(filepath.Join(s.dir(user, id), e.Name())); err != nil {
 				return marked, err
 			}
