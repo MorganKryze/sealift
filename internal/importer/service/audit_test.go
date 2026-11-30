@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -242,5 +243,21 @@ func TestAnswers429WhileAnotherAuditRunsThenServesTheNext(t *testing.T) {
 	}
 	if got := readAudit(t, r.get(auditPath(auditFrom, auditTo), "t")); len(got.Imports) != 1 {
 		t.Errorf("the audit after the first lists %d imports, want 1", len(got.Imports))
+	}
+}
+
+func TestCountsTheCarriedItemsARowLeavesOut(t *testing.T) {
+	r := newReportRig(t)
+	carried := make([]imports.Carried, 120)
+	for i := range carried {
+		carried[i] = imports.Carried{Kind: "yanked", Subject: fmt.Sprintf("dep-%d@1.0.0", i), Reason: "kept on purpose"}
+	}
+	imp := record(idAt(0), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: carried}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{})
+	row := rowOf(t, readAudit(t, r.get(auditPath(auditFrom, auditTo), "t")), idAt(0))
+	if row.Review.Carried == nil || row.Review.CarriedMore == nil || len(*row.Review.Carried)+*row.Review.CarriedMore != 120 || *row.Review.CarriedMore == 0 {
+		t.Errorf("review %s, want a capped list and the count of the rest", mustJSON(row.Review))
 	}
 }

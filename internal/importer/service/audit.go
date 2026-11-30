@@ -66,6 +66,9 @@ func auditRowOf(a imports.Audited) AuditRow {
 			carried = append(carried, item)
 		}
 		row.Review.Carried = &carried
+		if a.CarriedMore > 0 {
+			row.Review.CarriedMore = &a.CarriedMore
+		}
 	case ReviewStateFigures:
 		row.Review.Figures = figuresOf(imp)
 	}

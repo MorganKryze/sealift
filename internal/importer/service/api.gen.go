@@ -324,6 +324,9 @@ type AuditReview struct {
 	// Carried What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier.
 	Carried *[]CarriedItem `json:"carried,omitempty"`
 
+	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none.
+	CarriedMore *int `json:"carriedMore,omitempty"`
+
 	// Figures The review's figures. Absent unless the state is kept or figures.
 	Figures *CrossingReview `json:"figures,omitempty"`
 

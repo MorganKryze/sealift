@@ -35,11 +35,17 @@ function carriedParts(items: Carried[]): string[] {
   return parts
 }
 
+/** Adds to carried words the items the audit left out of the answer to bound it. */
+function withMore(parts: string[], more: number): string {
+  if (more === 0) return parts.join(", ") || "0"
+  return parts.length > 0 ? `${parts.join(", ")}, and ${COUNT.format(more)} more` : plural(more, "carried item")
+}
+
 /** What a row carried with a reason, in words: "1 known CVE, 2 major jumps", "0", or why the record cannot say. */
 export function carriedWords(row: AuditRow): string {
   const { state, figures, carried } = row.review
   if (state === "not-read") return "Not read"
-  if (state === "kept") return carriedParts(carried ?? []).join(", ") || "0"
+  if (state === "kept") return withMore(carriedParts(carried ?? []), row.review.carriedMore ?? 0)
   if (state === "figures" && figures) {
     const parts = figures.jumps > 0 ? [plural(figures.jumps, "major jump")] : []
     if (figures.carried > 0) parts.push("carried CVEs not recorded")
@@ -91,7 +97,7 @@ export function monthTotals(rows: AuditRow[]) {
   const recordedJumps = sum(shown.filter((r) => r.review.state === "figures").map((r) => r.review.figures?.jumps ?? 0))
   const parts = carriedParts([...items, ...(recordedJumps > 0 ? [{ kind: "jump" as const, subject: "", moves: recordedJumps, reason: "" }] : [])])
   const unrecorded = shown.filter((r) => r.review.state === "figures" && (r.review.figures?.carried ?? 0) > 0).length
-  const carried = (parts.join(", ") || "0") + (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "")
+  const carried = withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))) + (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "")
   return {
     before, after, carried,
     imports: shown.length,
@@ -144,7 +150,7 @@ export function auditCsv(input: { instance: string; month: string; audit: Audit;
       if (!figures) return [noFigures(row), noFigures(row)]
       return [figures.cvesBefore[i] ?? 0, figures.cvesAfter ? (figures.cvesAfter[i] ?? 0) : "not checked together"]
     })
-    const items = row.review.state === "kept" && row.review.carried?.length ? row.review.carried.map(itemLine).join("\n") : carriedWords(row)
+    const items = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map(itemLine), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])].join("\n") : carriedWords(row)
     rows.push([
       crossingName(row, audit.imports), reportAddress(origin, row.importer, row.id), row.ecosystem, row.packages.total, row.importer,
       result.missing ? `${result.label}, ${COUNT.format(result.missing)} not in Nexus` : result.label,

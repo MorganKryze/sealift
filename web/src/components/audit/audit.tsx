@@ -226,6 +226,7 @@ function Row({ row, rows, severities, open, onToggle }: { row: AuditRow; rows: A
               {items.map((item, i) => (
                 <Item key={i} item={item} />
               ))}
+              {row.review.carriedMore ? <li className="border-t border-rule px-4 py-3 text-[13px] text-muted">{`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`}</li> : null}
             </ul>
           </td>
         </tr>

@@ -1325,6 +1325,12 @@ components:
             kept, so from every record written by sealift 0.8.0 or earlier.
           items:
             $ref: "#/components/schemas/CarriedItem"
+        carriedMore:
+          type: integer
+          minimum: 0
+          description: >
+            How many carried items the audit leaves out of carried to bound
+            its answer. The import's report lists them all. Absent when none.
       required:
         - state
     CarriedItem:

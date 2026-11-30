@@ -233,6 +233,11 @@ describe("the audit", () => {
     expect(carriedWords(SEARCH)).toBe("0")
   })
 
+  it("counts the carried items the audit left out of a row", () => {
+    expect(carriedWords({ ...WEB, review: { ...WEB.review, carriedMore: 70 } })).toBe("1 known CVE, 2 major jumps, and 70 more")
+    expect(carriedWords({ ...SEARCH, review: { ...SEARCH.review, carriedMore: 1200 } })).toBe("1,200 carried items")
+  })
+
   it("says Nothing crossed this month and keeps Export CSV active", async () => {
     answer = () => json(audit([], { total: 0 }))
     const saved: Blob[] = []

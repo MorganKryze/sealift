@@ -100,6 +100,13 @@ describe("auditCsv", () => {
     expect(rows[3][18]).toBe("1 known CVE, 2 major jumps")
   })
 
+  it("says how many carried items the audit left out of a row and of the total", () => {
+    const capped = row({ review: { ...row().review, carriedMore: 70 } })
+    const rows = parse(csv([capped]).text).map((r) => r.map((c) => c.value))
+    expect(rows[1][18]).toMatch(/\nand 70 more, listed on the report$/)
+    expect(rows[2][18]).toBe("1 known CVE, 2 major jumps, and 70 more")
+  })
+
   it("starts the text with the UTF-8 byte order mark", () => {
     expect(csv([row()]).text.startsWith("\uFEFF")).toBe(true)
   })

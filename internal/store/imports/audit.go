@@ -17,6 +17,15 @@ import (
 // MaxAuditImports bounds the records Range reads for one answer.
 const MaxAuditImports = 1000
 
+// What one audit answer carries of the kept reviews: at most
+// maxAuditCarried items and maxAuditRowBytes per row, maxAuditBytes in all.
+// Past them a row counts what it leaves out; the report lists it whole.
+const (
+	maxAuditCarried  = 50
+	maxAuditRowBytes = 32 << 10
+	maxAuditBytes    = 4 << 20
+)
+
 // named is an import known by its directory alone: its user, its id and the
 // second the id names, the second it was created.
 type named struct {
@@ -61,6 +70,7 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Audited, more, dama
 		more, found = len(found)-limit, found[:limit]
 	}
 	imps = make([]Audited, 0, len(found))
+	budget := maxAuditBytes
 	for _, n := range found {
 		imp, err := s.readForAudit(n.user, n.id)
 		if errors.Is(err, ErrNotFound) {
@@ -72,9 +82,47 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Audited, more, dama
 			damaged++
 			continue
 		}
+		budget -= capCarried(&imp, budget)
 		imps = append(imps, imp)
 	}
 	return imps, more, damaged, nil
+}
+
+// capCarried keeps the first items of a's carried list that fit the row's
+// bounds and budget, counts the others in CarriedMore, and returns the bytes
+// it kept.
+func capCarried(a *Audited, budget int) int {
+	if a.Kept == nil || len(a.Kept.Carried) == 0 {
+		return 0
+	}
+	room := min(budget, maxAuditRowBytes)
+	all, used := a.Kept.Carried, 0
+	n := 0
+	for n < len(all) && n < maxAuditCarried {
+		size := carriedBytes(all[n : n+1])
+		if used+size > room {
+			break
+		}
+		used += size
+		n++
+	}
+	kept := *a.Kept
+	kept.Carried = slices.Clone(all[:n])
+	a.Kept = &kept
+	a.CarriedMore = len(all) - n
+	return used
+}
+
+// carriedBytes is about what items take in memory and in the answer.
+func carriedBytes(items []Carried) int {
+	n := 0
+	for _, c := range items {
+		n += 64 + len(c.Kind) + len(c.Subject) + len(c.Reason)
+		for _, id := range c.IDs {
+			n += 16 + len(id)
+		}
+	}
+	return n
 }
 
 // Census counts the imports of every user and finds when the oldest was
@@ -133,6 +181,8 @@ type Audited struct {
 	// InNexus how many of them are in Nexus: found there, or published by an
 	// earlier attempt and not reached by this one.
 	Listed, InNexus int
+	// CarriedMore counts the carried items the audit leaves out of Kept.
+	CarriedMore int
 }
 
 // The audit's shape of a record. Its attempts decode one package at a time

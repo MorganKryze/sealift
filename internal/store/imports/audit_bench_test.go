@@ -54,6 +54,50 @@ func BenchmarkRangeMemory(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	measureRange(b, s, at, MaxAuditImports)
+}
+
+// BenchmarkRangeMemoryCarried reads an audit of 60 records that each keep
+// a review's full carried list, 4,000 items with 2 KiB reasons, about 8 MiB
+// a record. Run it alone: go test -run '^$' -bench RangeMemoryCarried
+// -benchtime 1x.
+func BenchmarkRangeMemoryCarried(b *testing.B) {
+	root := filepath.Join(b.TempDir(), "imports")
+	s, err := Open(root, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	carried := fullCarried(4000, 2048)
+	const records = 60
+	for n := range records {
+		created := at.Add(time.Duration(n) * time.Minute)
+		id := idAt(created, 0)
+		imp := Import{
+			FormatVersion: FormatVersion, ID: id, User: "alice", CreatedAt: created,
+			Archive: testArchiveObject, Manifest: testManifestObject, Signature: &testSignatureObject,
+			Attempts: []Attempt{{N: 1, Status: StatusEnded, QueuedAt: &created, EndedAt: &created, Outcome: importer.OutcomeComplete,
+				Report: importer.Report{Outcome: importer.OutcomeComplete, Packages: []importer.Result{}}}},
+			Kept: &Kept{Review: true, Carried: carried},
+		}
+		rec, err := json.Marshal(imp)
+		if err != nil {
+			b.Fatal(err)
+		}
+		dir := filepath.Join(root, "alice", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, recordFile), rec, 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	measureRange(b, s, at, records)
+}
+
+// measureRange reports the heap a full Range answer keeps and the highest
+// heap the read reached.
+func measureRange(b *testing.B, s *Store, at time.Time, want int) {
 	b.ResetTimer()
 	for range b.N {
 		runtime.GC()
@@ -80,14 +124,14 @@ func BenchmarkRangeMemory(b *testing.B) {
 		imps, _, _, err := s.Range(at, at.AddDate(0, 1, 0), MaxAuditImports)
 		close(stop)
 		<-sampled
-		if err != nil || len(imps) != MaxAuditImports {
+		if err != nil || len(imps) != want {
 			b.Fatalf("Range = %d imports, %v", len(imps), err)
 		}
 		runtime.GC()
 		var live runtime.MemStats
 		runtime.ReadMemStats(&live)
 		runtime.KeepAlive(imps)
-		b.ReportMetric(float64(live.HeapInuse-base.HeapInuse)/(1<<20), "live-MB")
-		b.ReportMetric(float64(peak.Load()-base.HeapInuse)/(1<<20), "peak-MB")
+		b.ReportMetric((float64(live.HeapInuse)-float64(base.HeapInuse))/(1<<20), "live-MB")
+		b.ReportMetric((float64(peak.Load())-float64(base.HeapInuse))/(1<<20), "peak-MB")
 	}
 }

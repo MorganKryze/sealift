@@ -599,6 +599,8 @@ export interface components {
             figures?: components["schemas"]["CrossingReview"];
             /** @description What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier. */
             carried?: components["schemas"]["CarriedItem"][];
+            /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
+            carriedMore?: number;
         };
         /** @description The CVEs of one dependency and version under one reason, a major jump, or a yanked release */
         CarriedItem: {
