@@ -107,6 +107,14 @@ export function monthTotals(rows: AuditRow[]) {
   }
 }
 
+/** What the total row says of the imports, as the screen's foot and the note under it do. */
+function footing(t: { imports: number; notCounted: number }, more: number, damaged: number): string {
+  const parts = [`${plural(t.imports, "import")} counted`, `${plural(t.notCounted, "import")} not counted`]
+  if (more > 0) parts.push(`${plural(more, "more import")} left out`)
+  if (damaged > 0) parts.push(`${plural(damaged, "record")} could not be read`)
+  return parts.join("; ")
+}
+
 /** One CSV cell: a number as is; text quoted per RFC 4180, a leading =, +, -, @, tab or carriage return turned into text by an apostrophe. */
 export function csvCell(value: string | number): string {
   if (typeof value === "number") return String(value)
@@ -159,7 +167,7 @@ export function auditCsv(input: { instance: string; month: string; audit: Audit;
   }
   const t = monthTotals(audit.imports)
   rows.push([
-    `${monthName(input.month)} total`, "", "", t.packages, t.people, `${plural(t.notCounted, "import")} not counted`, "", timeZone,
+    `${monthName(input.month)} total`, "", "", t.packages, t.people, footing(t, audit.more, audit.damaged), "", timeZone,
     ...SEVERITIES.flatMap((_, i) => [t.before[i], t.after[i]]), t.carried,
   ])
   const instance = input.instance.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "instance"

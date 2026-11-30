@@ -95,7 +95,7 @@ describe("auditCsv", () => {
     expect(rows).toHaveLength(4)
     expect(rows[1].slice(0, 6)).toEqual(["web-portal · 26 Nov", `https://import.example/reports/lea.martin/${ID}`, "npm", "1284", "lea.martin", "In Nexus"])
     expect(rows[2][5]).toBe("Failed, 3 not in Nexus")
-    expect(rows[3].slice(0, 6)).toEqual(["November 2026 total", "", "", "1284", "1", "1 import not counted"])
+    expect(rows[3].slice(0, 6)).toEqual(["November 2026 total", "", "", "1284", "1", "1 import counted; 1 import not counted"])
     expect(rows[3].slice(8, 18)).toEqual(["1", "0", "10", "1", "11", "1", "3", "0", "2", "1"])
     expect(rows[3][18]).toBe("1 known CVE, 2 major jumps")
   })
@@ -105,6 +105,12 @@ describe("auditCsv", () => {
     const rows = parse(csv([capped]).text).map((r) => r.map((c) => c.value))
     expect(rows[1][18]).toMatch(/\nand 70 more, listed on the report$/)
     expect(rows[2][18]).toBe("1 known CVE, 2 major jumps, and 70 more")
+  })
+
+  it("counts in the total the imports left out past the newest and the records it could not read", () => {
+    const text = auditCsv({ instance: "sealift", month: "2026-11", audit: { ...audit([row()]), more: 1234, damaged: 2 }, origin: "", timeZone: "UTC" }).text
+    const total = parse(text).map((r) => r.map((c) => c.value))[2]
+    expect(total[5]).toBe("1 import counted; 0 imports not counted; 1,234 more imports left out; 2 records could not be read")
   })
 
   it("starts the text with the UTF-8 byte order mark", () => {
@@ -118,7 +124,7 @@ describe("auditCsv", () => {
 
   it("gives the header and a total of 0 for an empty month", () => {
     const rows = parse(csv([]).text).map((r) => r.map((c) => c.value))
-    expect(rows).toEqual([HEADER, ["November 2026 total", "", "", "0", "0", "0 imports not counted", "", "America/Los_Angeles", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"]])
+    expect(rows).toEqual([HEADER, ["November 2026 total", "", "", "0", "0", "0 imports counted; 0 imports not counted", "", "America/Los_Angeles", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"]])
   })
 
   it("carries all five severities, each carried reason, the report's address and the time zone", () => {
