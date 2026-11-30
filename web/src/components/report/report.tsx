@@ -202,7 +202,7 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
             <span className="font-semibold text-ink">{report.importer}</span>
           </p>
         </div>
-        <CopyControl text={reportAddress(location.origin, report.importer, report.id)} label="link" />
+        <CopyControl text={reportAddress(location.origin, report.importer, report.id)} label="link" named />
       </div>
       <Section title="Result">
         <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">

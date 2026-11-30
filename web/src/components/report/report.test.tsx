@@ -112,6 +112,13 @@ describe("Report", () => {
     expect(reportAddress("https://import.example", "a b/c", "x?y")).toBe("https://import.example/reports/a%20b%2Fc/x%3Fy")
   })
 
+  it("shows the word link beside Copy from md up, hidden below", () => {
+    render(<Report report={report()} />)
+    const word = within(screen.getByRole("button", { name: "Copy link" })).getByText("link")
+    expect(word).toHaveClass("max-md:hidden")
+    expect(word.closest("[aria-hidden]")).not.toBeNull()
+  })
+
   it("opens Result with the packages in Nexus and the repository", () => {
     render(<Report report={report()} />)
     const result = block("Result")
