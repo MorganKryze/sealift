@@ -138,7 +138,7 @@ describe("the audit", () => {
   })
 
   it("replaces a month later than the current one or malformed with the current month", async () => {
-    for (const asked of ["2027-03", "november"]) {
+    for (const asked of ["2027-03", "november", "2026-00", "2026-13"]) {
       const router = await open(`/audit?month=${asked}`)
       await waitFor(() => expect(router.state.location.search).toEqual({ month: "2026-11" }))
       cleanup()

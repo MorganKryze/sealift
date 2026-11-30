@@ -100,6 +100,10 @@ describe("auditCsv", () => {
     expect(rows[3][18]).toBe("1 known CVE, 2 major jumps")
   })
 
+  it("starts the text with the UTF-8 byte order mark", () => {
+    expect(csv([row()]).text.startsWith("\uFEFF")).toBe(true)
+  })
+
   it("names the file for the instance and the month", () => {
     expect(csv([]).name).toBe("sealift-audit-2026-11.csv")
     expect(auditCsv({ instance: "Acme Import / prod", month: "2026-02", audit: audit([]), origin: "", timeZone: "UTC" }).name).toBe("Acme-Import-prod-audit-2026-02.csv")

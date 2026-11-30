@@ -15,17 +15,19 @@ describe("the import client", () => {
     await importFetch("/imports")
     await importFetch("/imports/20261106T101500Z-3f9a0c1d")
     await importFetch("/imports/20261106T101500Z-3f9a0c1d/retry", { method: "POST" })
+    await importFetch("/audit?from=x&to=y")
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/api/me",
       "/api/archives",
       "/api/imports",
       "/api/imports/20261106T101500Z-3f9a0c1d",
       "/api/imports/20261106T101500Z-3f9a0c1d/retry",
+      "/api/audit?from=x&to=y",
     ])
-    for (const path of ["/projects", "/settings", "/tools", "/jobs/current/events", "/imports/../projects", "/imports/a/b", "/imports/x?y=1"]) {
+    for (const path of ["/projects", "/settings", "/tools", "/jobs/current/events", "/imports/../projects", "/imports/a/b", "/imports/x?y=1", "/audit", "/audit?from=x", "/audit?from=x&to=y&user=z", "/audit/../me"]) {
       await expect(importFetch(path as "/me")).rejects.toThrow("not part of the import contract")
     }
-    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(fetchMock).toHaveBeenCalledTimes(6)
   })
 
   it("401 ends the session", async () => {
