@@ -264,6 +264,10 @@ func (s *Store) readForAudit(user, id string) (Audited, error) {
 		return Audited{}, fmt.Errorf("imports: damaged record: %w", err)
 	}
 	imp := rec.Import
+	if imp.User != user {
+		// checked answers ErrNotFound, which the audit reads as removed.
+		return Audited{}, fmt.Errorf("imports: the record names user %q", imp.User)
+	}
 	imp.Attempts = rec.Attempts.list
 	imp, err = checked(imp, user, id)
 	if err != nil {

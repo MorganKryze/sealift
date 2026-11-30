@@ -452,3 +452,33 @@ func TestLeavesOutARecordNamingAnotherUserIDOrFormat(t *testing.T) {
 		t.Errorf("damaged = %d, want the other id and the other format counted", damaged)
 	}
 }
+
+func TestCountsARecordNamingAnotherUserAsDamaged(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	plantNaming(t, root, idAt(at, 0), func(i *Import) { i.User = "bob" })
+	imps, _, damaged, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 0 || damaged != 1 {
+		t.Errorf("Range = %v, damaged %d, %v; want no import and one damaged", idsOf(imps), damaged, err)
+	}
+	if !strings.Contains(logs.String(), "skipping a damaged import") {
+		t.Errorf("Range logged no damaged record:\n%s", logs)
+	}
+}
+
+func TestSkipsAnImportRemovedWhileTheAuditReads(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	if err := os.MkdirAll(filepath.Join(root, "alice", idAt(at, 0)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	imps, _, damaged, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 0 || damaged != 0 {
+		t.Errorf("Range = %v, damaged %d, %v; want no import and none damaged", idsOf(imps), damaged, err)
+	}
+	if strings.Contains(logs.String(), "damaged") {
+		t.Errorf("Range logged a removed import as damaged:\n%s", logs)
+	}
+}
