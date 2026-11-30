@@ -191,6 +191,15 @@ describe("the audit", () => {
     expect(screen.queryByText(REASON_CVE)).toBeNull()
   })
 
+  it("ends a row's opened items with how many more the report lists", async () => {
+    answer = () => json(audit([{ ...WEB, review: { ...WEB.review, carriedMore: 70 } }]))
+    await open("/audit?month=2026-11")
+    await screen.findByRole("link", { name: "web-portal · 26 Nov" })
+    fireEvent.click(within(rowOf("web-portal")).getByRole("button", { name: /known CVE/ }))
+    const items = rowOf("web-portal").nextElementSibling as HTMLElement
+    expect(items.querySelector("li:last-child")).toHaveTextContent("and 70 more, listed on the report")
+  })
+
   it("counts the head and foot over complete imports with figures only", async () => {
     await open("/audit?month=2026-11")
     await screen.findByRole("link", { name: "web-portal · 26 Nov" })
