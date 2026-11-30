@@ -1184,31 +1184,61 @@ func fileSHA256(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// flipLastByte changes the last byte of the file at path, so its sha256 no
+// longer matches the one the manifest signs.
+func flipLastByte(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-1] ^= 0xff
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttemptKeepsTheMeasuredSHA256OfAnArchiveRefusedAtItsCheck(t *testing.T) {
-	t.Run("npm", func(t *testing.T) {
-		r := newRunFixture(t)
-		a := r.attemptOf(t)
-		a.ExpectedSHA256 = wrongSHA256
-		rep := r.runAttempt(t, a)
-		want := fileSHA256(t, r.opts.Archive)
-		if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, "differs from the expected sha256") {
-			t.Fatalf("outcome %q (%s), want a refusal at the expected sha256", rep.Outcome, rep.Reason)
+	for name, tc := range map[string]struct {
+		change   func(t *testing.T, archivePath string, a *Attempt)
+		reason   string
+		tampered bool // the archive's bytes no longer match the manifest's sha256
+	}{
+		"a wrong expected sha256": {
+			change: func(_ *testing.T, _ string, a *Attempt) { a.ExpectedSHA256 = wrongSHA256 },
+			reason: "differs from the expected sha256",
+		},
+		"bytes that differ from the manifest's": {
+			change:   func(t *testing.T, path string, _ *Attempt) { flipLastByte(t, path) },
+			reason:   "differs from the manifest's",
+			tampered: true,
+		},
+	} {
+		check := func(t *testing.T, rep Report, archivePath string) {
+			t.Helper()
+			if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, tc.reason) {
+				t.Fatalf("outcome %q (%s), want a refusal that %s", rep.Outcome, rep.Reason, tc.reason)
+			}
+			want := fileSHA256(t, archivePath)
+			if tc.tampered && want == rep.Archive.SHA256 {
+				t.Fatalf("the archive still has the manifest's sha256 %s", want)
+			}
+			if rep.ReceivedSHA256 != want {
+				t.Errorf("received sha256 %q, want the measured %q (the manifest's is %q)", rep.ReceivedSHA256, want, rep.Archive.SHA256)
+			}
 		}
-		if rep.ReceivedSHA256 != want {
-			t.Errorf("received sha256 %q, want the measured %q", rep.ReceivedSHA256, want)
-		}
-	})
-	t.Run("pip", func(t *testing.T) {
-		p := newPipFixture(t)
-		rep, _ := p.attempt(t, archive.Pip, func(a *Attempt) { a.ExpectedSHA256 = wrongSHA256 })
-		want := fileSHA256(t, p.files.Archive)
-		if rep.Outcome != OutcomeRefused || !strings.Contains(rep.Reason, "differs from the expected sha256") {
-			t.Fatalf("outcome %q (%s), want a refusal at the expected sha256", rep.Outcome, rep.Reason)
-		}
-		if rep.ReceivedSHA256 != want {
-			t.Errorf("received sha256 %q, want the measured %q", rep.ReceivedSHA256, want)
-		}
-	})
+		t.Run("npm, "+name, func(t *testing.T) {
+			r := newRunFixture(t)
+			a := r.attemptOf(t)
+			tc.change(t, r.opts.Archive, &a)
+			check(t, r.runAttempt(t, a), r.opts.Archive)
+		})
+		t.Run("pip, "+name, func(t *testing.T) {
+			p := newPipFixture(t)
+			rep, _ := p.attempt(t, archive.Pip, func(a *Attempt) { tc.change(t, p.files.Archive, a) })
+			check(t, rep, p.files.Archive)
+		})
+	}
 }
 
 func TestAttemptKeepsNoSHA256OnASignatureRefusal(t *testing.T) {
