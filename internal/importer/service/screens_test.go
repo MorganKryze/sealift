@@ -211,3 +211,26 @@ func TestRoutesWithoutScreensServeNone(t *testing.T) {
 		}
 	}
 }
+
+func TestServesTheShellAtAReportsAddressWithItsPolicy(t *testing.T) {
+	r := newRig(t, fakeVerifier{})
+	rec := r.get("/reports/alice/20261120T093000Z-00000000", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>screens</title>") {
+		t.Fatalf("GET a report's address = %d %q, want the shell", rec.Code, rec.Body)
+	}
+	nonce := shellNonce(t, rec)
+	if got, want := rec.Header().Get("Content-Security-Policy"), shellPolicy(nonce); got != want {
+		t.Errorf("Content-Security-Policy = %q, want %q", got, want)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	for _, path := range []string{"/reports", "/reports/alice", "/reports/alice/x/y", "/reports/../imports/x"} {
+		if code := r.get(path, "").Code; code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+}

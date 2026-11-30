@@ -1,0 +1,548 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/importer"
+	"github.com/MorganKryze/sealift/internal/importer/token"
+	"github.com/MorganKryze/sealift/internal/store/imports"
+)
+
+const (
+	testKeySHA256      = "6fefb059722cdef03cce92287e46148905131e1056bcf9a31e910ee0225f1c26"
+	testArchiveSHA256  = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	testMeasuredSHA256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+)
+
+// reportRig serves the contract over a store whose records the test writes
+// as the store writes them; "t" signs alice in, "b" bob.
+type reportRig struct {
+	rig
+	root  string
+	store *imports.Store
+}
+
+func newReportRig(t *testing.T) reportRig {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "imports")
+	st, err := imports.Open(root, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRigConfig(t, Config{Verifier: fakeVerifier{claims: map[string]token.Claims{"t": named("alice"), "b": named("bob")}}, Store: st})
+	return reportRig{rig: r, root: root, store: st}
+}
+
+// plant writes imp's record where the store keeps it.
+func (r reportRig) plant(t *testing.T, imp imports.Import) {
+	t.Helper()
+	b, err := json.MarshalIndent(imp, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(t, imp.User, imp.ID, "import.json", b)
+}
+
+// plantReview writes the review the store keeps beside imp's record.
+func (r reportRig) plantReview(t *testing.T, imp imports.Import, review *archive.Review) {
+	t.Helper()
+	b, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(t, imp.User, imp.ID, "review.json", b)
+}
+
+func (r reportRig) write(t *testing.T, user, id, name string, b []byte) {
+	t.Helper()
+	dir := filepath.Join(r.root, user, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readReport(t *testing.T, rec *httptest.ResponseRecorder) ImportReport {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+	var out ImportReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("body %q: %v", rec.Body, err)
+	}
+	return out
+}
+
+var reportDay = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
+
+func at(minutes int) *time.Time {
+	t := reportDay.Add(time.Duration(minutes) * time.Minute)
+	return &t
+}
+
+func pkg(name string, state importer.State) importer.Result {
+	return importer.Result{Name: name, Version: "1.0.0", File: name + "-1.0.0.tgz", State: state}
+}
+
+func failedPkg(name string, kind importer.Kind, reason string) importer.Result {
+	p := pkg(name, importer.Failed)
+	p.Kind, p.Reason = kind, reason
+	return p
+}
+
+// crossingWith is the crossing a signed manifest of n packages names, with
+// the review's figures when it carries some.
+func crossingWith(n int, figures *importer.CrossingReview) *importer.Crossing {
+	return &importer.Crossing{Project: "pdf-renderer", SealedAt: "2026-11-19T16:00:00Z", Packages: n, Review: figures}
+}
+
+func figures() *importer.CrossingReview {
+	after := [5]int{0, 1, 2, 0, 0}
+	return &importer.CrossingReview{Updated: 4, CVEsBefore: [5]int{1, 3, 2, 1, 0}, CVEsAfter: &after, Carried: 1, Jumps: 2}
+}
+
+// endedReport is an attempt's report once the archive passed its checks.
+func endedReport(outcome string, pkgs ...importer.Result) importer.Report {
+	checked := true
+	return importer.Report{
+		Outcome: outcome, ImportVersion: "0.9.0", ToolVersion: "0.9.0",
+		Archive:         importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+		Nexus:           importer.NexusInfo{URL: "https://nexus.internal", Repository: "npm-hosted"},
+		Packages:        pkgs,
+		PublicKeySHA256: testKeySHA256, ArchiveChecked: &checked, ReceivedSHA256: testArchiveSHA256,
+		Crossing: crossingWith(len(pkgs), figures()),
+	}
+}
+
+func ended(n int, outcome string, rep importer.Report) imports.Attempt {
+	return imports.Attempt{N: n, Status: imports.StatusEnded, QueuedAt: at(n * 10), StartedAt: at(n*10 + 1), EndedAt: at(n*10 + 5), Outcome: outcome, Report: rep}
+}
+
+// record is an import of alice's created at reportDay with the attempts given.
+func record(id string, attempts ...imports.Attempt) imports.Import {
+	return imports.Import{
+		FormatVersion: imports.FormatVersion, ID: id, User: "alice", CreatedAt: reportDay,
+		Archive:        imports.Object{Key: "packages/npm/team/app-1.tar.gz", ETag: `"a1"`, Size: 4096},
+		Manifest:       imports.Object{Key: "packages/npm/team/manifest.json", ETag: `"m1"`, Size: 900},
+		Signature:      &imports.Object{Key: "packages/npm/team/manifest.json.sig", ETag: `"s1"`, Size: 64},
+		ExpectedSHA256: "",
+		Attempts:       attempts,
+	}
+}
+
+var (
+	id1 = idAt(0)
+	id2 = idAt(1)
+)
+
+func TestAnswersAnySignedInUserTheReportOfAnotherUsersImport(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	r.seed(archiveKey, manifestKey, buildBundle(t, leftPad))
+	id := importOf(t, r.start("t", archiveKey), http.StatusAccepted).Id
+	waitEnded(t, r.store, id)
+
+	for _, tok := range []string{"b", "t"} {
+		got := readReport(t, r.get("/api/reports/alice/"+id, tok))
+		if got.Id != id || got.Importer != "alice" || got.Outcome != "complete" || got.File != "packages_npm.tar.gz" || got.Folder != "a/" {
+			t.Errorf("token %s read %+v, want alice's complete import of a/packages_npm.tar.gz", tok, got)
+		}
+		if got.Packages != (PackagesInNexus{InNexus: 1, Total: 1}) || len(got.Missing) != 0 {
+			t.Errorf("token %s read packages %+v, missing %+v, want 1 of 1 in Nexus", tok, got.Packages, got.Missing)
+		}
+		if c := got.Checks; c.Signature != CheckStatePassed || c.Archive != CheckStatePassed || c.Packages != CheckStatePassed {
+			t.Errorf("token %s read checks %+v, want three passed", tok, c)
+		}
+	}
+	if rec := r.get("/api/reports/bob/"+id, "b"); rec.Code != http.StatusNotFound {
+		t.Errorf("the report under bob's name answered %d, want 404", rec.Code)
+	}
+	if rec := r.get("/api/reports/alice/"+id, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a request with no token answered %d, want 401", rec.Code)
+	}
+}
+
+func TestCountsThePackagesInNexusAcrossTheImportsAttempts(t *testing.T) {
+	r := newReportRig(t)
+	first := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), pkg("b", importer.Published), failedPkg("c", importer.KindNexus, "Nexus answered 502"))
+	// The retry was cancelled while queued: it read nothing and lists no package.
+	r.plant(t, record(id1, ended(1, importer.OutcomeIncomplete, first),
+		imports.Attempt{N: 2, Status: imports.StatusEnded, QueuedAt: at(30), EndedAt: at(31), Outcome: "cancelled",
+			Report: importer.Report{Outcome: "cancelled", Packages: []importer.Result{}}}))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Packages != (PackagesInNexus{InNexus: 2, Total: 3}) {
+		t.Errorf("packages %+v, want 2 of 3 in Nexus across the attempts", got.Packages)
+	}
+	if len(got.Missing) != 1 || got.Missing[0].Name != "c" {
+		t.Errorf("missing %+v, want c", got.Missing)
+	}
+
+	// A retry of one cause read a and b from Nexus and was stopped before c.
+	second := endedReport("interrupted", pkg("a", importer.Present), pkg("b", importer.Present), failedPkg("c", importer.KindInterrupted, "interrupted"))
+	r.plant(t, record(id2, ended(1, importer.OutcomeIncomplete, endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindNexus, ""), pkg("c", importer.Published))),
+		ended(2, "interrupted", second)))
+	got = readReport(t, r.get("/api/reports/alice/"+id2, "b"))
+	if got.Packages != (PackagesInNexus{InNexus: 3, Total: 3}) || len(got.Missing) != 0 {
+		t.Errorf("packages %+v, missing %+v, want 3 of 3: c was published by the first attempt", got.Packages, got.Missing)
+	}
+}
+
+func TestListsThePackagesNotInNexusByKindWithNoReasonText(t *testing.T) {
+	r := newReportRig(t)
+	conflict := failedPkg("conflicted", importer.KindConflict, "nexus-reason-conflict")
+	conflict.NexusUploader = "uploader-sentinel"
+	tooLarge := failedPkg("large", importer.KindNexus, "nexus-reason-413")
+	tooLarge.NexusStatus = 413
+	old := failedPkg("old", "", "not reached")
+	unknown := failedPkg("strange", "", "nexus-reason-old")
+	rep := endedReport(importer.OutcomeIncomplete, pkg("fine", importer.Published), conflict, tooLarge, pkg("never", importer.Pending), old, unknown)
+	r.plant(t, record(id1, ended(1, importer.OutcomeIncomplete, rep)))
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	got := readReport(t, rec)
+	kind := func(k MissingPackageKind) *MissingPackageKind { return &k }
+	want := []MissingPackage{
+		{Name: "conflicted", Version: "1.0.0", File: "conflicted-1.0.0.tgz", Kind: kind(MissingPackageKindConflict)},
+		{Name: "large", Version: "1.0.0", File: "large-1.0.0.tgz", Kind: kind(MissingPackageKindNexus), NexusStatus: ptr(413)},
+		{Name: "never", Version: "1.0.0", File: "never-1.0.0.tgz", Kind: kind(MissingPackageKindInterrupted)},
+		{Name: "old", Version: "1.0.0", File: "old-1.0.0.tgz", Kind: kind(MissingPackageKindInterrupted)},
+		{Name: "strange", Version: "1.0.0", File: "strange-1.0.0.tgz"},
+	}
+	if !reflect.DeepEqual(got.Missing, want) {
+		t.Errorf("missing %s, want %s", mustJSON(got.Missing), mustJSON(want))
+	}
+	if got.Packages != (PackagesInNexus{InNexus: 1, Total: 6}) {
+		t.Errorf("packages %+v, want 1 of 6", got.Packages)
+	}
+	for _, s := range []string{"nexus-reason", "uploader-sentinel", "not reached"} {
+		if strings.Contains(rec.Body.String(), s) {
+			t.Errorf("the answer carries %q:\n%s", s, rec.Body)
+		}
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestChoosesNotCarriedOrNotRecordedByTheSealingVersion(t *testing.T) {
+	r := newReportRig(t)
+	for i, tc := range []struct {
+		version string
+		want    ReviewState
+	}{
+		{"0.7.0", ReviewStateNotCarried},
+		{"v0.7.0", ReviewStateNotCarried},
+		{"0.4.2", ReviewStateNotCarried},
+		{"0.8.0", ReviewStateNotRecorded},
+		{"v0.8.0", ReviewStateNotRecorded},
+		{"0.10.0", ReviewStateNotRecorded},
+		{"1.0.0", ReviewStateNotRecorded},
+		{"dev", ReviewStateNotRecorded},
+		{"0.7.0-rc1", ReviewStateNotRecorded},
+		{"0.7", ReviewStateNotRecorded},
+		{"", ReviewStateNotRecorded},
+	} {
+		rep := endedReport(importer.OutcomeComplete, pkg("a", importer.Published))
+		rep.ToolVersion, rep.Crossing = tc.version, nil
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeComplete, rep)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		if got.Review.State != tc.want || got.Review.Figures != nil || got.Review.Signed != nil {
+			t.Errorf("sealed by %q: review %+v, want %s with no figure", tc.version, got.Review, tc.want)
+		}
+	}
+}
+
+// idAt is the id of alice's n-th import in the second of reportDay.
+func idAt(n int) string { return fmt.Sprintf("20261120T093000Z-%08x", n) }
+
+func TestAnswersTheFiguresOfA080RecordWithNoLists(t *testing.T) {
+	r := newReportRig(t)
+	rep := endedReport(importer.OutcomeComplete, pkg("a", importer.Published))
+	rep.ToolVersion, rep.ImportVersion, rep.ReceivedSHA256 = "0.8.0", "0.8.0", ""
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, rep)))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	want := CrossingReview{Updated: 4, CvesBefore: []int{1, 3, 2, 1, 0}, CvesAfter: &[]int{0, 1, 2, 0, 0}, Carried: 1, Jumps: 2}
+	if got.Review.State != ReviewStateFigures || got.Review.Figures == nil || !reflect.DeepEqual(*got.Review.Figures, want) {
+		t.Errorf("review %s, want the figures %s", mustJSON(got.Review), mustJSON(want))
+	}
+	if got.Review.Signed != nil || got.Review.CveDatabase != nil || got.Review.Problem != nil {
+		t.Errorf("review %s carries more than the figures", mustJSON(got.Review))
+	}
+	if got.Crossing == nil || got.Crossing.Review != nil || got.Crossing.Project == nil || *got.Crossing.Project != "pdf-renderer" {
+		t.Errorf("crossing %s, want the project and no review", mustJSON(got.Crossing))
+	}
+	if got.Archive.ReceivedSha256 != nil {
+		t.Errorf("a 0.8.0 record answers the received sha256 %s", *got.Archive.ReceivedSha256)
+	}
+}
+
+func TestAnswersTheKeptReviewWithItsDatabaseDate(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{{Kind: "jump", Subject: "jinja 3", Moves: 2, Reason: "The templates moved."}}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{
+		Project: "pdf-renderer", CVEDatabase: "2026-11-19",
+		Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0", Fixed: [5]int{0, 1, 0, 0, 0}}},
+		Jumps:   []archive.ReviewJump{{Family: "jinja 3", Packages: []archive.ReviewMove{{Name: "jinja2", From: "2.0.0", To: "3.0.0"}}, Reason: "The templates moved."}},
+	})
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	rv := got.Review
+	if rv.State != ReviewStateKept || rv.Figures == nil || rv.CveDatabase == nil || *rv.CveDatabase != "2026-11-19" || rv.Signed == nil {
+		t.Fatalf("review %s, want the kept review with its figures and date", mustJSON(rv))
+	}
+	if len(rv.Signed.Updates) != 1 || rv.Signed.Updates[0].Fixed[1] != 1 || len(rv.Signed.Jumps) != 1 || rv.Signed.Yanked == nil || rv.Signed.Left == nil || rv.Signed.Kept == nil {
+		t.Errorf("signed %s, want its lists, none null", mustJSON(rv.Signed))
+	}
+}
+
+func TestAnswersAReviewKeptOutWithItsProblemAndNoFigure(t *testing.T) {
+	r := newReportRig(t)
+	rep := endedReport(importer.OutcomeComplete, pkg("a", importer.Published))
+	rep.Crossing.Review = nil
+	imp := record(id1, ended(1, importer.OutcomeComplete, rep))
+	const problem = "review.left[1].severity is not one of CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN"
+	imp.Kept = &imports.Kept{Problem: problem, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Review.State != ReviewStateKeptOut || got.Review.Problem == nil || *got.Review.Problem != problem {
+		t.Errorf("review %s, want kept-out with its problem", mustJSON(got.Review))
+	}
+	if got.Review.Figures != nil || got.Review.Signed != nil {
+		t.Errorf("review %s shows a figure of a review kept out", mustJSON(got.Review))
+	}
+}
+
+func TestAnswersNotRecordedChecksForA040Record(t *testing.T) {
+	r := newReportRig(t)
+	rep := importer.Report{
+		Outcome: importer.OutcomeComplete, ImportVersion: "0.4.0", ToolVersion: "0.4.0",
+		Archive:  importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+		Nexus:    importer.NexusInfo{URL: "https://nexus.internal", Repository: "npm-hosted"},
+		Packages: []importer.Result{pkg("a", importer.Published)},
+	}
+	imp := record(id1, ended(1, importer.OutcomeComplete, rep))
+	imp.Signature = nil
+	r.plant(t, imp)
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	want := ReportChecks{Signature: CheckStateNotRecorded, Archive: CheckStateNotRecorded, Packages: CheckStateNotRecorded}
+	if !reflect.DeepEqual(got.Checks, want) {
+		t.Errorf("checks %s, want three not recorded", mustJSON(got.Checks))
+	}
+	if got.Review.State != ReviewStateNotCarried || got.Packages != (PackagesInNexus{InNexus: 1, Total: 1}) {
+		t.Errorf("review %s, packages %+v, want not carried and 1 of 1", mustJSON(got.Review), got.Packages)
+	}
+}
+
+func TestAnswersNotReadAndTheReceivedSHA256OnARefusedImport(t *testing.T) {
+	r := newReportRig(t)
+	unchecked := false
+	reason := "the archive's sha256 is " + testMeasuredSHA256 + ", the manifest says " + testArchiveSHA256
+	atCheck := importer.Report{
+		Outcome: importer.OutcomeRefused, Reason: reason, ImportVersion: "0.9.0", ToolVersion: "0.9.0",
+		Archive:         importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+		Packages:        []importer.Result{},
+		PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked, ReceivedSHA256: testMeasuredSHA256,
+		Crossing: crossingWith(3, figures()),
+	}
+	imp := record(id1, ended(1, importer.OutcomeRefused, atCheck))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "pdf-renderer"})
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Review.State != ReviewStateNotRead || got.Review.Figures != nil || got.Review.Signed != nil {
+		t.Errorf("review %s, want not read with no figure", mustJSON(got.Review))
+	}
+	wantChecks := ReportChecks{Signature: CheckStatePassed, Archive: CheckStateFailed, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(reason)}
+	if !reflect.DeepEqual(got.Checks, wantChecks) {
+		t.Errorf("checks %s, want %s", mustJSON(got.Checks), mustJSON(wantChecks))
+	}
+	if got.Archive.ReceivedSha256 == nil || *got.Archive.ReceivedSha256 != testMeasuredSHA256 {
+		t.Errorf("archive %s, want the measured sha256", mustJSON(got.Archive))
+	}
+
+	atSignature := importer.Report{
+		Outcome: importer.OutcomeRefused, Reason: "the signature does not match the manifest", ImportVersion: "0.9.0",
+		Archive: importer.ArchiveInfo{File: "app-1.tar.gz"}, Packages: []importer.Result{},
+		PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked,
+	}
+	r.plant(t, record(id2, ended(1, importer.OutcomeRefused, atSignature)))
+	got = readReport(t, r.get("/api/reports/alice/"+id2, "b"))
+	if c := got.Checks; c.Signature != CheckStateFailed || c.Archive != CheckStateNotChecked || c.Packages != CheckStateNotChecked {
+		t.Errorf("checks %s, want the signature failed and the rest not checked", mustJSON(c))
+	}
+	if got.Archive != (ReportedArchive{}) || got.Crossing != nil || got.Review.State != ReviewStateNotRead {
+		t.Errorf("archive %s, crossing %s, review %s: want nothing read", mustJSON(got.Archive), mustJSON(got.Crossing), mustJSON(got.Review))
+	}
+}
+
+func TestAnswersWaitingBeforeTheSignatureVerifies(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, imports.Attempt{N: 1, Status: imports.StatusQueued, QueuedAt: at(0), Report: importer.Report{Packages: []importer.Result{}}}))
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Outcome != "queued" || got.Review.State != ReviewStateWaiting || got.EndedAt != nil || got.Crossing != nil {
+		t.Errorf("report %s, want a queued import waiting", mustJSON(got))
+	}
+	if c := got.Checks; c.Signature != CheckStateNotChecked || c.Archive != CheckStateNotChecked || c.Packages != CheckStateNotChecked {
+		t.Errorf("checks %s, want three not checked", mustJSON(c))
+	}
+
+	// Once the signature verifies, the running import keeps its review.
+	unchecked := false
+	running := endedReport("", pkg("a", importer.Published), pkg("b", importer.Pending))
+	running.ArchiveChecked = &unchecked
+	imp := record(id2, imports.Attempt{N: 1, Status: imports.StatusRunning, QueuedAt: at(0), StartedAt: at(1), Report: running})
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "pdf-renderer"})
+	got = readReport(t, r.get("/api/reports/alice/"+id2, "b"))
+	if got.Outcome != "running" || got.Review.State != ReviewStateKept || got.Review.Figures == nil || got.Packages != (PackagesInNexus{InNexus: 1, Total: 2}) {
+		t.Errorf("report %s, want a running import with its figures and 1 of 2 so far", mustJSON(got))
+	}
+}
+
+func TestAnswers404AlikeForAnUnknownARemovedAndAMalformedAddress(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete))))
+	r.plant(t, record(id2, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete))))
+	if err := os.RemoveAll(filepath.Join(r.root, "alice", id2)); err != nil {
+		t.Fatal(err)
+	}
+	// A record in bob's folder that names alice never serves.
+	stray := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete)))
+	b, _ := json.Marshal(stray)
+	r.write(t, "bob", id1, "import.json", b)
+
+	var first string
+	for _, path := range []string{
+		"/api/reports/alice/20261120T093000Z-000000ff",
+		"/api/reports/alice/" + id2,
+		"/api/reports/bob/" + id1,
+		"/api/reports/carol/" + id1,
+		"/api/reports/Alice/" + id1,
+		"/api/reports/..%2falice/" + id1,
+		"/api/reports/alice/" + id1 + "x",
+		"/api/reports/alice/..%2f..%2fsecret",
+		"/api/reports/alice/%00secret",
+	} {
+		rec := r.get(path, "b")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404", path, rec.Code)
+		}
+		p := problemOf(t, rec)
+		if detailOf(p) != "no import has this address" {
+			t.Errorf("GET %s detail %q", path, detailOf(p))
+		}
+		if first == "" {
+			first = rec.Body.String()
+		} else if rec.Body.String() != first {
+			t.Errorf("GET %s answered %s, want the same body as %s", path, rec.Body, first)
+		}
+	}
+}
+
+func TestAnswersAnotherUsersImport404OnItsPageRetryAndCancel(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	r.seed(archiveKey, manifestKey, buildBundle(t, leftPad))
+	id := importOf(t, r.start("t", archiveKey), http.StatusAccepted).Id
+	waitEnded(t, r.store, id)
+	before, err := os.ReadFile(filepath.Join(r.data, "alice", id, "import.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"page":   r.get("/api/imports/"+id, "b"),
+		"retry":  r.postTo("/api/imports/"+id+"/retry", "b", "{}"),
+		"cancel": r.cancel("b", id),
+	} {
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("bob's %s of alice's import answered %d, want 404", name, rec.Code)
+		}
+	}
+	after, err := os.ReadFile(filepath.Join(r.data, "alice", id, "import.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Error("bob's requests changed alice's record")
+	}
+	if rec := r.get("/api/reports/alice/"+id, "b"); rec.Code != http.StatusOK {
+		t.Errorf("bob's read of the report answered %d, want 200", rec.Code)
+	}
+}
+
+func TestKeepsTheContractsVersion1(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "import.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift import service\n  version: \"1\"\n") {
+		t.Error("api/import.yaml no longer says version \"1\"")
+	}
+	for _, path := range []string{"/reports/{user}/{importId}:", "/audit:"} {
+		i := strings.Index(spec, "\n  "+path+"\n")
+		if i < 0 {
+			t.Fatalf("api/import.yaml has no %s", path)
+		}
+		rest := spec[i+len(path)+4:]
+		if !strings.HasPrefix(rest, "    get:\n") || strings.Contains(strings.SplitN(rest, "\n  /", 2)[0], "\n    post:") {
+			t.Errorf("%s offers more than a read", path)
+		}
+	}
+}
+
+// sentinels are values the record holds that no screen shows.
+var sentinels = []string{"user-alice", "etag-sentinel", "manifest.json", "nexus-sentinel.example", "uploader-sentinel", "nexus-answer-sentinel", "removal-sentinel", "retry-sentinel", "minio-sentinel", "analysis-sentinel", "expected-sentinel"}
+
+// plantSentinels writes an incomplete import of alice's whose record holds
+// every sentinel, with its review kept.
+func plantSentinels(t *testing.T, r reportRig) {
+	t.Helper()
+	conflict := failedPkg("conflicted", importer.KindConflict, "nexus-answer-sentinel")
+	conflict.NexusUploader, conflict.NexusUploadedAt = "uploader-sentinel", at(3)
+	first := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), conflict)
+	first.Nexus.URL, first.AnalysisID = "https://nexus-sentinel.example/repository/npm-hosted", "analysis-sentinel"
+	second := endedReport(importer.OutcomeIncomplete, pkg("a", importer.Present), conflict)
+	second.Reason, second.Nexus.URL = "could not check the archive in MinIO: minio-sentinel", first.Nexus.URL
+	a1, a2 := ended(1, importer.OutcomeIncomplete, first), ended(2, importer.OutcomeIncomplete, second)
+	a2.Retry = []string{"retry-sentinel-1.0.0.tgz"}
+	a1.Removal = &imports.Removal{Reason: "removal-sentinel"}
+	imp := record(id1, a1, a2)
+	imp.Archive.ETag, imp.Manifest.ETag, imp.Signature.ETag = `"etag-sentinel"`, `"etag-sentinel"`, `"etag-sentinel"`
+	imp.ExpectedSHA256 = "expected-sentinel"
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "pdf-renderer"})
+}
+
+func TestReportCarriesNothingTheScreensDoNotShow(t *testing.T) {
+	r := newReportRig(t)
+	plantSentinels(t, r)
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	got := readReport(t, rec)
+	if got.Repository == nil || *got.Repository != "npm-hosted" || len(got.Missing) != 1 {
+		t.Fatalf("report %s, want the repository's name and the conflicted package", rec.Body)
+	}
+	for _, s := range sentinels {
+		if strings.Contains(rec.Body.String(), s) {
+			t.Errorf("the report carries %q:\n%s", s, rec.Body)
+		}
+	}
+}

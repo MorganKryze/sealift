@@ -1,0 +1,63 @@
+package service
+
+import (
+	"context"
+	"time"
+
+	"github.com/MorganKryze/sealift/internal/store/imports"
+)
+
+// maxAuditSpan is the longest range one audit answers: a month in any time
+// zone, with a daylight saving hour to spare.
+const maxAuditSpan = 32 * 24 * time.Hour
+
+// GetAudit lists every user's imports created in a range for any signed-in
+// user, with the instance's count of imports and the oldest one's time.
+func (h *Handlers) GetAudit(_ context.Context, req GetAuditRequestObject) (GetAuditResponseObject, error) {
+	from, to := req.Params.From, req.Params.To
+	if !from.Before(to) || to.Sub(from) > maxAuditSpan {
+		return GetAuditdefaultApplicationProblemPlusJSONResponse{StatusCode: 400, Body: newProblem(400, "Bad request", "the range must be a start before an end, at most 32 days apart")}, nil
+	}
+	imps, more, err := h.store.Range(from, to, imports.MaxAuditImports)
+	if err != nil {
+		return nil, err
+	}
+	total, oldest, err := h.store.Census()
+	if err != nil {
+		return nil, err
+	}
+	out := Audit{From: from, To: to, Imports: make([]AuditRow, 0, len(imps)), More: more, Total: total, Oldest: oldest}
+	for _, imp := range imps {
+		out.Imports = append(out.Imports, auditRowOf(imp))
+	}
+	return GetAudit200JSONResponse(out), nil
+}
+
+// auditRowOf is the audit's row of imp, read from its record alone.
+func auditRowOf(imp imports.Import) AuditRow {
+	_, file := archiveName(imp.Archive.Key)
+	row := AuditRow{
+		Id: imp.ID, Importer: imp.User, CreatedAt: imp.CreatedAt, Outcome: imp.Outcome(),
+		Ecosystem: reportEcosystem(imp), File: file, Crossing: crossingNamed(imp), Packages: inNexus(imp),
+		Review: AuditReview{State: reviewStateOf(imp)},
+	}
+	switch row.Review.State {
+	case ReviewStateKept:
+		row.Review.Figures = figuresOf(imp)
+		carried := make([]CarriedItem, 0, len(imp.Kept.Carried))
+		for _, c := range imp.Kept.Carried {
+			item := CarriedItem{Kind: CarriedItemKind(c.Kind), Subject: c.Subject, Reason: c.Reason}
+			if len(c.IDs) > 0 {
+				item.Ids = &c.IDs
+			}
+			if c.Moves > 0 {
+				item.Moves = &c.Moves
+			}
+			carried = append(carried, item)
+		}
+		row.Review.Carried = &carried
+	case ReviewStateFigures:
+		row.Review.Figures = figuresOf(imp)
+	}
+	return row
+}
