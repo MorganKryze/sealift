@@ -243,7 +243,8 @@ describe("the audit", () => {
   })
 
   it("counts the carried items the audit left out of a row", () => {
-    expect(carriedWords({ ...WEB, review: { ...WEB.review, carriedMore: 70 } })).toBe("1 known CVE, 2 major jumps, and 70 more")
+    expect(carriedWords({ ...WEB, review: { ...WEB.review, carriedMore: 70 } })).toBe("1 known CVE, 2 major jumps, and 70 more carried items")
+    expect(carriedWords({ ...WEB, review: { ...WEB.review, carriedMore: 1 } })).toBe("1 known CVE, 2 major jumps, and 1 more carried item")
     expect(carriedWords({ ...SEARCH, review: { ...SEARCH.review, carriedMore: 1200 } })).toBe("1,200 carried items")
   })
 

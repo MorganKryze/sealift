@@ -38,7 +38,7 @@ function carriedParts(items: Carried[]): string[] {
 /** Adds to carried words the items the audit left out of the answer to bound it. */
 function withMore(parts: string[], more: number): string {
   if (more === 0) return parts.join(", ") || "0"
-  return parts.length > 0 ? `${parts.join(", ")}, and ${COUNT.format(more)} more` : plural(more, "carried item")
+  return parts.length > 0 ? `${parts.join(", ")}, and ${plural(more, "more carried item")}` : plural(more, "carried item")
 }
 
 /** What a row carried with a reason, in words: "1 known CVE, 2 major jumps", "0", or why the record cannot say. */
