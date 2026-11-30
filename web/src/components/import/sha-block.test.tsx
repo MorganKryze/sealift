@@ -30,6 +30,16 @@ describe("Checks", () => {
     expect(screen.queryByRole("button", { name: /^signing key's sha256/ })).toBeNull()
   })
 
+  it("moves focus into the field on open, and Escape closes it back onto Compare", () => {
+    const field = renderChecks()
+    expect(field).toHaveFocus()
+    fireEvent.keyDown(field, { key: "Escape" })
+    expect(screen.queryByRole("textbox")).toBeNull()
+    const compare = screen.getByRole("button", { name: "Compare" })
+    expect(compare).toHaveFocus()
+    expect(compare).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("matches either fingerprint in one Compare", () => {
     const field = renderChecks()
     expect(screen.getAllByRole("button", { name: "Compare" })).toHaveLength(1)

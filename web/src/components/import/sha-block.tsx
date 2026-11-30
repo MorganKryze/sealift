@@ -1,5 +1,5 @@
 import { CircleCheck, CircleDashed, CircleX, GitCompareArrows, ShieldCheck } from "lucide-react"
-import { Fragment, useId, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { compareFingerprint, Fingerprint, normalizeFingerprint } from "@/components/fingerprint/fingerprint"
 import { Button } from "@/components/ui/button"
@@ -90,6 +90,10 @@ function summary(states: CheckStates): string {
 export function Checks({ publicKeySha256, archiveSha256, packages, states = PASSED, cause, receivedSha256 }: ChecksProps) {
   const [open, setOpen] = useState(false)
   const [pasted, setPasted] = useState("")
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (open) field.current?.focus()
+  }, [open])
   const fieldId = useId()
   const refused = cause !== undefined || states.signature === "failed" || states.archive === "failed"
   const received: Candidate | undefined = receivedSha256 ? { id: "archive", name: "the received file's sha256", label: "received file's sha256", value: receivedSha256 } : undefined
@@ -132,7 +136,7 @@ export function Checks({ publicKeySha256, archiveSha256, packages, states = PASS
         </h2>
         <Term id="checks" />
         {file ? (
-          <Button type="button" variant="outline" size="sm" className="ml-auto" aria-expanded={open} aria-controls={fieldId} onClick={() => setOpen((was) => !was)}>
+          <Button id={`${fieldId}-compare`} type="button" variant="outline" size="sm" className="ml-auto" aria-expanded={open} aria-controls={fieldId} onClick={() => setOpen((was) => !was)}>
             <GitCompareArrows aria-hidden="true" />
             Compare
           </Button>
@@ -145,12 +149,19 @@ export function Checks({ publicKeySha256, archiveSha256, packages, states = PASS
           </label>
           <span className="relative block">
             <input
+              ref={field}
               id={fieldId}
               type="text"
               spellCheck={false}
               autoComplete="off"
               value={pasted}
               onChange={(e) => setPasted(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return
+                setOpen(false)
+                // The Button takes no ref, so its id finds it.
+                document.getElementById(`${fieldId}-compare`)?.focus()
+              }}
               className={cn("h-10 w-full rounded-lg border bg-bg pr-10 pl-3 font-mono text-xs text-ink", state === "match" ? "border-ok" : state === "differs" ? "border-bad" : "border-field")}
             />
             {state === "match" ? <CircleCheck aria-hidden="true" className="absolute top-1/2 right-3 size-4.5 -translate-y-1/2 text-ok" /> : null}
