@@ -96,7 +96,7 @@ func pipesOpened(paths []string, call func()) []string {
 	}
 }
 
-func idsOf(imps []Import) []string {
+func idsOf(imps []Audited) []string {
 	out := make([]string, len(imps))
 	for i, imp := range imps {
 		out[i] = imp.User + "/" + imp.ID
@@ -155,7 +155,7 @@ func TestReadsNoRecordOutsideTheRange(t *testing.T) {
 	plantPipe(t, before)
 	plantPipe(t, after)
 
-	var imps []Import
+	var imps []Audited
 	var more int
 	var err error
 	var damaged int
@@ -203,7 +203,7 @@ func TestAnswersAtMost1000ImportsWithTheCountOfTheRestAndReadsNoKeptReview(t *te
 	plantPipe(t, oldest)
 	plantPipe(t, review)
 
-	var imps []Import
+	var imps []Audited
 	var more int
 	var err error
 	opened := pipesOpened([]string{oldest, review}, func() { imps, more, _, err = s.Range(november, december, MaxAuditImports) })
@@ -328,7 +328,7 @@ func TestReadsNoRecordWhileHoldingTheStore(t *testing.T) {
 	plantPipe(t, pipe)
 
 	type answer struct {
-		imps          []Import
+		imps          []Audited
 		more, damaged int
 		err           error
 	}
@@ -370,7 +370,7 @@ func TestReadsNoRecordWhileHoldingTheStore(t *testing.T) {
 	}
 }
 
-func TestReadsNoPackageNameOrNoteForTheAudit(t *testing.T) {
+func TestCountsThePackagesInNexusAndKeepsNoPackageForTheAudit(t *testing.T) {
 	root := testRoot(t)
 	s, _ := openStore(t, root)
 	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
@@ -378,12 +378,21 @@ func TestReadsNoPackageNameOrNoteForTheAudit(t *testing.T) {
 	imp := Import{
 		FormatVersion: FormatVersion, ID: id, User: "alice", CreatedAt: at,
 		Archive: testArchiveObject, Manifest: testManifestObject, Signature: &testSignatureObject,
-		Attempts: []Attempt{{N: 1, Status: StatusEnded, QueuedAt: &at, EndedAt: &at, Outcome: importer.OutcomeIncomplete,
-			Report: importer.Report{Outcome: importer.OutcomeIncomplete, Packages: []importer.Result{
-				{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Published, Note: "uploaded"},
-				{Name: "a", Version: "1.0.0", File: "a-1.0.0.tgz", State: importer.Failed, Reason: "not reached"},
-				{Name: "b", Version: "1.0.0", File: "b-1.0.0.tgz", State: importer.Failed, Kind: importer.KindNexus, Reason: "nexus said 500 at https://nexus.internal/x"},
-			}}}},
+		Attempts: []Attempt{
+			{N: 1, Status: StatusEnded, QueuedAt: &at, EndedAt: &at, Outcome: importer.OutcomeIncomplete,
+				Report: importer.Report{Outcome: importer.OutcomeIncomplete, Packages: []importer.Result{
+					{Name: "c", Version: "1.0.0", File: "c-1.0.0.tgz", State: importer.Published},
+				}}},
+			{N: 2, Status: StatusEnded, QueuedAt: &at, EndedAt: &at, Outcome: importer.OutcomeIncomplete,
+				Report: importer.Report{Outcome: importer.OutcomeIncomplete, Packages: []importer.Result{
+					{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Published, Note: "uploaded"},
+					{Name: "a", Version: "1.0.0", File: "a-1.0.0.tgz", State: importer.Failed, Reason: "not reached"},
+					{Name: "c", Version: "1.0.0", File: "c-1.0.0.tgz", State: importer.Failed, Reason: "interrupted"},
+					{Name: "b", Version: "1.0.0", File: "b-1.0.0.tgz", State: importer.Failed, Kind: importer.KindNexus, Reason: "nexus said 500"},
+				}}},
+			{N: 3, Status: StatusEnded, QueuedAt: &at, EndedAt: &at, Outcome: importer.OutcomeRefused,
+				Report: importer.Report{Outcome: importer.OutcomeRefused}},
+		},
 	}
 	b, err := json.Marshal(imp)
 	if err != nil {
@@ -392,15 +401,15 @@ func TestReadsNoPackageNameOrNoteForTheAudit(t *testing.T) {
 	plantBytes(t, root, "alice", id, recordFile, b)
 	imps, _, _, err := s.Range(november, december, MaxAuditImports)
 	if err != nil || len(imps) != 1 {
-		t.Fatalf("Range = %v, %v", idsOf(imps), err)
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
 	}
-	got := imps[0].Attempts[0].Report.Packages
-	want := []importer.Result{
-		{File: "left-pad-1.3.0.tgz", State: importer.Published},
-		{File: "a-1.0.0.tgz", State: importer.Failed, Reason: "not reached"},
-		{File: "b-1.0.0.tgz", State: importer.Failed, Kind: importer.KindNexus},
+	got := imps[0]
+	if got.Listed != 4 || got.InNexus != 2 {
+		t.Errorf("Range counted %d of %d packages in Nexus, want 2 of 4", got.InNexus, got.Listed)
 	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("Range read the packages %+v, want only their file, state, kind and an interruption's reason %+v", got, want)
+	for _, a := range got.Attempts {
+		if len(a.Report.Packages) != 0 {
+			t.Errorf("attempt %d keeps %d packages, want none", a.N, len(a.Report.Packages))
+		}
 	}
 }

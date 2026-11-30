@@ -33,12 +33,18 @@ func (h *Handlers) GetAudit(_ context.Context, req GetAuditRequestObject) (GetAu
 	return GetAudit200JSONResponse(out), nil
 }
 
-// auditRowOf is the audit's row of imp, read from its record alone.
-func auditRowOf(imp imports.Import) AuditRow {
+// auditRowOf is the audit's row of imp, read from its record alone. Its
+// packages count comes from the store's tally: the record it gets lists none.
+func auditRowOf(a imports.Audited) AuditRow {
+	imp := a.Import
+	packages := inNexus(imp)
+	if a.Listed > 0 {
+		packages = PackagesInNexus{InNexus: a.InNexus, Total: a.Listed}
+	}
 	_, file := archiveName(imp.Archive.Key)
 	row := AuditRow{
 		Id: imp.ID, Importer: imp.User, CreatedAt: imp.CreatedAt, Outcome: imp.Outcome(),
-		Ecosystem: reportEcosystem(imp), File: file, Crossing: crossingNamed(imp), Packages: inNexus(imp),
+		Ecosystem: reportEcosystem(imp), File: file, Crossing: crossingNamed(imp), Packages: packages,
 		Review: AuditReview{State: reviewStateOf(imp)},
 	}
 	switch row.Review.State {

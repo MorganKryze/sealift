@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ type named struct {
 // in damaged. It holds the store's lock only to list the folders: a record
 // is replaced by a rename, so a read without the lock finds the old record
 // or the new one whole, and the import that runs never waits on the audit.
-func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more, damaged int, err error) {
+func (s *Store) Range(from, to time.Time, limit int) (imps []Audited, more, damaged int, err error) {
 	if limit < 1 || limit > MaxAuditImports {
 		limit = MaxAuditImports
 	}
@@ -59,7 +60,7 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Import, more, damag
 	if len(found) > limit {
 		more, found = len(found)-limit, found[:limit]
 	}
-	imps = make([]Import, 0, len(found))
+	imps = make([]Audited, 0, len(found))
 	for _, n := range found {
 		imp, err := s.readForAudit(n.user, n.id)
 		if errors.Is(err, ErrNotFound) {
@@ -124,13 +125,27 @@ func (s *Store) eachNamed(fn func(named)) error {
 	return nil
 }
 
-// The audit's shape of a record: each package keeps the fields that say
-// whether it is in Nexus, so a month of records with long package lists
-// costs the answer their files and states alone.
+// Audited is an import as the audit reads it: its record without the
+// package lists, and the count of packages in Nexus they give.
+type Audited struct {
+	Import
+	// Listed is how many packages the latest attempt that lists any lists;
+	// InNexus how many of them are in Nexus: found there, or published by an
+	// earlier attempt and not reached by this one.
+	Listed, InNexus int
+}
+
+// The audit's shape of a record. Its attempts decode one package at a time
+// into a tally, so an audit holds one record's bytes and no package list.
 type (
 	auditImport struct {
 		Import
-		Attempts []auditAttempt `json:"attempts"`
+		Attempts auditAttempts `json:"attempts"`
+	}
+	auditAttempts struct {
+		list      []Attempt
+		published map[string]bool
+		listed    tally
 	}
 	auditAttempt struct {
 		Attempt
@@ -138,7 +153,7 @@ type (
 	}
 	auditReport struct {
 		importer.Report
-		Packages []auditPackage `json:"packages"`
+		Packages *tally `json:"packages"`
 	}
 	auditPackage struct {
 		File   string         `json:"file"`
@@ -146,7 +161,79 @@ type (
 		Kind   importer.Kind  `json:"kind"`
 		Reason interruption   `json:"reason"`
 	}
+	tally struct {
+		published map[string]bool
+		total, in int
+	}
 )
+
+func (as *auditAttempts) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return fmt.Errorf("attempts: not a list")
+	}
+	for dec.More() {
+		t := tally{published: as.published}
+		a := auditAttempt{Report: auditReport{Packages: &t}}
+		if err := dec.Decode(&a); err != nil {
+			return err
+		}
+		a.Attempt.Report = a.Report.Report
+		a.Attempt.Report.Packages = nil
+		as.list = append(as.list, a.Attempt)
+		if t.total > 0 {
+			as.listed = t
+		}
+	}
+	return nil
+}
+
+// UnmarshalJSON counts a package list against the files earlier attempts
+// published, then adds the files this one published.
+func (t *tally) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if d, err := dec.Token(); err != nil || d != json.Delim('[') {
+		return fmt.Errorf("packages: not a list")
+	}
+	var mine []string
+	for dec.More() {
+		var p auditPackage
+		if err := dec.Decode(&p); err != nil {
+			return err
+		}
+		t.total++
+		switch {
+		case p.State == importer.Published:
+			t.in++
+			mine = append(mine, p.File)
+		case p.State == importer.Present:
+			t.in++
+		case t.published[p.File] && unreached(p):
+			t.in++
+		}
+	}
+	for _, f := range mine {
+		t.published[f] = true
+	}
+	return nil
+}
+
+// unreached reports whether the attempt stopped before p ended: pending, or
+// failed as interrupted, which a record of sealift 0.4.0 says in its reason.
+func unreached(p auditPackage) bool {
+	switch {
+	case p.State == importer.Pending:
+		return true
+	case p.State != importer.Failed:
+		return false
+	case p.Kind != "":
+		return p.Kind == importer.KindInterrupted
+	}
+	return p.Reason != ""
+}
 
 // interruption keeps a package's reason only when it says, as a record of
 // sealift 0.4.0 does, that the attempt stopped before the package.
@@ -164,28 +251,23 @@ func (r *interruption) UnmarshalJSON(b []byte) error {
 
 // readForAudit reads the record of user's import id in the audit's shape,
 // without the store's lock.
-func (s *Store) readForAudit(user, id string) (Import, error) {
+func (s *Store) readForAudit(user, id string) (Audited, error) {
 	b, err := os.ReadFile(filepath.Join(s.dir(user, id), recordFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return Import{}, ErrNotFound
+		return Audited{}, ErrNotFound
 	}
 	if err != nil {
-		return Import{}, fmt.Errorf("imports: %w", err)
+		return Audited{}, fmt.Errorf("imports: %w", err)
 	}
-	var rec auditImport
+	rec := auditImport{Attempts: auditAttempts{published: map[string]bool{}}}
 	if err := json.Unmarshal(b, &rec); err != nil {
-		return Import{}, fmt.Errorf("imports: damaged record: %w", err)
+		return Audited{}, fmt.Errorf("imports: damaged record: %w", err)
 	}
 	imp := rec.Import
-	imp.Attempts = make([]Attempt, len(rec.Attempts))
-	for i, a := range rec.Attempts {
-		imp.Attempts[i] = a.Attempt
-		imp.Attempts[i].Report = a.Report.Report
-		pkgs := make([]importer.Result, len(a.Report.Packages))
-		for j, p := range a.Report.Packages {
-			pkgs[j] = importer.Result{File: p.File, State: p.State, Kind: p.Kind, Reason: string(p.Reason)}
-		}
-		imp.Attempts[i].Report.Packages = pkgs
+	imp.Attempts = rec.Attempts.list
+	imp, err = checked(imp, user, id)
+	if err != nil {
+		return Audited{}, err
 	}
-	return checked(imp, user, id)
+	return Audited{Import: imp, Listed: rec.Attempts.listed.total, InNexus: rec.Attempts.listed.in}, nil
 }
