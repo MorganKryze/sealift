@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -18,7 +20,8 @@ type RunFunc func(ctx context.Context, imp Import, dir string, p importer.Progre
 
 // Remover deletes the archive and says what became of it. The queue calls it
 // only after the attempt's complete end is stored, so a crash during the
-// delete leaves a complete attempt and never an interrupted one.
+// delete leaves a complete attempt and never an interrupted one. It skips
+// the call for an attempt that could not keep its signed review.
 type Remover func(ctx context.Context) *Removal
 
 type queued struct{ user, id string }
@@ -201,6 +204,10 @@ func (q *Queue) next() (*current, bool) {
 // text stays out of the record because it may quote a path.
 const reasonPanic = "the import stopped on an internal error; see the service log"
 
+// reasonUnkept is why a complete attempt that could not store its signed
+// review left the archive in place.
+const reasonUnkept = "could not store the signed review; nothing was removed, see the service log"
+
 func (q *Queue) process(c *current) {
 	it := c.queued
 	logf := func(what string, err error) {
@@ -233,8 +240,15 @@ func (q *Queue) process(c *current) {
 		abandon("the import could not be read; see the service log")
 		return
 	}
+	var unkept atomic.Bool
 	progress := importer.Progress{
 		Cancelled: c.cancel,
+		Signed: func(review *archive.Review, problem string) {
+			if err := q.s.Keep(it.user, it.id, n, review, problem); err != nil {
+				unkept.Store(true)
+				logf("could not keep the signed review; the archive stays for a retry", err)
+			}
+		},
 		Listed: func(rep importer.Report) {
 			if err := q.s.Listed(it.user, it.id, n, rep); err != nil {
 				logf("could not store the package list", err)
@@ -280,10 +294,16 @@ func (q *Queue) process(c *current) {
 			}
 		}
 	}
+	// A review the record could not keep survives only in the manifest
+	// beside the archive, so both stay for a retry to keep it.
+	var kept *Removal
+	if unkept.Load() && remove != nil {
+		remove, kept = nil, &Removal{Reason: reasonUnkept}
+	}
 	if rep.Packages == nil {
 		rep.Packages = []importer.Result{}
 	}
-	if err := q.s.Finish(it.user, it.id, n, rep, nil); err != nil {
+	if err := q.s.Finish(it.user, it.id, n, rep, kept); err != nil {
 		logf("could not store the end of an attempt", err)
 		abandon("the end of the import could not be stored; see the service log")
 		return

@@ -23,6 +23,8 @@ interface FrameProps {
   instanceWarning?: string
   user?: string
   crumbs: Crumb[]
+  /** The place to mark when the path alone cannot say, as for a report read from two places. */
+  place?: string
   children: ReactNode
 }
 
@@ -42,9 +44,9 @@ export function initials(user: string): string {
 }
 
 /** Every screen but the preparing page: a sidebar of places (a tab bar along the bottom on a phone), a top bar with the breadcrumb and the side label, the page. */
-export function Frame({ side, places, instance, instanceWarning, user, crumbs, children }: FrameProps) {
+export function Frame({ side, places, instance, instanceWarning, user, crumbs, place, children }: FrameProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const current = currentPlace(pathname, [...places, instance])
+  const current = place ?? currentPlace(pathname, [...places, instance])
 
   return (
     <div className="grid min-h-screen grid-cols-[minmax(0,1fr)] bg-bg text-ink md:grid-cols-[76px_minmax(0,1fr)]">

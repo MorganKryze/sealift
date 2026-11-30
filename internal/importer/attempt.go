@@ -42,6 +42,10 @@ type Source struct {
 // Progress receives the attempt's package states as they change, and tells it
 // when its user cancels it. Any field may be nil.
 type Progress struct {
+	// Signed receives, once the signature verifies and the manifest parses,
+	// the review the manifest carries as the import reads it, or the
+	// problem that kept it out; nil and "" when it carries none.
+	Signed  func(review *archive.Review, problem string)
 	Listed  func(rep Report)      // the manifest is read: the report so far, every package pending, no outcome
 	Checked func()                // the archive passed its checks
 	Ended   func(i int, r Result) // package i has ended
@@ -203,6 +207,9 @@ func runAttempt(ctx context.Context, a Attempt, newPublisher func(Settings) (Pub
 	rep.Target = TargetInfo{OS: m.Target.OS, CPU: m.Target.CPU, Libc: m.Target.Libc, Node: m.Target.Node, PnpmVer: m.Target.PnpmVer}
 	rep.Archive.SHA256, rep.Archive.Size = m.Archive.SHA256, m.Archive.Size
 	rep.Crossing = crossingOf(m.CreatedAt, len(m.Packages), m.Review)
+	if a.Progress.Signed != nil {
+		a.Progress.Signed(m.Review, m.ReviewProblem)
+	}
 
 	listed := make([]Result, len(m.Packages))
 	for i, p := range m.Packages {
@@ -236,7 +243,7 @@ func runAttempt(ctx context.Context, a Attempt, newPublisher func(Settings) (Pub
 		failAll(KindInterrupted, reasonInterrupted)
 		return rep
 	case errors.As(err, &ref):
-		rep.Reason = cut(ref.Reason)
+		rep.Reason, rep.ReceivedSHA256 = cut(ref.Reason), ref.SHA256
 		return rep
 	case errors.Is(err, ErrSource):
 		failAll(KindSource, cut(clean(err.Error())))
@@ -245,7 +252,8 @@ func runAttempt(ctx context.Context, a Attempt, newPublisher func(Settings) (Pub
 		rep.Reason = cut("could not check the archive: " + err.Error())
 		return rep
 	}
-	*rep.ArchiveChecked = true
+	// The checks matched the archive's sha256 to the manifest's.
+	*rep.ArchiveChecked, rep.ReceivedSHA256 = true, m.Archive.SHA256
 	if a.Progress.Checked != nil {
 		a.Progress.Checked()
 	}
@@ -412,6 +420,9 @@ func runPip(ctx, publishing context.Context, a Attempt, newPublisher func(Settin
 	rep.Target = TargetInfo{OS: m.Target.OS, CPU: m.Target.CPU, Python: m.Target.Python, Glibc: m.Target.Glibc}
 	rep.Archive.SHA256, rep.Archive.Size = m.Archive.SHA256, m.Archive.Size
 	rep.Crossing = crossingOf(m.CreatedAt, len(m.Packages), m.Review)
+	if a.Progress.Signed != nil {
+		a.Progress.Signed(m.Review, m.ReviewProblem)
+	}
 
 	listed := make([]Result, len(m.Packages))
 	for i, w := range m.Packages {
@@ -469,7 +480,7 @@ func runPip(ctx, publishing context.Context, a Attempt, newPublisher func(Settin
 	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return failAll(KindInterrupted, reasonInterrupted)
 	case errors.As(err, &ref):
-		rep.Reason = cut(ref.Reason)
+		rep.Reason, rep.ReceivedSHA256 = cut(ref.Reason), ref.SHA256
 		return *rep
 	case errors.Is(err, ErrSource):
 		return failAll(KindSource, clean(err.Error()))
@@ -477,7 +488,7 @@ func runPip(ctx, publishing context.Context, a Attempt, newPublisher func(Settin
 		rep.Reason = cut("could not check the archive: " + err.Error())
 		return *rep
 	}
-	*rep.ArchiveChecked = true
+	*rep.ArchiveChecked, rep.ReceivedSHA256 = true, m.Archive.SHA256
 	if a.Progress.Checked != nil {
 		a.Progress.Checked()
 	}

@@ -112,6 +112,10 @@ The protocol follows the real crossing. The `transfer/` folder plays the USB key
 
    Delete the component first when an import already published that name and version. The import then fails that package with both digests and publishes the others: through the service it ends `incomplete` and keeps the archive. It never overwrites. Delete the planted component in Nexus, or empty the repository with `docker compose down -v`, and retry: the retry uploads that one package, ends `complete` and removes the archive.
 
+   Read the import as a second user. On the done page, alice presses **Copy the comment**; its last row, `Import report`, is the report's address. Sign in as `bob` and open it: every figure equals the signed `manifest.json` (packages, known CVEs before and after by severity, each CVE left with its fix or its reason, each major jump with its reason, the updates, the CVE database date), and **Compare** with the output of `shasum -a 256` says the archive's sha256 matches. As `bob`, alice's import page reads `No such import`, and its retry and cancel answer 404. Both users open **Audit** on the import's month: the import's row, its carried reasons open in place, the total over the imports complete in Nexus, and **Export CSV** downloads the same figures with a UTF-8 BOM.
+
+   On commit 3a1585a, the lab showed these steps on the project in [Getting started](../docs/getting-started.md), and the import service opened every report and audit row of records kept by 0.7.0 (`Not recorded`, no figure) and by 0.8.0 (the recorded counts, the lists `Not recorded`) without changing a byte of their volumes. The unit tests and the browser gate cover the audit's later fixes. The 0.7.0 and 0.8.0 `sealift import` accept the archive this branch seals.
+
 5. Install from Nexus on the air-gapped side, with the versions the export selected:
 
    ```sh

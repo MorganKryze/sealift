@@ -9,6 +9,8 @@ interface CopyControlProps {
   label: string
   /** An icon button of 32 px, for a value whose line has no room for the word. */
   compact?: boolean
+  /** Shows the label beside the word from md up, where the line has room for it. */
+  named?: boolean
 }
 
 type State = "idle" | "copied" | "select"
@@ -17,7 +19,7 @@ type State = "idle" | "copied" | "select"
  * Copies a text with the clipboard. A page served over plain http has no clipboard, so the control
  * then shows the text selected in a read-only box and says how to copy it with the keyboard.
  */
-export function CopyControl({ text, label, compact = false }: CopyControlProps) {
+export function CopyControl({ text, label, compact = false, named = false }: CopyControlProps) {
   const [state, setState] = useState<State>("idle")
   const box = useRef<HTMLTextAreaElement>(null)
 
@@ -52,7 +54,7 @@ export function CopyControl({ text, label, compact = false }: CopyControlProps) 
           )}
         >
           {state === "copied" ? <Check aria-hidden className={compact ? "size-4" : "size-3.5"} /> : <Copy aria-hidden className={compact ? "size-4" : "size-3.5"} />}
-          {compact ? null : <span aria-hidden>Copy</span>}
+          {compact ? null : <span aria-hidden>Copy{named ? <span className="max-md:hidden">{` ${label}`}</span> : null}</span>}
           <span className="sr-only">Copy {label}</span>
         </button>
         <span aria-live="polite" className={compact && state !== "select" ? "sr-only" : "text-sm text-muted"}>

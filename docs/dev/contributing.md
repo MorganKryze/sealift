@@ -346,7 +346,7 @@ Each part gets the access it needs and no more:
 - pnpm, uv and Trivy run as the `tools` user. `private/` is readable by `app` only, so the tools cannot read the signing key or the settings 0.7.0 saved.
 - The import binary has no capability, and the image runs as `app`, not root. The import roles are built to run under `--cap-drop ALL`, which the operator sets in the Compose file or `docker run`.
 - `internal/importer/s3` can list, head, read and delete, and has no call that writes an object. Deletion happens only after a complete import, and only when the archive and manifest still carry the ETag the import recorded.
-- The import service reads the token from one header, the one `token.header` names (`X-Access-Token` by default), and takes the user from the checked claims through the request context and from nowhere else. A user sees only their own folder in MinIO and their own imports.
+- The import service reads the token from one header, the one `token.header` names (`X-Access-Token` by default), and takes the user from the checked claims through the request context and from nowhere else. A user sees only their own folder in MinIO, and acts only on their own imports: the import's page, its retry and its cancel. Any signed-in user reads every import's report and the audit.
 - The Nexus account the import publishes with, in `lab/`, may read, browse, add and edit in the `npm` repository and upload components, and nothing else. The import never overwrites a version Nexus holds with other bytes.
 
 ### Never report success for work that did not happen

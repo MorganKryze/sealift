@@ -457,8 +457,9 @@ func (e *PipExport) writeReports(ctx context.Context, emit func(Event), wheels [
 	start := time.Now()
 	emitStep(emit, "reports", store.Running, 0)
 	err := ctx.Err()
+	status := readAnalysisStatus(e.Analysis.Dir)
 	if err == nil {
-		err = e.writeManifest(wheels, arch, key)
+		err = e.writeManifest(wheels, arch, key, status)
 	}
 	var findings []rank.Finding
 	if err == nil {
@@ -468,7 +469,7 @@ func (e *PipExport) writeReports(ctx context.Context, emit func(Event), wheels [
 		err = e.writeFindingsCSV(findings)
 	}
 	if err == nil {
-		err = e.writeSummary(findings, wheels, arch)
+		err = e.writeSummary(findings, wheels, arch, status)
 	}
 	if err != nil {
 		emitFailedStep(emit, "reports", time.Since(start), err)
@@ -695,8 +696,7 @@ func (e *PipExport) writeFindingsCSV(findings []rank.Finding) error {
 
 // writeSummary writes summary.md. Its counts and its critical and high
 // CVEs come from the export scan, the rest from the analysis.
-func (e *PipExport) writeSummary(findings []rank.Finding, wheels []pipWheelFile, arch report.ArchiveManifest) error {
-	status := readAnalysisStatus(e.Analysis.Dir)
+func (e *PipExport) writeSummary(findings []rank.Finding, wheels []pipWheelFile, arch report.ArchiveManifest, status analysisStatus) error {
 	var critical, high []rank.Finding
 	for _, pkg := range findingsByPackage(findings) {
 		for _, f := range pkg {
@@ -736,10 +736,11 @@ func (e *PipExport) writeSummary(findings []rank.Finding, wheels []pipWheelFile,
 // writeManifest writes manifest.json, with the analysis's target, set and
 // review, and its signature with key. The review is checked as the import
 // reads it first, so an export never signs one the import would keep out.
-func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveManifest, key store.SigningKey) error {
+func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveManifest, key store.SigningKey, status analysisStatus) error {
 	review := PipReviewOf(e.Analysis.Result, e.Reasons)
 	// As the npm export does: a name the import refuses drops the name only.
 	review.Project = e.Project.Name
+	review.CVEDatabase = cveDatabaseDay(status.TrivyDBDate)
 	if err := archive.CheckReview(review, archive.Pip); err != nil {
 		return fmt.Errorf("jobs: the review would not read at import: %w", err)
 	}

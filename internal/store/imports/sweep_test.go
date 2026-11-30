@@ -157,3 +157,25 @@ func TestSweepSkipsDamaged(t *testing.T) {
 		t.Errorf("the sweep touched a directory that is not an import: %v", err)
 	}
 }
+
+func TestSweepRemovesAReviewFileACrashLeftHalfWritten(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "alice", imp.ID)
+	if err := os.WriteFile(filepath.Join(dir, "review.json.tmp"), []byte(`{"project":"pdf`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "review.json.tmp")); !os.IsNotExist(err) {
+		t.Errorf("the sweep left review.json.tmp: %v", err)
+	}
+	if review, err := s.KeptReview("alice", imp.ID); err != nil || review == nil || review.Project != "pdf-renderer" {
+		t.Errorf("the sweep touched the kept review: %+v, %v", review, err)
+	}
+}

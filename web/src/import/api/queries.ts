@@ -78,6 +78,43 @@ export function useImport(id: string): UseQueryResult<Import, Error> {
   })
 }
 
+export type ImportReport = components["schemas"]["ImportReport"]
+
+/** How often a report reads again: every 5 s while its import is queued or running. */
+export function reportPollInterval(report: ImportReport | undefined): number | false {
+  return report?.outcome === "queued" || report?.outcome === "running" ? 5000 : false
+}
+
+/** The API path of a report, the importer and the id each escaped into one segment. */
+export const reportPath = (user: string, id: string) => `/reports/${encodeURIComponent(user)}/${encodeURIComponent(id)}` as const
+
+/** The report of any user's import, by its importer and id. */
+export function useReport(user: string, id: string): UseQueryResult<ImportReport, Error> {
+  return useQuery({
+    queryKey: ["reports", user, id],
+    queryFn: () => importFetch<ImportReport>(reportPath(user, id)),
+    refetchInterval: (query) => reportPollInterval(query.state.data),
+    retry: retryOnlyTransient,
+  })
+}
+
+export type Audit = components["schemas"]["Audit"]
+
+/** A month, YYYY-MM, as the instants of local midnight on its first day and on the next month's first day. */
+export function monthRange(month: string): { from: string; to: string } {
+  const [year, m] = month.split("-").map(Number)
+  return { from: new Date(year, m - 1, 1).toISOString(), to: new Date(year, m, 1).toISOString() }
+}
+
+/** A month's audit, YYYY-MM, in the reader's time zone. */
+export function useAudit(month: string): UseQueryResult<Audit, Error> {
+  return useQuery({
+    queryKey: ["audit", month],
+    queryFn: () => importFetch<Audit>(`/audit?${new URLSearchParams(monthRange(month))}`),
+    retry: retryOnlyTransient,
+  })
+}
+
 /** An expected sha256 is empty or 64 hex digits once trimmed. */
 export function validSha256(s: string): boolean {
   const t = s.trim()

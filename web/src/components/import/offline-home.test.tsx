@@ -136,21 +136,24 @@ describe("greeting", () => {
 })
 
 describe("the offline home", () => {
-  it("shows Import as the only path card", async () => {
+  it("shows the Audit path card beside Import", async () => {
     const { container } = renderHome()
     await screen.findByRole("region", { name: "Needs you" })
-    const cards = container.querySelectorAll("[data-path-card]")
-    expect(cards).toHaveLength(1)
-    expect(cards[0]).toHaveAttribute("href", "/import")
-    expect(cards[0]).toHaveTextContent("Import")
-    expect(cards[0]).toHaveTextContent("an archive")
+    const cards = [...container.querySelectorAll("[data-path-card]")]
+    expect(cards.map((c) => [c.getAttribute("href"), c.textContent])).toEqual([
+      ["/import", "Import an archive"],
+      ["/audit", "Audit who brought what"],
+    ])
+    expect(cards[0].className).toContain("border-brand")
+    expect(cards[1].className).not.toContain("border-brand")
+    expect(cards[0].parentElement).toBe(cards[1].parentElement)
   })
 
-  it("offers no Find or Audit card", async () => {
+  it("offers no Find or Add card", async () => {
     const { container } = renderHome({ archives: folderList([archive("web-portal-2026-11-20", at(25, 12))]) })
     await screen.findByRole("region", { name: "Needs you" })
-    expect(container.querySelectorAll("[data-path-card]")).toHaveLength(1)
-    for (const word of [/Find/, /Audit/, /Add/, /Hand-built/]) expect(screen.queryByText(word)).not.toBeInTheDocument()
+    expect(container.querySelectorAll("[data-path-card]")).toHaveLength(2)
+    for (const word of [/Find/, /Add/, /Hand-built/]) expect(screen.queryByText(word)).not.toBeInTheDocument()
   })
 
   it("lists an importable archive with its ecosystem, size and upload time and Import in Needs you", async () => {

@@ -122,6 +122,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/reports/{user}/{importId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the report of any user's import
+         * @description Answers any request whose token passes the check, whoever started the import, with what the report screen shows and nothing more: no bucket, no object key beyond the archive's folder and file names, no Nexus address or answer, no retry list and no log. Read only: the import's page, its retry and its cancel stay its importer's. An unknown import, a removed one and an address whose user or id cannot be one all answer the same 404.
+         */
+        get: operations["getReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every user's imports created in a time range
+         * @description Answers any request whose token passes the check. An import belongs to the second its id names, the second it was created. The range is matched on the ids before any record is read; the answer lists at most 1,000 imports, newest first, and counts the others in more. It reads no kept review. 400 when from is not before to or they lie more than 32 days apart; the answer repeats neither. 429 while another audit runs: the service reads one audit at a time.
+         */
+        get: operations["getAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -366,6 +406,214 @@ export interface components {
             /** @description The account that uploaded the copy Nexus holds, on a conflict only, as Nexus's asset search tells it, with control characters removed. Absent when Nexus does not say, and in a report written by sealift 0.7.0 or earlier. */
             nexusUploader?: string;
         };
+        /** @description What the report screen shows of one import. Every field the record cannot fill is absent, never zero. */
+        ImportReport: {
+            id: string;
+            /** @description The preferred_username of the user who started the import */
+            importer: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description queued, running, complete, incomplete, refused, cancelled or interrupted */
+            outcome: string;
+            /**
+             * Format: date-time
+             * @description When the attempt that completed the import ended, else when the latest attempt to end did. Absent while no attempt has ended.
+             */
+            endedAt?: string;
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The archive's folder below packages/npm/ or packages/pip/, with a trailing slash; empty for an archive at the folder's root */
+            folder: string;
+            /** @description The archive's file name */
+            file: string;
+            /** @description The name of the Nexus repository the import publishes to. Absent when no attempt named one. */
+            repository?: string;
+            packages: components["schemas"]["PackagesInNexus"];
+            /** @description The packages the latest ended attempt left out of Nexus, with their kind only. Empty while no attempt has ended and when every package is in Nexus. */
+            missing: components["schemas"]["MissingPackage"][];
+            /** @description The crossing the signed manifest names, without its review, which review carries. Absent before the signature verifies, and from a record written by sealift 0.7.0 or earlier. */
+            crossing?: components["schemas"]["Crossing"];
+            /** @description The sealift version that sealed the archive, as its manifest names it. Absent before the manifest was read. */
+            sealedBy?: string;
+            /** @description The sealift version that ran the import's latest attempt, or the attempt that completed it. Absent before an attempt has run. */
+            importedBy?: string;
+            archive: components["schemas"]["ReportedArchive"];
+            checks: components["schemas"]["ReportChecks"];
+            review: components["schemas"]["ReportReview"];
+        };
+        /** @description The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did. */
+        PackagesInNexus: {
+            inNexus: number;
+            /** @description The packages that attempt lists; before any attempt lists them, the count the signed manifest gives, else 0 */
+            total: number;
+        };
+        /** @description A package not in Nexus, with the kind of its failure and none of its reason's text */
+        MissingPackage: {
+            name: string;
+            version: string;
+            file: string;
+            /**
+             * @description As a report package's kind; a package the attempt never reached reads interrupted. Absent when the record names no kind, as a failure recorded by sealift 0.4.0 or earlier.
+             * @enum {string}
+             */
+            kind?: "conflict" | "nexus" | "source" | "interrupted" | "mismatch" | "local";
+            /** @description The HTTP status Nexus answered on a nexus failure. Absent otherwise, and from a record written by sealift 0.7.0 or earlier. */
+            nexusStatus?: number;
+        };
+        ReportedArchive: {
+            /**
+             * Format: int64
+             * @description The archive's size as its manifest declares it. Absent before the manifest was read.
+             */
+            size?: number;
+            /** @description The archive's sha256 as its manifest declares it. Absent before the manifest was read. */
+            sha256?: string;
+            /** @description The sha256 of the archive as the import read it to its end: the measured one on an archive refused at its check, the manifest's on one that passed. Absent on a refusal before the archive was read, and from a record written by sealift 0.8.0 or earlier. */
+            receivedSha256?: string;
+        };
+        /** @description The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt */
+        ReportChecks: {
+            signature: components["schemas"]["CheckState"];
+            archive: components["schemas"]["CheckState"];
+            packages: components["schemas"]["CheckState"];
+            /** @description The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier. */
+            publicKeySha256?: string;
+            /** @description Why the attempt was refused. A refusal by the signature, folder or archive check shows that check's words, unless the archive could not be read. Any other refusal, such as a change in MinIO or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused. */
+            refusal?: string;
+        };
+        /**
+         * @description passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
+         * @enum {string}
+         */
+        CheckState: "passed" | "failed" | "not-checked" | "not-recorded";
+        /**
+         * @description kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
+         * @enum {string}
+         */
+        ReviewState: "kept" | "kept-out" | "not-carried" | "not-recorded" | "figures" | "not-read" | "waiting";
+        ReportReview: {
+            state: components["schemas"]["ReviewState"];
+            /** @description Why the import kept the review out, naming the field and repeating no value. Absent unless the state is kept-out. */
+            problem?: string;
+            /** @description The UTC day, YYYY-MM-DD, of the CVE database the counts were measured against. Absent unless the kept review carries it, and from a review signed by sealift 0.8.0 or earlier. */
+            cveDatabase?: string;
+            /** @description The review's figures. Absent unless the state is kept or figures. */
+            figures?: components["schemas"]["CrossingReview"];
+            /** @description The review as the import kept it. Absent unless the state is kept. */
+            signed?: components["schemas"]["SignedReview"];
+        };
+        /** @description The lists of the signed review as the import kept it. Count vectors hold critical, high, medium, low and unknown, in that order. */
+        SignedReview: {
+            updates: components["schemas"]["ReviewUpdate"][];
+            kept: components["schemas"]["ReviewKept"][];
+            jumps: components["schemas"]["ReviewJump"][];
+            left: components["schemas"]["ReviewCVE"][];
+            unchanged: number;
+            yanked: components["schemas"]["ReviewYanked"][];
+        };
+        /** @description A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity */
+        ReviewUpdate: {
+            name: string;
+            from: string;
+            to: string;
+            fixed: number[];
+            left: number[];
+        };
+        /** @description A dependency kept on its line, with the version outside the line it could take */
+        ReviewKept: {
+            name: string;
+            version: string;
+            jump: string;
+        };
+        /** @description A family, or a lone dependency, taken out of its line, with its reason */
+        ReviewJump: {
+            /** @description Absent for a lone dependency */
+            family?: string;
+            packages: components["schemas"]["ReviewMove"][];
+            reason: string;
+        };
+        ReviewMove: {
+            name: string;
+            from: string;
+            to: string;
+        };
+        /** @description A CVE the project keeps, with the version that fixes it or the reason given when none does */
+        ReviewCVE: {
+            dependency: string;
+            version: string;
+            id: string;
+            /** @description CRITICAL, HIGH, MEDIUM, LOW or UNKNOWN */
+            severity: string;
+            package: string;
+            /** @description The versions that fix it; empty when none does */
+            fixedIn: string;
+            /** @description Absent when none was given */
+            reason?: string;
+        };
+        /** @description A yanked release the archive carries, with the index's reason and the reason given for it */
+        ReviewYanked: {
+            dependency: string;
+            version: string;
+            /** @description Absent when the index gave none */
+            indexReason?: string;
+            reason: string;
+        };
+        Audit: {
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /** @description Every user's imports created in the range, newest first, at most 1,000 */
+            imports: components["schemas"]["AuditRow"][];
+            /** @description The imports of the range left out past the first 1,000 */
+            more: number;
+            /** @description The records of the range the service could not read, left out of imports and logged */
+            damaged: number;
+            /** @description The imports the instance holds, in every range */
+            total: number;
+            /**
+             * Format: date-time
+             * @description When the instance's oldest import was created. Absent when it holds none.
+             */
+            oldest?: string;
+        };
+        /** @description One import as the audit shows it */
+        AuditRow: {
+            id: string;
+            /** @description The preferred_username of the user who started the import */
+            importer: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description queued, running, complete, incomplete, refused, cancelled or interrupted */
+            outcome: string;
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The archive's file name */
+            file: string;
+            /** @description The crossing the signed manifest names, without its review. Absent before the signature verifies, and from a record written by sealift 0.7.0 or earlier. */
+            crossing?: components["schemas"]["Crossing"];
+            packages: components["schemas"]["PackagesInNexus"];
+            review: components["schemas"]["AuditReview"];
+        };
+        AuditReview: {
+            state: components["schemas"]["ReviewState"];
+            /** @description The review's figures. Absent unless the state is kept or figures. */
+            figures?: components["schemas"]["CrossingReview"];
+            /** @description What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier. */
+            carried?: components["schemas"]["CarriedItem"][];
+            /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
+            carriedMore?: number;
+        };
+        /** @description The CVEs of one dependency and version under one reason, a major jump, or a yanked release */
+        CarriedItem: {
+            /** @enum {string} */
+            kind: "cve" | "jump" | "yanked";
+            /** @description name@version for a CVE or a yanked release; a jump's family, else its one dependency */
+            subject: string;
+            /** @description The CVE ids, on a cve item only */
+            ids?: string[];
+            /** @description The packages a jump moves, on a jump item only */
+            moves?: number;
+            reason: string;
+        };
         /** @description A Problem that names the import in the way */
         ImportConflict: {
             /**
@@ -600,6 +848,66 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ImportConflict"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The importer's username, which names the import's folder */
+                user: string;
+                importId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The import's report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportReport"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getAudit: {
+        parameters: {
+            query: {
+                /** @description The range's start, included */
+                from: string;
+                /** @description The range's end, left out */
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The imports of the range and the instance's census */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Audit"];
+                };
+            };
+            /** @description Another audit is running */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             default: components["responses"]["Problem"];

@@ -298,6 +298,7 @@ import { test, expect } from "@playwright/test"
 import AxeBuilder from "@axe-core/playwright"
 
 import { IMPORT, startImportFixtures } from "./import-fixtures.mjs"
+import { AUDIT, REPORT, seedReports } from "./report-fixtures.mjs"
 
 const GATE = new URL("./gate/", import.meta.url)
 for (const name of existsSync(GATE) ? readdirSync(GATE).filter((f) => f.endsWith(".mjs")).sort() : []) {
@@ -420,6 +421,7 @@ test.beforeAll(async () => {
   const server = spawnServer(binary, ["import-server", "-settings", fixtures.settings, "-addr", new URL(IMPORT.baseURL).host, "-data", fixtures.data])
   await waitFor(`${IMPORT.baseURL}/healthz`, "the import server", server)
   await fixtures.seed()
+  seedReports(fixtures.data)
 })
 
 test.afterAll(async () => {
@@ -671,8 +673,8 @@ for (const state of UI.answers) {
   }
 }
 
-for (const route of IMPORT.routes) {
-  for (const width of UI.widths) {
+for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
+  for (const width of route.widths ?? UI.widths) {
     for (const theme of UI.themes) {
       const label = route.path + (route.name ? ` ${route.name}` : "") + (route.hold ? " loading" : "") + (route.open ? ` ${route.open.name}` : "")
       test(`import ${route.user} ${label} ${width} ${theme}`, async ({ page }) => {
@@ -718,7 +720,9 @@ for (const route of IMPORT.routes) {
             await p.getByText(route.ready, { exact: !route.before }).first().waitFor({ timeout: 15_000 })
             if (route.open) {
               await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true }).click()
-              if (route.open.pressed) {
+              if (route.open.said) {
+                await p.getByText(route.open.said, { exact: true }).waitFor()
+              } else if (route.open.pressed) {
                 await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true, pressed: true }).waitFor()
               } else if (route.open.opens) {
                 await p.getByRole(route.open.opens.role, { name: route.open.opens.name }).waitFor()
@@ -731,9 +735,48 @@ for (const route of IMPORT.routes) {
                 await p.getByRole(route.open.then.opens.role, { name: route.open.then.opens.name }).waitFor()
               }
             }
+            if (route.hover) await p.getByRole(route.hover.role, { name: route.hover.name, exact: true }).hover()
+            if (route.focus) await p.getByRole(route.focus.role, { name: route.focus.name, exact: true }).focus()
+            if (route.scroll) await p.evaluate((part) => window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * part), route.scroll)
           },
           extra: async (p) => {
             const violations = await p.evaluate(() => window.__violations)
+            // A table whose head and foot must stay in view while its rows scroll under the 52 px top bar.
+            const unstuck = route.sticky
+              ? await p.evaluate(() => {
+                  const head = document.querySelector("thead").getBoundingClientRect()
+                  const foot = document.querySelector("tfoot").getBoundingClientRect()
+                  return [
+                    ...(Math.abs(head.top - 52) > 1 ? [`thead: its top sits at ${Math.round(head.top)} px, not under the 52 px top bar`] : []),
+                    ...(Math.abs(foot.bottom - window.innerHeight) > 1 ? [`tfoot: its bottom sits at ${Math.round(foot.bottom)} px, not at the window's ${window.innerHeight}`] : []),
+                  ]
+                })
+              : []
+            // Text boxes of two head cells that intersect: a total too wide for its column prints over its neighbour, which neither the overflow check nor axe sees.
+            const crossed = route.path.startsWith("/audit") && width >= 640
+              ? await p.evaluate(() => {
+                  const boxes = [...document.querySelectorAll("thead th")].map((th) => {
+                    const rects = []
+                    const walker = document.createTreeWalker(th, NodeFilter.SHOW_TEXT)
+                    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                      // Text kept for assistive technology sits in a 1 px clip, yet its range still spans its full width.
+                      if (!node.textContent.trim() || node.parentElement.closest(".sr-only")) continue
+                      const range = document.createRange()
+                      range.selectNodeContents(node)
+                      rects.push(...[...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1))
+                    }
+                    return { name: th.innerText.replace(/\s+/g, " ").trim(), rects }
+                  })
+                  const found = []
+                  for (let i = 0; i < boxes.length; i++) {
+                    for (let j = i + 1; j < boxes.length; j++) {
+                      const hit = boxes[i].rects.some((a) => boxes[j].rects.some((b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5))
+                      if (hit) found.push(`thead: "${boxes[i].name}" and "${boxes[j].name}" overlap`)
+                    }
+                  }
+                  return found
+                })
+              : []
             const shown = await p.evaluate((selector) =>
               [...document.querySelectorAll(selector)]
                 .filter((b) => b.getBoundingClientRect().width > 0 && b.querySelector(":scope > .sr-only").getBoundingClientRect().width > 1)
@@ -741,6 +784,8 @@ for (const route of IMPORT.routes) {
             release()
             return [
               ...stray,
+              ...unstuck.map((u) => `${where} · ${u}`),
+              ...crossed.map((c) => `${where} · ${c}`),
               ...violations.map((v) => `${where} · content security policy: ${v}`),
               ...shown.map((t) => `${where} · button "${t}": the hidden label is visible, so the stylesheet lacks .sr-only`),
             ]
@@ -783,7 +828,7 @@ const PHONE = {
     { path: "/update", ready: "3 checks to fix first", file: fileAt("billing-api/package.json") },
   ],
   // `columns` names blocks that must keep a readable width: a fixed grid squeezed them to nothing, and the text then ran over its neighbours inside the row, which the overflow check cannot see.
-  import: [{ path: "/import", user: "alice", ready: "Not imported yet", columns: { selector: "#content li > div:first-child", min: 200 } }],
+  import: [{ path: "/import", user: "alice", ready: "Not imported yet", columns: { selector: "#content li > div:first-child", min: 200 } }, ...REPORT.phone, ...AUDIT.phone],
 }
 
 for (const route of [...PHONE.collection.map((r) => ({ ...r, role: "collection" })), ...PHONE.import.map((r) => ({ ...r, role: "import" }))]) {

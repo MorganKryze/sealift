@@ -72,6 +72,9 @@ type Package struct {
 // Refusal is the reason an archive or its manifest cannot be imported.
 type Refusal struct {
 	Reason string
+	// SHA256 is the archive's sha256 as read, set once the check read the
+	// archive to its end; empty on a refusal that came before.
+	SHA256 string
 }
 
 func (r *Refusal) Error() string { return r.Reason }

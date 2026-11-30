@@ -1,8 +1,8 @@
 # Importing
 
-This page covers the screens of `sealift import-server`, the import service on the air-gapped side: the home, Choose an archive, Imports, one import and Instance. The service publishes the packages of an archive to Nexus: npm packages from `packages/npm/`, Python wheels from `packages/pip/`. Each user sees their own archives and imports and no one else's.
+This page covers the screens of `sealift import-server`, the import service on the air-gapped side: the home, Choose an archive, Imports, one import, an import's report, Audit and Instance. The service publishes the packages of an archive to Nexus: npm packages from `packages/npm/`, Python wheels from `packages/pip/`. Each user sees and starts only their own archives and imports. An import's report and the audit are open to every signed-in user, read only.
 
-Sign in through your organisation's gateway and open its address. Every screen sits in the same frame as the connected side's. The sidebar holds **Home** and **Imports**, then **Instance** and your initials at its foot. The top bar holds the breadcrumb and the side label, an unplugged plug with `Offline`. The import service reads no brand, so its screens show sealift's mark and the default labels.
+Sign in through your organisation's gateway and open its address. Every screen sits in the same frame as the connected side's. The sidebar holds **Home**, **Imports** and **Audit**, then **Instance** and your initials at its foot. The top bar holds the breadcrumb and the side label, an unplugged plug with `Offline`. The import service reads no brand, so its screens show sealift's mark and the default labels.
 
 ## Home
 
@@ -155,7 +155,7 @@ A completed import reads, for example, `92 packages in Nexus` and `sealift-demo 
 
 `Add this comment to your PR` holds a table to paste into the pull request that asked for the packages: Packages in Nexus, Packages updated, Known CVEs before and after, Carried with a reason, Major jumps and the archive's sha256 in full. The update, CVE, reason and jump figures come from the review the signed manifest carries. **Preview** opens the comment in place, and **Copy** puts it on the clipboard. Where the browser offers no clipboard, the comment is selected for Ctrl+C. **Done** goes back to the home.
 
-The comment carries no link to the import and the page has no report link yet: the import's page answers only its importer, so a reviewer could not open it.
+The comment's last row, `Import report`, holds the address of the import's report in full. **Open the report** beside **Done** opens it. The import's page answers only its importer, while any signed-in user can open the report, so a reviewer follows that row.
 
 ### Other ends
 
@@ -166,6 +166,55 @@ The comment carries no link to the import and the page has no report link yet: t
 | A complete import whose archive stayed | `Kept in your folder` and the reason. |
 
 A record written by sealift 0.4.0 shows `Not recorded` for every field it lacks, such as the start or the Nexus repository.
+
+## An import's report
+
+![bob reads lea.martin's report: 1,284 packages in Nexus, known CVEs 25 to 2 by severity, the two CVEs left with a reason or kept on their major, the changes and Integrity](assets/import-report.png)
+
+Each import has a report at its own address, `/reports/<importer>/<import id>`, such as `/reports/alice/20261130T202519Z-00000000`. Any signed-in user can open it, whoever started the import. The report is read only: the import's page, its retry and its cancel stay its importer's. For the importer the breadcrumb reads Imports, the import, then Report. Any other reader finds it under Audit, and the sidebar marks the same place.
+
+The head names the crossing, such as `sealift-demo · 30 Nov`, or the archive's file name when the record holds no signed project. Below it, `Imported <when> by <importer>` for a complete import and `Started <when> by <importer>` otherwise. **Copy link** copies the report's address and says `Copied`.
+
+| Block | Holds |
+| --- | --- |
+| `Result` | A band with the packages in Nexus and the repository, then the known CVEs before and after, in total and by severity, each with its change, and the packages the major jumps move. Without an after count, the before counts and `not checked together` |
+| The CVEs left | One row per dependency and version, worst first, with its counts by severity, its CVE ids, the version that fixes it (marked `its next major` when it leaves the line) or `No fixed version`, then its reason in full |
+| `Major jumps, carried with` its reasons | Each jump, its family, its packages from and to, and its reason in full |
+| Yanked releases | Each one with the index's reason and the reason it was carried |
+| `Changes` | The direct dependencies in three groups: updated, with the CVEs each move fixes; kept on their major, with the version outside the line; unchanged, as a count. A group of more than 15 shows 15, then `Show all` with its count |
+| `Integrity` | The archive's name and size, when it was sealed and by which sealift, the sealift that imported it, the `CVE database` date when the review carries it, then the three checks and **Compare**, as the done page shows them |
+
+The report names the importer once and no one else. It dates no reason.
+
+### A report's states
+
+| State | What the report says |
+| --- | --- |
+| Not every package in Nexus | An amber band, `Not complete`, `Cancelled` or `Interrupted`, with how many of the total are in Nexus. Each package not in Nexus with its cause, in the import page's words. The importer gets **Open the import**; any other reader reads `only the importer can retry it` |
+| Refused | A red band, `Refused` and `0 packages published`. `Not read` once for the figures, the cause on the check that failed, `not checked` on the checks not reached, and the received sha256 with **Compare** when the attempt measured it |
+| Queued or running | A neutral band with the packages in Nexus so far. The page reads the import again every 5 seconds while the state lasts |
+| No signed review | `Not carried by this archive` for an archive sealed before 0.8.0, `Not recorded by this import` otherwise, once, with no figure in its place |
+| Recorded by 0.8.0 | The figures, and `Not recorded by this import` in place of the CVEs left, the jumps and the changes |
+| Review kept out | `The signed review could not be read` and the problem the import recorded, which names the field and repeats no value |
+| A check of 0.4.0 or earlier | `not recorded`, never passed |
+
+An address that names no import, whether unknown, removed or malformed, opens one page: `No import has this address`, the id read from the address, how many imports the instance holds and since when, and **Open the audit**.
+
+## Audit
+
+![The audit of November 2026: one row per import with its CVEs before and after by severity, what it carried, its importer and its result, and the month's total](assets/import-audit.png)
+
+Audit lists one month of every user's imports, newest first. Open it from the sidebar or from the home's card, Audit, `who brought what`. The month sits in the address, such as `/audit?month=2026-11`. The arrows change month: the next one stops at the current month, the previous one at the month of the instance's oldest import. A later month or a malformed one reads as the current month. A line such as `As of today, 08:12` says when the page read the audit.
+
+Each row gives the crossing, linked to its report, with the ecosystem and the package count. Then come the known CVEs before and after by severity, and what the import carried with a reason, in words such as `1 known CVE, 2 major jumps`, or `0`. The row ends with the importer and the result: `In Nexus`, `Failed` with how many are not in Nexus, `Refused`, `Cancelled`, `Interrupted` or `In progress`. Pressing what a row carried opens each item under the row with its reason in full, and a second press closes them. A row holds at most 50 carried items and 32 KiB of reasons per import. Past that, it ends with `and 70 more carried items`, and the import's report lists them all.
+
+The head and the total count only the imports complete in Nexus whose record holds CVE figures, and the total says how many imports are not counted. A refused row reads `Not read` in its CVE cells. A row with no figures reads `Not recorded`. A row recorded by 0.8.0 shows its jumps and says its carried CVEs are not recorded.
+
+A month lists at most 1,000 imports. Past that, a line under the table says how many more the month holds. A record the service could not read is left out, and the same line counts it. A month with no import says `Nothing crossed this month`. While another audit is being read, the page says `Another audit is running. Try again in a moment.` with **Try again**.
+
+### Export CSV
+
+**Export CSV** saves the month as a file named for the instance and the month, such as `sealift-audit-2026-11.csv`, and works on an empty month too. The file holds a header, one row per import, then the month's total. Its figures are the screen's, with all five severities, each carried item with its reason up to the row's bound of 50 items and 32 KiB, then `and 70 more carried items`, the importer, the result and the report's address. The `Created` column writes each date in RFC 3339 with the offset of the browser's time zone, and the `Time zone` column names that zone, such as `Europe/Paris`. The file is UTF-8 with a byte order mark and CRLF line ends, so a spreadsheet reads accents. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe and reads as text.
 
 ## When your session ends
 
@@ -189,3 +238,5 @@ A run on commit 109ff80 drove these screens on the lab's gateway at http://local
 The same run found that Nexus 3.96.5 stores a scoped package such as `@babel/code-frame` under the group `babel` and the name `code-frame`. The service now asks Nexus for a scoped package's upload facts by that group and name. It also found that Nexus withholds the uploader from the lab's import account: a conflict's copy read `Uploaded 27 Nov 2026` with no account, and the same search as admin named one. An import account with the least privileges never shows who uploaded the other copy.
 
 Not driven in this run: the clipboard of Copy details and of the comment in a real browser, and the screens after the fixes that followed the run. The unit tests and the browser gate cover them.
+
+A run on commit 3a1585a drove the report and the audit on the same gateway, signed in as `alice` and `bob`. bob opened alice's report and read the figures her signed manifest holds, while her import's own page answered him `No such import`. Both users' CSV files were identical byte for byte. The report and audit captures above come from the browser gate's fixtures, read as `bob`. Volumes written by 0.7.0 and 0.8.0 opened every report and audit row with no error, and no stored file changed. The unit tests and the browser gate cover the audit's later fixes.

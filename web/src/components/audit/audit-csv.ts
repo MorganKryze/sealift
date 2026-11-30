@@ -1,0 +1,175 @@
+import { crossingLabel, localDay } from "@/components/import/archive-row"
+import { reportAddress } from "@/components/report/report"
+import type { Audit } from "@/import/api/queries"
+
+export type AuditRow = Audit["imports"][number]
+type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
+
+export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const
+
+const COUNT = new Intl.NumberFormat("en-US")
+export const plural = (n: number, one: string, many = `${one}s`) => `${COUNT.format(n)} ${n === 1 ? one : many}`
+const sum = (values: number[]) => values.reduce((total, n) => total + n, 0)
+
+/** A month, YYYY-MM, as the page names it: "November 2026". */
+export function monthName(month: string): string {
+  const [year, m] = month.split("-").map(Number)
+  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }).format(new Date(year, m - 1, 1))
+}
+
+/** Whether a row counts in the month's head and foot: complete in Nexus, with the CVE figures before and after. */
+export function counted(row: AuditRow): boolean {
+  const { inNexus, total } = row.packages
+  return row.outcome === "complete" && total > 0 && inNexus === total && row.review.figures?.cvesAfter !== undefined
+}
+
+/** How many CVEs, jumped packages or yanked releases a carried item stands for. */
+const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : 1)
+
+function carriedParts(items: Carried[]): string[] {
+  const of = (kind: Carried["kind"]) => sum(items.filter((i) => i.kind === kind).map(weight))
+  const parts: string[] = []
+  if (of("cve") > 0) parts.push(plural(of("cve"), "known CVE"))
+  if (of("jump") > 0) parts.push(plural(of("jump"), "major jump"))
+  if (of("yanked") > 0) parts.push(plural(of("yanked"), "yanked release"))
+  return parts
+}
+
+/** Adds to carried words the items the audit left out of the answer to bound it. */
+function withMore(parts: string[], more: number): string {
+  if (more === 0) return parts.join(", ") || "0"
+  return parts.length > 0 ? `${parts.join(", ")}, and ${plural(more, "more carried item")}` : plural(more, "carried item")
+}
+
+/** What a row carried with a reason, in words: "1 known CVE, 2 major jumps", "0", or why the record cannot say. */
+export function carriedWords(row: AuditRow): string {
+  const { state, figures, carried } = row.review
+  if (state === "not-read") return "Not read"
+  if (state === "kept") return withMore(carriedParts(carried ?? []), row.review.carriedMore ?? 0)
+  if (state === "figures" && figures) {
+    const parts = figures.jumps > 0 ? [plural(figures.jumps, "major jump")] : []
+    if (figures.carried > 0) parts.push("carried CVEs not recorded")
+    return parts.join(", ") || "0"
+  }
+  return "Not recorded"
+}
+
+/** The words a row's CVE cells take when its record holds no figures. */
+export const noFigures = (row: AuditRow) => (row.review.state === "not-read" ? "Not read" : "Not recorded")
+
+/** A row's result: its word, its tone, and the packages not in Nexus for a failed one. */
+export function resultOf(row: AuditRow): { label: string; tone: "ok" | "bad" | "warn" | "neutral"; missing?: number } {
+  const missing = row.packages.total - row.packages.inNexus
+  switch (row.outcome) {
+    case "complete":
+      return missing > 0 ? { label: "Failed", tone: "bad", missing } : { label: "In Nexus", tone: "ok" }
+    case "incomplete":
+      return { label: "Failed", tone: "bad", missing }
+    case "refused":
+      return { label: "Refused", tone: "bad" }
+    case "cancelled":
+      return { label: "Cancelled", tone: "warn" }
+    case "interrupted":
+      return { label: "Interrupted", tone: "warn" }
+    case "queued":
+    case "running":
+      return { label: "In progress", tone: "neutral" }
+    default:
+      return { label: "Not recorded", tone: "neutral" }
+  }
+}
+
+/** A row's crossing name, as its report heads it, or its archive's file name when the record names no project. */
+export function crossingName(row: AuditRow, rows: AuditRow[]): string {
+  const project = row.crossing?.project
+  if (!project) return row.file
+  const day = localDay(row.createdAt)
+  const sameDay = rows.filter((r) => r.crossing?.project === project && localDay(r.createdAt) === day).map((r) => r.createdAt)
+  return crossingLabel(project, row.createdAt, sameDay)
+}
+
+/** The month's head and foot, over the counted rows only. */
+export function monthTotals(rows: AuditRow[]) {
+  const shown = rows.filter(counted)
+  const before = SEVERITIES.map((_, i) => sum(shown.map((r) => r.review.figures?.cvesBefore[i] ?? 0)))
+  const after = SEVERITIES.map((_, i) => sum(shown.map((r) => r.review.figures?.cvesAfter?.[i] ?? 0)))
+  const items = shown.flatMap((r) => r.review.carried ?? [])
+  const recordedJumps = sum(shown.filter((r) => r.review.state === "figures").map((r) => r.review.figures?.jumps ?? 0))
+  const parts = carriedParts([...items, ...(recordedJumps > 0 ? [{ kind: "jump" as const, subject: "", moves: recordedJumps, reason: "" }] : [])])
+  const unrecorded = shown.filter((r) => r.review.state === "figures" && (r.review.figures?.carried ?? 0) > 0).length
+  const carried = withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))) + (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "")
+  return {
+    before, after, carried,
+    imports: shown.length,
+    packages: sum(shown.map((r) => r.packages.total)),
+    people: new Set(shown.map((r) => r.importer)).size,
+    notCounted: rows.length - shown.length,
+  }
+}
+
+/** What the total row says of the imports, as the screen's foot and the note under it do. */
+function footing(t: { imports: number; notCounted: number }, more: number, damaged: number): string {
+  const parts = [`${plural(t.imports, "import")} counted`, `${plural(t.notCounted, "import")} not counted`]
+  if (more > 0) parts.push(`${plural(more, "more import")} left out`)
+  if (damaged > 0) parts.push(`${plural(damaged, "record")} could not be read`)
+  return parts.join("; ")
+}
+
+/** One CSV cell: a number as is; text quoted per RFC 4180, a leading =, +, -, @, tab or carriage return turned into text by an apostrophe. */
+export function csvCell(value: string | number): string {
+  if (typeof value === "number") return String(value)
+  const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return `"${text.replaceAll('"', '""')}"`
+}
+
+/** A time as RFC 3339 in a zone, with that zone's offset: "2026-11-26T01:41:00-08:00". */
+function rfc3339(at: string, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "longOffset",
+  }).formatToParts(new Date(at))
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ""
+  const offset = get("timeZoneName").replace("GMT", "") || "+00:00"
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}${offset}`
+}
+
+function itemLine(item: Carried): string {
+  if (item.kind === "cve") return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
+  if (item.kind === "jump") return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
+  return `Yanked release ${item.subject}: ${item.reason}`
+}
+
+const HEADER = [
+  "Crossing", "Report", "Ecosystem", "Packages", "Importer", "Result", "Created", "Time zone",
+  ...SEVERITIES.flatMap((s) => [`${s[0].toUpperCase()}${s.slice(1)} before`, `${s[0].toUpperCase()}${s.slice(1)} after`]),
+  "Carried with a reason",
+]
+
+/**
+ * The month's audit as a CSV file, with the figures the screen shows: a header, one row per import, then the month's total.
+ * UTF-8 with a byte order mark, so a spreadsheet reads accents; lines end in CRLF.
+ */
+export function auditCsv(input: { instance: string; month: string; audit: Audit; origin: string; timeZone: string }): { name: string; text: string } {
+  const { audit, origin, timeZone } = input
+  const rows: (string | number)[][] = [HEADER]
+  for (const row of audit.imports) {
+    const result = resultOf(row)
+    const figures = row.review.figures
+    const vectors = SEVERITIES.flatMap((_, i): (string | number)[] => {
+      if (!figures) return [noFigures(row), noFigures(row)]
+      return [figures.cvesBefore[i] ?? 0, figures.cvesAfter ? (figures.cvesAfter[i] ?? 0) : "not checked together"]
+    })
+    const items = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map(itemLine), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])].join("\n") : carriedWords(row)
+    rows.push([
+      crossingName(row, audit.imports), reportAddress(origin, row.importer, row.id), row.ecosystem, row.packages.total, row.importer,
+      result.missing ? `${result.label}, ${COUNT.format(result.missing)} not in Nexus` : result.label,
+      rfc3339(row.createdAt, timeZone), timeZone, ...vectors, items,
+    ])
+  }
+  const t = monthTotals(audit.imports)
+  rows.push([
+    `${monthName(input.month)} total`, "", "", t.packages, t.people, footing(t, audit.more, audit.damaged), "", timeZone,
+    ...SEVERITIES.flatMap((_, i) => [t.before[i], t.after[i]]), t.carried,
+  ])
+  const instance = input.instance.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "instance"
+  return { name: `${instance}-audit-${input.month}.csv`, text: `\uFEFF${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n` }
+}

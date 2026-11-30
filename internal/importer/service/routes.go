@@ -53,6 +53,9 @@ type Handlers struct {
 	importVersion string
 	// startMu makes the duplicate check and the creation of an import one step.
 	startMu sync.Mutex
+	// auditMu lets one audit run at a time: an audit reads up to 1,000
+	// records, and two at once would double the memory the service needs.
+	auditMu sync.Mutex
 	// marks holds the check of each folder's manifest and signature, by
 	// bucket, both keys and both ETags.
 	marksMu sync.Mutex

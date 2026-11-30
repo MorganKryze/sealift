@@ -360,6 +360,8 @@ The service answers `GET /healthz` without a token. Every route of the contract 
 | `GET /api/imports/{importId}` | One import with its attempts. |
 | `POST /api/imports/{importId}/retry` | Add an attempt to an import, for all its failed packages or some. |
 | `POST /api/imports/{importId}/cancel` | Cancel the latest attempt of an import. |
+| `GET /api/reports/{user}/{importId}` | The report of any user's import, read only. |
+| `GET /api/audit` | Every user's imports created in a time range, read only. |
 
 The service checks each token against the keys of the realm named in the settings file before it acts for anyone. The user is the token's `preferred_username` claim and nothing else: a header such as `X-Auth-Request-Preferred-Username` is ignored. Failures use the problem body described under [Errors](#errors).
 
@@ -481,6 +483,32 @@ An archive, manifest or signature replaced since the import was created is not a
 | 202 | The answer is the import, its latest attempt cancelled or stopping before its next package. |
 | 404 | The id is malformed, missing or another user's. |
 | 409 | The latest attempt has ended, or it runs where this service cannot stop it. |
+
+### Reading a report and the audit
+
+The two read routes answer any request whose token passes the check, whoever started the import. They change nothing. The import's own routes, `GET /api/imports/{importId}`, its retry and its cancel, still answer another user's id with 404.
+
+`GET /api/reports/{user}/{importId}` answers what the report screen shows and nothing more. That is the importer, the dates, the outcome, the archive's folder and file names, the packages in Nexus with the repository's name, the packages not in Nexus with their kind, the crossing, the sealing and importing versions, the archive's size and sha256, the three checks, and `review`. An unknown import, a removed one and an address whose user or id cannot be one all answer the same 404. The answer holds no bucket, no other object key, no Nexus address or answer, no Nexus uploader, no retry list and no log.
+
+| Field | Meaning |
+| --- | --- |
+| `review.state` | `kept`, `kept-out`, `not-carried`, `not-recorded` (0.7.0 or earlier kept none), `figures` (0.8.0 kept the figures alone), `not-read` (refused) or `waiting` (before the signature verifies) |
+| `review.problem` | Why the import kept the review out, naming the field and repeating no value |
+| `review.figures` | The review's figures, when the state is `kept` or `figures` |
+| `review.signed` | The lists of the kept review: `updates`, `kept`, `jumps`, `left`, `unchanged` and `yanked` |
+| `review.cveDatabase` | The UTC day, `YYYY-MM-DD`, of the CVE database the counts come from, when the kept review carries it |
+| `archive.receivedSha256` | The sha256 of the archive as the import read it to its end. Absent on a refusal before the archive was read, and from a record written by 0.8.0 or earlier |
+| `checks.signature`, `.archive`, `.packages` | `passed`, `failed`, `not-checked` or `not-recorded` (0.4.0 or earlier) |
+| `checks.refusal` | The check's own words for a refusal by the signature, folder or archive check, else `The archive could not be checked.` |
+
+`GET /api/audit?from=<time>&to=<time>` lists every user's imports created from `from`, included, to `to`, left out, newest first, both in RFC 3339. Each import carries its crossing, ecosystem, file, package counts, importer, outcome, the review's state and figures, and `carried`: each item carried with a reason, at most 50 items and 32 KiB of reasons per import and 4 MiB per answer. `carriedMore` counts the items a row leaves out, and is absent when it leaves none; the import's report lists them all. The answer also holds `more`, the imports past the first 1,000; `damaged`, the records the service could not read, left out and logged; `total`, the imports of the instance; and `oldest`, when the oldest was created. The audit matches the range on the import ids before it reads a record, and reads no kept review.
+
+| Status | When |
+| --- | --- |
+| 400 | `from` is not before `to`, or they lie more than 32 days apart. The answer repeats neither |
+| 429 | Another audit is running: the service reads one at a time |
+
+A field that a record cannot fill is absent, never zero. A volume written by 0.7.0 or 0.8.0 answers both routes, and reading them changes no stored file.
 
 ### Removing the archive
 

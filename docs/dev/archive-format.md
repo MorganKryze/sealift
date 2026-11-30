@@ -67,11 +67,12 @@ A tarball's file name comes from the package name and version, with a scope fold
 
 ## The review
 
-A manifest may carry a `review` object: the project the export ran for, what the selection updates, keeps and takes out of its line, the CVEs the project keeps, and the reasons given for them. A dependency's line is the range npm's caret gives its current version: the same major from 1.0.0, the same minor below it, the same patch below 0.1.0. The signature covers the review with the rest of the manifest. The archive's bytes do not depend on it.
+A manifest may carry a `review` object: the project the export ran for, the date of the CVE database its counts come from, what the selection updates, keeps and takes out of its line, the CVEs the project keeps, and the reasons given for them. A dependency's line is the range npm's caret gives its current version: the same major from 1.0.0, the same minor below it, the same patch below 0.1.0. The signature covers the review with the rest of the manifest. The archive's bytes do not depend on it.
 
 ```json
 {
   "project": "pdf-renderer",
+  "cveDatabase": "2026-11-29",
   "cves": {
     "before": [1, 4, 6, 2, 0],
     "after": [0, 1, 3, 1, 0]
@@ -130,6 +131,7 @@ The counts in this example are made up. Each count vector holds the number of CV
 | Field | Meaning |
 | --- | --- |
 | `project` | The project's name, as the connected side's store holds it. Absent from a review written before the key existed |
+| `cveDatabase` | The day of the CVE database the analysis scanned with, `YYYY-MM-DD` in UTC. The CVE counts mean something only at that date. Absent when the analysis recorded no database date, and from a review written by sealift 0.8.0 or earlier |
 | `cves.before` | The project's CVE counts before the selection |
 | `cves.after` | The project's CVE counts once the selection applies, estimated as `summary.md` estimates them. Absent when the project scan could not be read |
 | `updates[]` | A dependency the selection moves within its line: `name`, `from`, `to`, and the counts of the CVEs the move fixes (`fixed`) and leaves (`left`) |
@@ -145,11 +147,14 @@ The review changes nothing the import must check, so the manifest keeps its `for
 2. Each `name`, `dependency` and `package` is a valid package name, and each version an exact version of at most 256 bytes, as the manifest's rule 4 in [What `sealift import` checks](#what-sealift-import-checks) reads them. `id`, `fixedIn` and `family` are at most 256 bytes of printable characters, as the manifest's rule 5 there reads text. `indexReason` is empty or at most 200 printable characters, by the characters rule 3 of this list allows. `severity` is one of `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` and `UNKNOWN`. Each count vector holds 5 counts of zero or more.
 3. A reason holds 1 to 300 characters once trimmed, on one line, within 4,800 bytes. Letters, marks, numbers, punctuation, symbols, the plain space and the no-break spaces U+00A0, U+202F and U+3000 pass. A control character, a line or paragraph separator (U+2028, U+2029), a bidirectional override or any other format character breaks the rule. `archive.CheckReason` is that rule, the one a writer of the review applies too.
 4. `project` is a string of at most 214 bytes, npm's bound on a package name, with 1 to 100 characters once trimmed, of the characters rule 3 lets through. A project that breaks this rule is dropped and the rest of the review is read as usual. The export writes the name its store holds and lets the import drop it.
-5. A review that breaks rules 1 to 3 is kept out with a problem that names the field and repeats no value, such as `review.left[1].severity is not one of CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN`. The import still checks and publishes the packages as before: a review never refuses an archive.
+5. From the import after 0.8.0: `cveDatabase` is a string of 10 plain characters, with no JSON escape, that names a calendar day as `YYYY-MM-DD`, such as `2026-11-29`. A date with a time, a day that does not exist such as `2026-02-30`, a day written with an escape such as `\u0032026-11-29`, or a value of another type breaks this rule: the import drops the date alone and reads the rest of the review. The export writes a valid day or no key.
+6. A review that breaks rules 1 to 3 is kept out with a problem that names the field and repeats no value, such as `review.left[1].severity is not one of CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN`. The import still checks and publishes the packages as before: a review never refuses an archive.
 
-`archive.CheckReview` reads a whole review through the import's own reader and returns the problem rule 5 would name. A writer that runs it before signing learns at the export that the import would keep the review out.
+An import after 0.8.0 names each field it dropped under rules 4 and 5, `review.project` or `review.cveDatabase`, so it can log the drop without repeating the value.
 
-A manifest without `review`, as every archive from 0.7.0 or earlier, reads as a review not carried by this archive, and that is no problem. The import of 0.7.0 ignores `project` with the rest of the review, and the key changes no `formatVersion`, as the manifest's rule 6 in [What `sealift import` checks](#what-sealift-import-checks) allows. Later imports read `project` by rule 4 of the review's list and keep it only once the signature verifies and the signed manifest parses.
+`archive.CheckReview` reads a whole review through the import's own reader and returns the problem rule 6 would name. A writer that runs it before signing learns at the export that the import would keep the review out.
+
+A manifest without `review`, as every archive from 0.7.0 or earlier, reads as a review not carried by this archive, and that is no problem. The import of 0.7.0 ignores the whole review, `project` and `cveDatabase` included, and the import of 0.8.0 ignores `cveDatabase` alone. Neither key changes the `formatVersion`, as the manifest's rule 6 in [What `sealift import` checks](#what-sealift-import-checks) allows. Later imports read `project` by rule 4 of the review's list and `cveDatabase` by rule 5, and keep them only once the signature verifies and the signed manifest parses.
 
 The import report keeps the project and the review's figures in `crossing`, which [The import report](#the-import-report) describes.
 
@@ -231,6 +236,7 @@ Only then does the import publish each tarball to the npm hosted repository.
 | `packages[].kind` | Set on a failed package only, one of the six kinds below. A report written by 0.4.0 or earlier has no `kind` on any package |
 | `crossing.project`, `.sealedAt`, `.packages` | Set once the signature verifies and the signed manifest parses, before the archive's own checks: the review's `project` (absent when the review carries none or the import dropped it), the manifest's `createdAt` and its package count. A refused report whose signature did not verify or whose manifest did not parse, and a report written by 0.7.0 or earlier, have no `crossing` |
 | `crossing.review` | The review's figures: `updated`, its updates plus the packages of its jumps; `cvesBefore` and `cvesAfter`, its `cves.before` and `cves.after` (absent when the review has none); `carried`, the dependencies with a CVE in `left` that carries a reason; `jumps`, the packages its jumps move. Absent when the manifest carries no review, or one the import kept out |
+| `receivedSha256` | The sha256 of the archive as the import read it to its end: the measured digest on a report refused at the archive's checks, the manifest's own on a report whose archive passed them. A report refused before the archive was read, at the signature for one, and a report written by 0.8.0 or earlier have no such field |
 | `packages[].note` | Empty for a failed package. For a package whose manifest entry has `publishConfigStripped`, the note the publish step set, or `sealift removed publishConfig at export` when it set none |
 
 A refused report lists no package, holds zero counts and has `archiveChecked` false.
@@ -262,6 +268,19 @@ The text form starts with `import <outcome>[ (unencrypted)]: <n> published, <n> 
 | 3 | Refused, an unsigned or wrongly signed archive included: nothing was published |
 
 The archive and the manifest are opened read-only. The command writes the JSON report and one private temporary directory, which it removes on every exit.
+
+## What the import service keeps
+
+`sealift import-server` keeps each import in `import.json` under the importer's folder of its data volume. From the release after 0.8.0, the first attempt whose signature verifies and whose manifest parses also keeps the signed review, once per import. A later attempt never changes it.
+
+| Kept | Where |
+| --- | --- |
+| The review as the import read it, with `cveDatabase` when the review carries it ([The review](#the-review)) | `review.json` beside `import.json`, mode 0600, written through `review.json.tmp` and a rename |
+| Whether the manifest carried a review, and each item carried with a reason: a CVE with its ids, a major jump with the packages it moves, a yanked release | `kept` in `import.json` |
+| The problem, when the import kept the review out | `kept` in `import.json`, naming the field and repeating no value |
+| The archive's sha256 as the attempt read it, as `receivedSha256` in [The import report](#the-import-report) | Each attempt's report in `import.json` |
+
+The audit reads `kept` and never `review.json`, so a month of imports costs one record each. The report reads `review.json` for its lists, within twice the manifest's 16 MiB bound. A record written by 0.7.0 has no `crossing` and no `kept`. A record written by 0.8.0 has the review's figures in `crossing.review` and no `kept`. Both read as before, every later field absent.
 
 ## The reports
 

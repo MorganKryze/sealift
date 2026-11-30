@@ -30,13 +30,13 @@ const BRANDED: Brand = { name: "Northwind lift", online: "Connected", offline: "
 
 type Shown = string | Pick<Project, "name" | "analyses">
 
-async function renderAt(path: string, { brand = DEFAULT_BRAND, warning, projectName }: { brand?: Brand; warning?: string; projectName?: Shown } = {}) {
+async function renderAt(path: string, { brand = DEFAULT_BRAND, warning, projectName, place }: { brand?: Brand; warning?: string; projectName?: Shown; place?: string } = {}) {
   const root = createRootRoute({
     component: function Root() {
       const pathname = useRouterState({ select: (s) => s.location.pathname })
       return (
         <BrandProvider brand={brand}>
-          <Frame side="online" places={ONLINE_PLACES} instance={ONLINE_INSTANCE} instanceWarning={warning} crumbs={onlineCrumbs(pathname, projectName)}>
+          <Frame side="online" places={ONLINE_PLACES} instance={ONLINE_INSTANCE} instanceWarning={warning} place={place} crumbs={onlineCrumbs(pathname, projectName)}>
             <Outlet />
           </Frame>
         </BrandProvider>
@@ -96,6 +96,12 @@ describe("Frame", () => {
     view.unmount()
     await renderAt("/crossings/demo", { projectName: "web-portal" })
     expect(placeLink("Home")).toHaveAttribute("aria-current", "page")
+  })
+
+  it("marks the place it is given over the one its path falls under", async () => {
+    await renderAt("/crossings/demo", { projectName: "web-portal", place: "/projects" })
+    expect(placeLink("Projects")).toHaveAttribute("aria-current", "page")
+    expect(placeLink("Home")).not.toHaveAttribute("aria-current")
   })
 
   it("draws the current place's icon in the brand colour and no other", async () => {

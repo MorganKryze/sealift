@@ -6,6 +6,18 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Each import has a report at its own address, `/reports/<importer>/<import id>`, which any signed-in user can open, read only: the packages in Nexus, the known CVEs before and after by severity, each CVE left and each major jump with its reason, the changes and the archive's integrity. The import's page, its retry and its cancel stay the importer's. [Importing](docs/importing.md#an-imports-report) describes it.
+- Audit lists one month of every user's imports, with each one's CVEs before and after, what it carried with a reason, its importer and its result, and a total over the imports complete in Nexus. **Export CSV** saves the same figures with the report addresses and the time zone of the dates, and guards every text cell against formulas. [Importing](docs/importing.md#audit) describes it.
+- The pull request comment of a completed import ends with the row `Import report` and the report's address, and the done page offers **Open the report**.
+- `GET /api/reports/{user}/{importId}` and `GET /api/audit` on the import service, for any signed-in user. [API](docs/dev/api.md#reading-a-report-and-the-audit) lists their fields.
+- The signed review of an export, npm and pip alike, carries the date of the CVE database its counts come from, and the report shows it under Integrity. The imports of 0.7.0 and 0.8.0 still read such an archive.
+
+### Changed
+
+- The import service keeps the signed review an import read, once per import, with each item carried with a reason and the sha256 the import measured. [Archive format](docs/dev/archive-format.md#what-the-import-service-keeps) lists what it keeps.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added

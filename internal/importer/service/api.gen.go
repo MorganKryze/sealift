@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -46,6 +47,51 @@ func (e ArchiveSignature) Valid() bool {
 	}
 }
 
+// Defines values for CarriedItemKind.
+const (
+	Cve    CarriedItemKind = "cve"
+	Jump   CarriedItemKind = "jump"
+	Yanked CarriedItemKind = "yanked"
+)
+
+// Valid indicates whether the value is a known member of the CarriedItemKind enum.
+func (e CarriedItemKind) Valid() bool {
+	switch e {
+	case Cve:
+		return true
+	case Jump:
+		return true
+	case Yanked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CheckState.
+const (
+	CheckStateFailed      CheckState = "failed"
+	CheckStateNotChecked  CheckState = "not-checked"
+	CheckStateNotRecorded CheckState = "not-recorded"
+	CheckStatePassed      CheckState = "passed"
+)
+
+// Valid indicates whether the value is a known member of the CheckState enum.
+func (e CheckState) Valid() bool {
+	switch e {
+	case CheckStateFailed:
+		return true
+	case CheckStateNotChecked:
+		return true
+	case CheckStateNotRecorded:
+		return true
+	case CheckStatePassed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Ecosystem.
 const (
 	Npm Ecosystem = "npm"
@@ -58,6 +104,36 @@ func (e Ecosystem) Valid() bool {
 	case Npm:
 		return true
 	case Pip:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MissingPackageKind.
+const (
+	MissingPackageKindConflict    MissingPackageKind = "conflict"
+	MissingPackageKindInterrupted MissingPackageKind = "interrupted"
+	MissingPackageKindLocal       MissingPackageKind = "local"
+	MissingPackageKindMismatch    MissingPackageKind = "mismatch"
+	MissingPackageKindNexus       MissingPackageKind = "nexus"
+	MissingPackageKindSource      MissingPackageKind = "source"
+)
+
+// Valid indicates whether the value is a known member of the MissingPackageKind enum.
+func (e MissingPackageKind) Valid() bool {
+	switch e {
+	case MissingPackageKindConflict:
+		return true
+	case MissingPackageKindInterrupted:
+		return true
+	case MissingPackageKindLocal:
+		return true
+	case MissingPackageKindMismatch:
+		return true
+	case MissingPackageKindNexus:
+		return true
+	case MissingPackageKindSource:
 		return true
 	default:
 		return false
@@ -88,6 +164,39 @@ func (e ReportPackageKind) Valid() bool {
 	case ReportPackageKindNexus:
 		return true
 	case ReportPackageKindSource:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReviewState.
+const (
+	ReviewStateFigures     ReviewState = "figures"
+	ReviewStateKept        ReviewState = "kept"
+	ReviewStateKeptOut     ReviewState = "kept-out"
+	ReviewStateNotCarried  ReviewState = "not-carried"
+	ReviewStateNotRead     ReviewState = "not-read"
+	ReviewStateNotRecorded ReviewState = "not-recorded"
+	ReviewStateWaiting     ReviewState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the ReviewState enum.
+func (e ReviewState) Valid() bool {
+	switch e {
+	case ReviewStateFigures:
+		return true
+	case ReviewStateKept:
+		return true
+	case ReviewStateKeptOut:
+		return true
+	case ReviewStateNotCarried:
+		return true
+	case ReviewStateNotRead:
+		return true
+	case ReviewStateNotRecorded:
+		return true
+	case ReviewStateWaiting:
 		return true
 	default:
 		return false
@@ -190,6 +299,86 @@ type Attempt struct {
 	Status string `json:"status"`
 }
 
+// Audit defines model for Audit.
+type Audit struct {
+	// Damaged The records of the range the service could not read, left out of imports and logged
+	Damaged int       `json:"damaged"`
+	From    time.Time `json:"from"`
+
+	// Imports Every user's imports created in the range, newest first, at most 1,000
+	Imports []AuditRow `json:"imports"`
+
+	// More The imports of the range left out past the first 1,000
+	More int `json:"more"`
+
+	// Oldest When the instance's oldest import was created. Absent when it holds none.
+	Oldest *time.Time `json:"oldest,omitempty"`
+	To     time.Time  `json:"to"`
+
+	// Total The imports the instance holds, in every range
+	Total int `json:"total"`
+}
+
+// AuditReview defines model for AuditReview.
+type AuditReview struct {
+	// Carried What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier.
+	Carried *[]CarriedItem `json:"carried,omitempty"`
+
+	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none.
+	CarriedMore *int `json:"carriedMore,omitempty"`
+
+	// Figures The review's figures. Absent unless the state is kept or figures.
+	Figures *CrossingReview `json:"figures,omitempty"`
+
+	// State kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
+	State ReviewState `json:"state"`
+}
+
+// AuditRow One import as the audit shows it
+type AuditRow struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Crossing The crossing the signed manifest names, without its review. Absent before the signature verifies, and from a record written by sealift 0.7.0 or earlier.
+	Crossing *Crossing `json:"crossing,omitempty"`
+
+	// Ecosystem The archive's ecosystem. On an archive, its folder's. On a report, the manifest's once it is read, and the folder's before.
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// File The archive's file name
+	File string `json:"file"`
+	Id   string `json:"id"`
+
+	// Importer The preferred_username of the user who started the import
+	Importer string `json:"importer"`
+
+	// Outcome queued, running, complete, incomplete, refused, cancelled or interrupted
+	Outcome string `json:"outcome"`
+
+	// Packages The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
+	Packages PackagesInNexus `json:"packages"`
+	Review   AuditReview     `json:"review"`
+}
+
+// CarriedItem The CVEs of one dependency and version under one reason, a major jump, or a yanked release
+type CarriedItem struct {
+	// Ids The CVE ids, on a cve item only
+	Ids  *[]string       `json:"ids,omitempty"`
+	Kind CarriedItemKind `json:"kind"`
+
+	// Moves The packages a jump moves, on a jump item only
+	Moves  *int   `json:"moves,omitempty"`
+	Reason string `json:"reason"`
+
+	// Subject name@version for a CVE or a yanked release; a jump's family, else its one dependency
+	Subject string `json:"subject"`
+}
+
+// CarriedItemKind defines model for CarriedItem.Kind.
+type CarriedItemKind string
+
+// CheckState passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
+type CheckState string
+
 // Crossing The crossing an archive comes from, read from its manifest once the signature verifies with the trusted key, and never before.
 type Crossing struct {
 	// Packages How many packages the manifest lists
@@ -267,6 +456,53 @@ type ImportList struct {
 	Imports []Import `json:"imports"`
 }
 
+// ImportReport What the report screen shows of one import. Every field the record cannot fill is absent, never zero.
+type ImportReport struct {
+	Archive ReportedArchive `json:"archive"`
+
+	// Checks The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
+	Checks    ReportChecks `json:"checks"`
+	CreatedAt time.Time    `json:"createdAt"`
+
+	// Crossing The crossing the signed manifest names, without its review, which review carries. Absent before the signature verifies, and from a record written by sealift 0.7.0 or earlier.
+	Crossing *Crossing `json:"crossing,omitempty"`
+
+	// Ecosystem The archive's ecosystem. On an archive, its folder's. On a report, the manifest's once it is read, and the folder's before.
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// EndedAt When the attempt that completed the import ended, else when the latest attempt to end did. Absent while no attempt has ended.
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// File The archive's file name
+	File string `json:"file"`
+
+	// Folder The archive's folder below packages/npm/ or packages/pip/, with a trailing slash; empty for an archive at the folder's root
+	Folder string `json:"folder"`
+	Id     string `json:"id"`
+
+	// ImportedBy The sealift version that ran the import's latest attempt, or the attempt that completed it. Absent before an attempt has run.
+	ImportedBy *string `json:"importedBy,omitempty"`
+
+	// Importer The preferred_username of the user who started the import
+	Importer string `json:"importer"`
+
+	// Missing The packages the latest ended attempt left out of Nexus, with their kind only. Empty while no attempt has ended and when every package is in Nexus.
+	Missing []MissingPackage `json:"missing"`
+
+	// Outcome queued, running, complete, incomplete, refused, cancelled or interrupted
+	Outcome string `json:"outcome"`
+
+	// Packages The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
+	Packages PackagesInNexus `json:"packages"`
+
+	// Repository The name of the Nexus repository the import publishes to. Absent when no attempt named one.
+	Repository *string      `json:"repository,omitempty"`
+	Review     ReportReview `json:"review"`
+
+	// SealedBy The sealift version that sealed the archive, as its manifest names it. Absent before the manifest was read.
+	SealedBy *string `json:"sealedBy,omitempty"`
+}
+
 // LatestImport The newest import of the archive and manifest now in MinIO, matched by key and ETag; absent when an upload has replaced either since
 type LatestImport struct {
 	Id string `json:"id"`
@@ -293,11 +529,35 @@ type Me struct {
 	User string `json:"user"`
 }
 
+// MissingPackage A package not in Nexus, with the kind of its failure and none of its reason's text
+type MissingPackage struct {
+	File string `json:"file"`
+
+	// Kind As a report package's kind; a package the attempt never reached reads interrupted. Absent when the record names no kind, as a failure recorded by sealift 0.4.0 or earlier.
+	Kind *MissingPackageKind `json:"kind,omitempty"`
+	Name string              `json:"name"`
+
+	// NexusStatus The HTTP status Nexus answered on a nexus failure. Absent otherwise, and from a record written by sealift 0.7.0 or earlier.
+	NexusStatus *int   `json:"nexusStatus,omitempty"`
+	Version     string `json:"version"`
+}
+
+// MissingPackageKind As a report package's kind; a package the attempt never reached reads interrupted. Absent when the record names no kind, as a failure recorded by sealift 0.4.0 or earlier.
+type MissingPackageKind string
+
 // Object A MinIO object as it was when the import was created
 type Object struct {
 	Etag string `json:"etag"`
 	Key  string `json:"key"`
 	Size int64  `json:"size"`
+}
+
+// PackagesInNexus The packages in Nexus as the latest attempt that lists the manifest's packages, a running one included, counts them: a package it published or found in Nexus, or one an earlier attempt published and this attempt stopped before (pending or interrupted). A package this attempt reached and failed is not counted, whatever an earlier attempt did.
+type PackagesInNexus struct {
+	InNexus int `json:"inNexus"`
+
+	// Total The packages that attempt lists; before any attempt lists them, the count the signed manifest gives, else 0
+	Total int `json:"total"`
 }
 
 // Problem RFC 9457 Problem Details for HTTP APIs
@@ -359,6 +619,24 @@ type ReportArchive struct {
 	Size   int64  `json:"size"`
 }
 
+// ReportChecks The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
+type ReportChecks struct {
+	// Archive passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
+	Archive CheckState `json:"archive"`
+
+	// Packages passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
+	Packages CheckState `json:"packages"`
+
+	// PublicKeySha256 The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier.
+	PublicKeySha256 *string `json:"publicKeySha256,omitempty"`
+
+	// Refusal Why the attempt was refused. A refusal by the signature, folder or archive check shows that check's words, unless the archive could not be read. Any other refusal, such as a change in MinIO or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
+	Refusal *string `json:"refusal,omitempty"`
+
+	// Signature passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
+	Signature CheckState `json:"signature"`
+}
+
 // ReportCounts defines model for ReportCounts.
 type ReportCounts struct {
 	Failed    int `json:"failed"`
@@ -402,6 +680,24 @@ type ReportPackage struct {
 // ReportPackageKind Why a failed package failed: conflict (Nexus holds this version with other bytes), nexus (Nexus refused, did not answer or served other bytes after the upload), source (the archive could not be read from MinIO), interrupted (the service stopped before the package ended), mismatch (the tarball is not the package the manifest names), local (a file or the Nexus client on the import's own side failed). Set on a failed package only. Absent in a report written by sealift 0.4.0 or earlier.
 type ReportPackageKind string
 
+// ReportReview defines model for ReportReview.
+type ReportReview struct {
+	// CveDatabase The UTC day, YYYY-MM-DD, of the CVE database the counts were measured against. Absent unless the kept review carries it, and from a review signed by sealift 0.8.0 or earlier.
+	CveDatabase *string `json:"cveDatabase,omitempty"`
+
+	// Figures The review's figures. Absent unless the state is kept or figures.
+	Figures *CrossingReview `json:"figures,omitempty"`
+
+	// Problem Why the import kept the review out, naming the field and repeating no value. Absent unless the state is kept-out.
+	Problem *string `json:"problem,omitempty"`
+
+	// Signed The review as the import kept it. Absent unless the state is kept.
+	Signed *SignedReview `json:"signed,omitempty"`
+
+	// State kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
+	State ReviewState `json:"state"`
+}
+
 // ReportTarget defines model for ReportTarget.
 type ReportTarget struct {
 	Cpu string `json:"cpu"`
@@ -417,10 +713,93 @@ type ReportTarget struct {
 	Python *string `json:"python,omitempty"`
 }
 
+// ReportedArchive defines model for ReportedArchive.
+type ReportedArchive struct {
+	// ReceivedSha256 The sha256 of the archive as the import read it to its end: the measured one on an archive refused at its check, the manifest's on one that passed. Absent on a refusal before the archive was read, and from a record written by sealift 0.8.0 or earlier.
+	ReceivedSha256 *string `json:"receivedSha256,omitempty"`
+
+	// Sha256 The archive's sha256 as its manifest declares it. Absent before the manifest was read.
+	Sha256 *string `json:"sha256,omitempty"`
+
+	// Size The archive's size as its manifest declares it. Absent before the manifest was read.
+	Size *int64 `json:"size,omitempty"`
+}
+
 // RetryImport An empty object retries the whole import.
 type RetryImport struct {
 	// Packages The file names of the packages to upload, each a failed package of the latest attempt, none twice. Absent or empty retries the whole import.
 	Packages *[]string `json:"packages,omitempty"`
+}
+
+// ReviewCVE A CVE the project keeps, with the version that fixes it or the reason given when none does
+type ReviewCVE struct {
+	Dependency string `json:"dependency"`
+
+	// FixedIn The versions that fix it; empty when none does
+	FixedIn string `json:"fixedIn"`
+	Id      string `json:"id"`
+	Package string `json:"package"`
+
+	// Reason Absent when none was given
+	Reason *string `json:"reason,omitempty"`
+
+	// Severity CRITICAL, HIGH, MEDIUM, LOW or UNKNOWN
+	Severity string `json:"severity"`
+	Version  string `json:"version"`
+}
+
+// ReviewJump A family, or a lone dependency, taken out of its line, with its reason
+type ReviewJump struct {
+	// Family Absent for a lone dependency
+	Family   *string      `json:"family,omitempty"`
+	Packages []ReviewMove `json:"packages"`
+	Reason   string       `json:"reason"`
+}
+
+// ReviewKept A dependency kept on its line, with the version outside the line it could take
+type ReviewKept struct {
+	Jump    string `json:"jump"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// ReviewMove defines model for ReviewMove.
+type ReviewMove struct {
+	From string `json:"from"`
+	Name string `json:"name"`
+	To   string `json:"to"`
+}
+
+// ReviewState kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
+type ReviewState string
+
+// ReviewUpdate A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity
+type ReviewUpdate struct {
+	Fixed []int  `json:"fixed"`
+	From  string `json:"from"`
+	Left  []int  `json:"left"`
+	Name  string `json:"name"`
+	To    string `json:"to"`
+}
+
+// ReviewYanked A yanked release the archive carries, with the index's reason and the reason given for it
+type ReviewYanked struct {
+	Dependency string `json:"dependency"`
+
+	// IndexReason Absent when the index gave none
+	IndexReason *string `json:"indexReason,omitempty"`
+	Reason      string  `json:"reason"`
+	Version     string  `json:"version"`
+}
+
+// SignedReview The lists of the signed review as the import kept it. Count vectors hold critical, high, medium, low and unknown, in that order.
+type SignedReview struct {
+	Jumps     []ReviewJump   `json:"jumps"`
+	Kept      []ReviewKept   `json:"kept"`
+	Left      []ReviewCVE    `json:"left"`
+	Unchanged int            `json:"unchanged"`
+	Updates   []ReviewUpdate `json:"updates"`
+	Yanked    []ReviewYanked `json:"yanked"`
 }
 
 // StartImport defines model for StartImport.
@@ -430,6 +809,15 @@ type StartImport struct {
 
 	// ExpectedSha256 The archive's sha256 received through a separate channel, 64 hex digits; a different archive is refused
 	ExpectedSha256 *string `json:"expectedSha256,omitempty"`
+}
+
+// GetAuditParams defines parameters for GetAudit.
+type GetAuditParams struct {
+	// From The range's start, included
+	From time.Time `form:"from" json:"from"`
+
+	// To The range's end, left out
+	To time.Time `form:"to" json:"to"`
 }
 
 // CancelImportJSONBody defines parameters for CancelImport.
@@ -449,6 +837,9 @@ type ServerInterface interface {
 	// ListArchives List the archives in the user's folder
 	// (GET /archives)
 	ListArchives(w http.ResponseWriter, r *http.Request)
+	// GetAudit List every user's imports created in a time range
+	// (GET /audit)
+	GetAudit(w http.ResponseWriter, r *http.Request, params GetAuditParams)
 	// ListImports List the user's imports, newest first
 	// (GET /imports)
 	ListImports(w http.ResponseWriter, r *http.Request)
@@ -467,6 +858,9 @@ type ServerInterface interface {
 	// GetMe Name the user the checked token stands for
 	// (GET /me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// GetReport Read the report of any user's import
+	// (GET /reports/{user}/{importId})
+	GetReport(w http.ResponseWriter, r *http.Request, user string, importId string)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -483,6 +877,52 @@ func (siw *ServerInterfaceWrapper) ListArchives(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListArchives(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAudit operation middleware
+func (siw *ServerInterfaceWrapper) GetAudit(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAuditParams
+
+	// ------------- Required query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAudit(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -603,6 +1043,41 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetReport operation middleware
+func (siw *ServerInterfaceWrapper) GetReport(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "importId" -------------
+	var importId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "importId", r.PathValue("importId"), &importId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "importId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetReport(w, r, user, importId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -739,6 +1214,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/imports/{importId}", wrapper.GetImport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/imports/{importId}/retry", wrapper.RetryImport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/imports/{importId}/cancel", wrapper.CancelImport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/reports/{user}/{importId}", wrapper.GetReport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit", wrapper.GetAudit)
 
 	return m
 }
@@ -772,6 +1249,59 @@ type ListArchivesdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListArchivesdefaultApplicationProblemPlusJSONResponse) VisitListArchivesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAuditRequestObject struct {
+	Params GetAuditParams
+}
+
+type GetAuditResponseObject interface {
+	VisitGetAuditResponse(w http.ResponseWriter) error
+}
+
+type GetAudit200JSONResponse Audit
+
+func (response GetAudit200JSONResponse) VisitGetAuditResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAudit429ApplicationProblemPlusJSONResponse Problem
+
+func (response GetAudit429ApplicationProblemPlusJSONResponse) VisitGetAuditResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAuditdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAuditdefaultApplicationProblemPlusJSONResponse) VisitGetAuditResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -1059,11 +1589,54 @@ func (response GetMedefaultApplicationProblemPlusJSONResponse) VisitGetMeRespons
 	return err
 }
 
+type GetReportRequestObject struct {
+	User     string `json:"user"`
+	ImportId string `json:"importId"`
+}
+
+type GetReportResponseObject interface {
+	VisitGetReportResponse(w http.ResponseWriter) error
+}
+
+type GetReport200JSONResponse ImportReport
+
+func (response GetReport200JSONResponse) VisitGetReportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetReportdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetReportdefaultApplicationProblemPlusJSONResponse) VisitGetReportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListArchives List the archives in the user's folder
 	// (GET /archives)
 	ListArchives(ctx context.Context, request ListArchivesRequestObject) (ListArchivesResponseObject, error)
+	// GetAudit List every user's imports created in a time range
+	// (GET /audit)
+	GetAudit(ctx context.Context, request GetAuditRequestObject) (GetAuditResponseObject, error)
 	// ListImports List the user's imports, newest first
 	// (GET /imports)
 	ListImports(ctx context.Context, request ListImportsRequestObject) (ListImportsResponseObject, error)
@@ -1082,6 +1655,9 @@ type StrictServerInterface interface {
 	// GetMe Name the user the checked token stands for
 	// (GET /me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// GetReport Read the report of any user's import
+	// (GET /reports/{user}/{importId})
+	GetReport(ctx context.Context, request GetReportRequestObject) (GetReportResponseObject, error)
 }
 
 type StrictHandlerFunc func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error)
@@ -1140,6 +1716,32 @@ func (sh *strictHandler) ListArchives(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListArchivesResponseObject); ok {
 		if err := validResponse.VisitListArchivesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAudit operation middleware
+func (sh *strictHandler) GetAudit(w http.ResponseWriter, r *http.Request, params GetAuditParams) {
+	var request GetAuditRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetAudit(ctx, request.(GetAuditRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAudit")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAuditResponseObject); ok {
+		if err := validResponse.VisitGetAuditResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -1311,6 +1913,33 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetReport operation middleware
+func (sh *strictHandler) GetReport(w http.ResponseWriter, r *http.Request, user string, importId string) {
+	var request GetReportRequestObject
+
+	request.User = user
+	request.ImportId = importId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetReport(ctx, request.(GetReportRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetReport")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetReportResponseObject); ok {
+		if err := validResponse.VisitGetReportResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -6,9 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -777,5 +780,100 @@ func TestQueueCancelOfAnAttemptThatCouldNotStartAnswersEnded(t *testing.T) {
 	close(h.release)
 	if !errors.Is(err, ErrEnded) {
 		t.Errorf("err = %v, want ErrEnded", err)
+	}
+}
+
+func TestQueueKeepsTheReviewTheRunGivesBeforeItsPackagesAreListed(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := newImport(t, s, "alice")
+	type seen struct {
+		kept   *Kept
+		review *archive.Review
+		err    error
+	}
+	inRun := make(chan seen, 1)
+	q := NewQueue(s, func(_ context.Context, i Import, _ string, p importer.Progress) (importer.Report, Remover) {
+		p.Signed(signedReview(), "")
+		got, _ := s.Get(i.User, i.ID)
+		review, err := s.KeptReview(i.User, i.ID)
+		inRun <- seen{got.Kept, review, err}
+		p.Listed(importer.Report{Packages: []importer.Result{{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Pending}}})
+		p.Ended(0, importer.Result{Name: "left-pad", Version: "1.3.0", File: "left-pad-1.3.0.tgz", State: importer.Published})
+		return completeReport(), nil
+	}, quietLog())
+	t.Cleanup(q.Close)
+	q.Submit(imp.User, imp.ID)
+
+	during := waitFor(t, inRun, "the run to keep its review")
+	if during.err != nil || during.kept == nil || !during.kept.Review || !reflect.DeepEqual(during.review, signedReview()) {
+		t.Errorf("before the list the store kept %+v and the review %+v (%v), want the run's review", during.kept, during.review, during.err)
+	}
+	q.Close()
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome() != importer.OutcomeComplete || got.Kept == nil || len(got.Kept.Carried) != 5 {
+		t.Errorf("outcome %q, kept %+v, want a complete import that keeps its review", got.Outcome(), got.Kept)
+	}
+}
+
+func TestQueueKeepsTheArchiveForARetryWhenTheReviewCouldNotBeKept(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := newImport(t, s, "alice")
+	// A directory where the review's temporary file goes makes its write fail.
+	blocked := filepath.Join(s.dir(imp.User, imp.ID), reviewFile+".tmp")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan int, 2)
+	ran := make(chan struct{}, 2)
+	run := func(_ context.Context, i Import, _ string, p importer.Progress) (importer.Report, Remover) {
+		defer func() { ran <- struct{}{} }()
+		p.Signed(signedReview(), "")
+		n := i.Attempts[len(i.Attempts)-1].N
+		return completeReport(), func(context.Context) *Removal {
+			removed <- n
+			return &Removal{Removed: true}
+		}
+	}
+	q := NewQueue(s, run, quietLog())
+	q.Submit(imp.User, imp.ID)
+	waitFor(t, ran, "the first attempt")
+	q.Close()
+
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-removed:
+		t.Errorf("attempt %d removed the archive, though the review was not kept", n)
+	default:
+	}
+	want := &Removal{Reason: "could not store the signed review; nothing was removed, see the service log"}
+	if got.Outcome() != importer.OutcomeComplete || got.Kept != nil || !reflect.DeepEqual(got.Attempts[0].Removal, want) || got.ArchiveRemoved() {
+		t.Errorf("outcome %q, kept %+v, removal %+v, archiveRemoved %v; want complete with nothing kept and the archive kept with %+v",
+			got.Outcome(), got.Kept, got.Attempts[0].Removal, got.ArchiveRemoved(), want)
+	}
+
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Retry(imp.User, imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	q = NewQueue(s, run, quietLog())
+	q.Submit(imp.User, imp.ID)
+	if n := waitFor(t, removed, "the retry's removal"); n != 2 {
+		t.Errorf("attempt %d removed the archive, want the retry", n)
+	}
+	q.Close()
+	got, err = s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kept == nil || !got.Kept.Review || !got.ArchiveRemoved() {
+		t.Errorf("after the retry kept %+v, archiveRemoved %v; want the review kept and the archive removed", got.Kept, got.ArchiveRemoved())
 	}
 }

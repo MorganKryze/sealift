@@ -191,10 +191,11 @@ The import-server keeps its records under `<data>/imports`, with `/data` as the 
   <user>/
     <import id>/
       import.json   the import, its attempts, each report and each removal
+      review.json   the signed review the import kept, written once
       work-<n>/     the working files of a running attempt, removed when it ends
 ```
 
-The server also reads the settings file and the secret files beside it from a read-only folder, `/import` in the lab. That folder holds the Nexus, token and MinIO settings, the Nexus password, the MinIO key pair and the trusted public key file. The archives stay in MinIO until an import completes and removes them. The volume must outlive the container, since a restart reads the records.
+A write goes through `import.json.tmp` or `review.json.tmp` and a rename; the sweep at start removes a temporary file a crash left behind. The server also reads the settings file and the secret files beside it from a read-only folder, `/import` in the lab. That folder holds the Nexus, token and MinIO settings, the Nexus password, the MinIO key pair and the trusted public key file. The archives stay in MinIO until an import completes and removes them. The volume must outlive the container, since a restart reads the records.
 
 [Architecture](dev/architecture.md#the-data-volume) and [Deployment](deployment.md#the-data-volume) describe the collection layout in more detail.
 

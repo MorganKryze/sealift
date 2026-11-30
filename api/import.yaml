@@ -16,6 +16,8 @@ tags:
     description: The archives in the user's MinIO folders
   - name: imports
     description: Imports of those archives into Nexus
+  - name: reports
+    description: The report of any user's import and the audit of a time range, read only
 paths:
   /me:
     get:
@@ -218,6 +220,85 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ImportConflict"
+        default:
+          $ref: "#/components/responses/Problem"
+  /reports/{user}/{importId}:
+    get:
+      operationId: getReport
+      tags:
+        - reports
+      summary: Read the report of any user's import
+      description: >
+        Answers any request whose token passes the check, whoever started the
+        import, with what the report screen shows and nothing more: no
+        bucket, no object key beyond the archive's folder and file names, no
+        Nexus address or answer, no retry list and no log. Read only: the
+        import's page, its retry and its cancel stay its importer's. An
+        unknown import, a removed one and an address whose user or id cannot
+        be one all answer the same 404.
+      parameters:
+        - name: user
+          in: path
+          required: true
+          description: The importer's username, which names the import's folder
+          schema:
+            type: string
+        - name: importId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The import's report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportReport"
+        default:
+          $ref: "#/components/responses/Problem"
+  /audit:
+    get:
+      operationId: getAudit
+      tags:
+        - reports
+      summary: List every user's imports created in a time range
+      description: >
+        Answers any request whose token passes the check. An import belongs to
+        the second its id names, the second it was created. The range is
+        matched on the ids before any record is read; the answer lists at most
+        1,000 imports, newest first, and counts the others in more. It reads
+        no kept review. 400 when from is not before to or they lie more than
+        32 days apart; the answer repeats neither. 429 while another audit
+        runs: the service reads one audit at a time.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: The range's start, included
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          description: The range's end, left out
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: The imports of the range and the instance's census
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Audit"
+        "429":
+          description: Another audit is running
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         default:
           $ref: "#/components/responses/Problem"
 components:
@@ -797,6 +878,488 @@ components:
         - state
         - reason
         - note
+    ImportReport:
+      type: object
+      description: >
+        What the report screen shows of one import. Every field the record
+        cannot fill is absent, never zero.
+      properties:
+        id:
+          type: string
+        importer:
+          type: string
+          description: The preferred_username of the user who started the import
+        createdAt:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          description: queued, running, complete, incomplete, refused, cancelled or interrupted
+        endedAt:
+          type: string
+          format: date-time
+          description: >
+            When the attempt that completed the import ended, else when the
+            latest attempt to end did. Absent while no attempt has ended.
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        folder:
+          type: string
+          description: The archive's folder below packages/npm/ or packages/pip/, with a trailing slash; empty for an archive at the folder's root
+        file:
+          type: string
+          description: The archive's file name
+        repository:
+          type: string
+          description: The name of the Nexus repository the import publishes to. Absent when no attempt named one.
+        packages:
+          $ref: "#/components/schemas/PackagesInNexus"
+        missing:
+          type: array
+          description: >
+            The packages the latest ended attempt left out of Nexus, with
+            their kind only. Empty while no attempt has ended and when every
+            package is in Nexus.
+          items:
+            $ref: "#/components/schemas/MissingPackage"
+        crossing:
+          $ref: "#/components/schemas/Crossing"
+          description: >
+            The crossing the signed manifest names, without its review, which
+            review carries. Absent before the signature verifies, and from a
+            record written by sealift 0.7.0 or earlier.
+        sealedBy:
+          type: string
+          description: The sealift version that sealed the archive, as its manifest names it. Absent before the manifest was read.
+        importedBy:
+          type: string
+          description: The sealift version that ran the import's latest attempt, or the attempt that completed it. Absent before an attempt has run.
+        archive:
+          $ref: "#/components/schemas/ReportedArchive"
+        checks:
+          $ref: "#/components/schemas/ReportChecks"
+        review:
+          $ref: "#/components/schemas/ReportReview"
+      required:
+        - id
+        - importer
+        - createdAt
+        - outcome
+        - ecosystem
+        - folder
+        - file
+        - packages
+        - missing
+        - archive
+        - checks
+        - review
+    PackagesInNexus:
+      type: object
+      description: >
+        The packages in Nexus as the latest attempt that lists the
+        manifest's packages, a running one included, counts them: a package
+        it published or found in Nexus, or one an earlier attempt published
+        and this attempt stopped before (pending or interrupted). A package
+        this attempt reached and failed is not counted, whatever an earlier
+        attempt did.
+      properties:
+        inNexus:
+          type: integer
+        total:
+          type: integer
+          description: The packages that attempt lists; before any attempt lists them, the count the signed manifest gives, else 0
+      required:
+        - inNexus
+        - total
+    MissingPackage:
+      type: object
+      description: A package not in Nexus, with the kind of its failure and none of its reason's text
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        file:
+          type: string
+        kind:
+          type: string
+          enum:
+            - conflict
+            - nexus
+            - source
+            - interrupted
+            - mismatch
+            - local
+          description: >
+            As a report package's kind; a package the attempt never reached
+            reads interrupted. Absent when the record names no kind, as a
+            failure recorded by sealift 0.4.0 or earlier.
+        nexusStatus:
+          type: integer
+          minimum: 100
+          maximum: 599
+          description: The HTTP status Nexus answered on a nexus failure. Absent otherwise, and from a record written by sealift 0.7.0 or earlier.
+      required:
+        - name
+        - version
+        - file
+    ReportedArchive:
+      type: object
+      properties:
+        size:
+          type: integer
+          format: int64
+          description: The archive's size as its manifest declares it. Absent before the manifest was read.
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The archive's sha256 as its manifest declares it. Absent before the manifest was read.
+        receivedSha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: >
+            The sha256 of the archive as the import read it to its end: the
+            measured one on an archive refused at its check, the manifest's on
+            one that passed. Absent on a refusal before the archive was read,
+            and from a record written by sealift 0.8.0 or earlier.
+    ReportChecks:
+      type: object
+      description: The three checks of the attempt that completed the import, else of the latest attempt that started, since one cancelled or interrupted in the queue ran no check, else of the latest attempt
+      properties:
+        signature:
+          $ref: "#/components/schemas/CheckState"
+        archive:
+          $ref: "#/components/schemas/CheckState"
+        packages:
+          $ref: "#/components/schemas/CheckState"
+        publicKeySha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier.
+        refusal:
+          type: string
+          description: Why the attempt was refused. A refusal by the signature, folder or archive check shows that check's words, unless the archive could not be read. Any other refusal, such as a change in MinIO or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
+      required:
+        - signature
+        - archive
+        - packages
+    CheckState:
+      type: string
+      enum:
+        - passed
+        - failed
+        - not-checked
+        - not-recorded
+      description: >
+        passed, failed, not-checked when the attempt did not reach the check,
+        or not-recorded when the record does not say, as one written by
+        sealift 0.4.0 or earlier.
+    ReviewState:
+      type: string
+      enum:
+        - kept
+        - kept-out
+        - not-carried
+        - not-recorded
+        - figures
+        - not-read
+        - waiting
+      description: >
+        kept when the import keeps the signed review; kept-out when it kept
+        it out for breaking a review rule; not-carried when the archive
+        carries none; not-recorded when the import did not record it, as
+        sealift 0.7.0 or earlier did; figures when the record holds the
+        review's figures and not its lists, as sealift 0.8.0 recorded them;
+        not-read on a refused import; waiting before the signature verifies.
+    ReportReview:
+      type: object
+      properties:
+        state:
+          $ref: "#/components/schemas/ReviewState"
+        problem:
+          type: string
+          description: Why the import kept the review out, naming the field and repeating no value. Absent unless the state is kept-out.
+        cveDatabase:
+          type: string
+          description: The UTC day, YYYY-MM-DD, of the CVE database the counts were measured against. Absent unless the kept review carries it, and from a review signed by sealift 0.8.0 or earlier.
+        figures:
+          $ref: "#/components/schemas/CrossingReview"
+          description: The review's figures. Absent unless the state is kept or figures.
+        signed:
+          $ref: "#/components/schemas/SignedReview"
+          description: The review as the import kept it. Absent unless the state is kept.
+      required:
+        - state
+    SignedReview:
+      type: object
+      description: >
+        The lists of the signed review as the import kept it. Count vectors
+        hold critical, high, medium, low and unknown, in that order.
+      properties:
+        updates:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewUpdate"
+        kept:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewKept"
+        jumps:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewJump"
+        left:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewCVE"
+        unchanged:
+          type: integer
+        yanked:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewYanked"
+      required:
+        - updates
+        - kept
+        - jumps
+        - left
+        - unchanged
+        - yanked
+    ReviewUpdate:
+      type: object
+      description: A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        fixed:
+          type: array
+          items:
+            type: integer
+        left:
+          type: array
+          items:
+            type: integer
+      required:
+        - name
+        - from
+        - to
+        - fixed
+        - left
+    ReviewKept:
+      type: object
+      description: A dependency kept on its line, with the version outside the line it could take
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        jump:
+          type: string
+      required:
+        - name
+        - version
+        - jump
+    ReviewJump:
+      type: object
+      description: A family, or a lone dependency, taken out of its line, with its reason
+      properties:
+        family:
+          type: string
+          description: Absent for a lone dependency
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewMove"
+        reason:
+          type: string
+      required:
+        - packages
+        - reason
+    ReviewMove:
+      type: object
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+      required:
+        - name
+        - from
+        - to
+    ReviewCVE:
+      type: object
+      description: A CVE the project keeps, with the version that fixes it or the reason given when none does
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        id:
+          type: string
+        severity:
+          type: string
+          description: CRITICAL, HIGH, MEDIUM, LOW or UNKNOWN
+        package:
+          type: string
+        fixedIn:
+          type: string
+          description: The versions that fix it; empty when none does
+        reason:
+          type: string
+          description: Absent when none was given
+      required:
+        - dependency
+        - version
+        - id
+        - severity
+        - package
+        - fixedIn
+    ReviewYanked:
+      type: object
+      description: A yanked release the archive carries, with the index's reason and the reason given for it
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        indexReason:
+          type: string
+          description: Absent when the index gave none
+        reason:
+          type: string
+      required:
+        - dependency
+        - version
+        - reason
+    Audit:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        imports:
+          type: array
+          description: Every user's imports created in the range, newest first, at most 1,000
+          items:
+            $ref: "#/components/schemas/AuditRow"
+        more:
+          type: integer
+          description: The imports of the range left out past the first 1,000
+        damaged:
+          type: integer
+          description: The records of the range the service could not read, left out of imports and logged
+        total:
+          type: integer
+          description: The imports the instance holds, in every range
+        oldest:
+          type: string
+          format: date-time
+          description: When the instance's oldest import was created. Absent when it holds none.
+      required:
+        - from
+        - to
+        - imports
+        - more
+        - damaged
+        - total
+    AuditRow:
+      type: object
+      description: One import as the audit shows it
+      properties:
+        id:
+          type: string
+        importer:
+          type: string
+          description: The preferred_username of the user who started the import
+        createdAt:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          description: queued, running, complete, incomplete, refused, cancelled or interrupted
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        file:
+          type: string
+          description: The archive's file name
+        crossing:
+          $ref: "#/components/schemas/Crossing"
+          description: >
+            The crossing the signed manifest names, without its review.
+            Absent before the signature verifies, and from a record written by
+            sealift 0.7.0 or earlier.
+        packages:
+          $ref: "#/components/schemas/PackagesInNexus"
+        review:
+          $ref: "#/components/schemas/AuditReview"
+      required:
+        - id
+        - importer
+        - createdAt
+        - outcome
+        - ecosystem
+        - file
+        - packages
+        - review
+    AuditReview:
+      type: object
+      properties:
+        state:
+          $ref: "#/components/schemas/ReviewState"
+        figures:
+          $ref: "#/components/schemas/CrossingReview"
+          description: The review's figures. Absent unless the state is kept or figures.
+        carried:
+          type: array
+          description: >
+            What the review carries with a reason. Absent unless the state is
+            kept, so from every record written by sealift 0.8.0 or earlier.
+          items:
+            $ref: "#/components/schemas/CarriedItem"
+        carriedMore:
+          type: integer
+          minimum: 0
+          description: >
+            How many carried items the audit leaves out of carried to bound
+            its answer. The import's report lists them all. Absent when none.
+      required:
+        - state
+    CarriedItem:
+      type: object
+      description: The CVEs of one dependency and version under one reason, a major jump, or a yanked release
+      properties:
+        kind:
+          type: string
+          enum:
+            - cve
+            - jump
+            - yanked
+        subject:
+          type: string
+          description: name@version for a CVE or a yanked release; a jump's family, else its one dependency
+        ids:
+          type: array
+          description: The CVE ids, on a cve item only
+          items:
+            type: string
+        moves:
+          type: integer
+          description: The packages a jump moves, on a jump item only
+        reason:
+          type: string
+      required:
+        - kind
+        - subject
+        - reason
     ImportConflict:
       type: object
       description: A Problem that names the import in the way
