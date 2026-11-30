@@ -310,3 +310,56 @@ func TestAnswersNoReviewForARecordThatKeepsNone(t *testing.T) {
 		}
 	}
 }
+
+func TestCountsAnAdvisoryOnTwoPackagesOfOneDependencyOnce(t *testing.T) {
+	const reason = "No release fixes it; the parser reads our own files only."
+	review := &archive.Review{Left: []archive.ReviewCVE{
+		{Dependency: "xmldom", Version: "0.6.0", ID: "CVE-2022-39353", Severity: "CRITICAL", Package: "xmldom", Reason: reason},
+		{Dependency: "xmldom", Version: "0.6.0", ID: "CVE-2022-39353", Severity: "CRITICAL", Package: "@xmldom/xmldom", Reason: reason},
+		{Dependency: "xmldom", Version: "0.6.0", ID: "CVE-2021-21366", Severity: "MEDIUM", Package: "xmldom", Reason: reason},
+	}}
+	want := []Carried{{Kind: "cve", Subject: "xmldom@0.6.0", IDs: []string{"CVE-2022-39353", "CVE-2021-21366"}, Reason: reason}}
+	if got := carriedOf(review); !reflect.DeepEqual(got, want) {
+		t.Errorf("carried\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestKeepsTwoReasonsOnOneDependencyAndVersionApart(t *testing.T) {
+	review := &archive.Review{Left: []archive.ReviewCVE{
+		{Dependency: "lxml", Version: "4.9.0", ID: "CVE-2024-0003", Severity: "HIGH", Package: "lxml", Reason: "The feature is off."},
+		{Dependency: "lxml", Version: "4.9.0", ID: "CVE-2024-0005", Severity: "LOW", Package: "lxml", Reason: "Only our own files reach the parser."},
+		{Dependency: "lxml", Version: "4.9.0", ID: "CVE-2024-0006", Severity: "LOW", Package: "lxml", Reason: "The feature is off."},
+	}}
+	want := []Carried{
+		{Kind: "cve", Subject: "lxml@4.9.0", IDs: []string{"CVE-2024-0003", "CVE-2024-0006"}, Reason: "The feature is off."},
+		{Kind: "cve", Subject: "lxml@4.9.0", IDs: []string{"CVE-2024-0005"}, Reason: "Only our own files reach the parser."},
+	}
+	if got := carriedOf(review); !reflect.DeepEqual(got, want) {
+		t.Errorf("carried\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestKeepsOutAReviewLargerThanItsBound(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	imp := runningImport(t, s)
+	review := signedReview()
+	review.Project = strings.Repeat("a", maxKeptReview)
+	if err := s.Keep("alice", imp.ID, 1, review, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept := readKept(t, s, imp)
+	if kept == nil || kept.Review || !strings.HasPrefix(kept.Problem, "review is larger than") || len(kept.Carried) != 0 {
+		t.Errorf("kept %+v, want the review kept out as larger than the bound and nothing carried", kept)
+	}
+	if _, err := os.Stat(filepath.Join(root, "alice", imp.ID, "review.json")); !os.IsNotExist(err) {
+		t.Errorf("a review over the bound left review.json: %v", err)
+	}
+	out := logs.String()
+	if c := strings.Count(out, "kept a signed review out"); c != 1 || !strings.Contains(out, "review is larger than") {
+		t.Errorf("the problem was logged %d times, want once naming the bound:\n%s", c, out)
+	}
+	if strings.Contains(out, "aaaa") {
+		t.Error("the log repeats the review's value")
+	}
+}

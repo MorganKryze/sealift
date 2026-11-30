@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/MorganKryze/sealift/archive"
 )
@@ -16,8 +17,10 @@ import (
 const reviewFile = "review.json"
 
 // maxKeptReview bounds review.json: the review comes from a manifest of at
-// most archive.MaxManifestSize bytes, and written again without HTML
-// escapes it stays within twice that.
+// most archive.MaxManifestSize bytes. Written again without HTML escapes it
+// stays within twice that, unless the manifest held invalid UTF-8: the
+// decoder turns each bad byte into U+FFFD, up to three times as long. Keep
+// keeps a larger review out with its problem.
 const maxKeptReview = 2 * archive.MaxManifestSize
 
 // The kinds of a carried item.
@@ -158,7 +161,10 @@ func carriedOf(r *archive.Review) []Carried {
 			at[k] = i
 			out = append(out, Carried{Kind: carriedCVE, Subject: k.subject, Reason: l.Reason})
 		}
-		out[i].IDs = append(out[i].IDs, l.ID)
+		// One advisory filed on two packages of a dependency counts once.
+		if !slices.Contains(out[i].IDs, l.ID) {
+			out[i].IDs = append(out[i].IDs, l.ID)
+		}
 	}
 	for _, j := range r.Jumps {
 		subject := j.Family
