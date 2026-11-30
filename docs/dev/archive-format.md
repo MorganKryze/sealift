@@ -269,6 +269,19 @@ The text form starts with `import <outcome>[ (unencrypted)]: <n> published, <n> 
 
 The archive and the manifest are opened read-only. The command writes the JSON report and one private temporary directory, which it removes on every exit.
 
+## What the import service keeps
+
+`sealift import-server` keeps each import in `import.json` under the importer's folder of its data volume. From the release after 0.8.0, the first attempt whose signature verifies and whose manifest parses also keeps the signed review, once per import. A later attempt never changes it.
+
+| Kept | Where |
+| --- | --- |
+| The review as the import read it, with `cveDatabase` when the review carries it ([The review](#the-review)) | `review.json` beside `import.json`, mode 0600, written through `review.json.tmp` and a rename |
+| Whether the manifest carried a review, and each item carried with a reason: a CVE with its ids, a major jump with the packages it moves, a yanked release | `kept` in `import.json` |
+| The problem, when the import kept the review out | `kept` in `import.json`, naming the field and repeating no value |
+| The archive's sha256 as the attempt read it, as `receivedSha256` in [The import report](#the-import-report) | Each attempt's report in `import.json` |
+
+The audit reads `kept` and never `review.json`, so a month of imports costs one record each. The report reads `review.json` for its lists, within twice the manifest's 16 MiB bound. A record written by 0.7.0 has no `crossing` and no `kept`. A record written by 0.8.0 has the review's figures in `crossing.review` and no `kept`. Both read as before, every later field absent.
+
 ## The reports
 
 | File | Format | Content |
