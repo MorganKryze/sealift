@@ -274,13 +274,59 @@ func signatureRefused(reason string) bool {
 	return false
 }
 
+// The archive check's reasons (archive/verify.go) begin as archiveStarts do,
+// or name a file first and end as archiveEnds do.
+var (
+	archiveStarts = []string{
+		"could not read the archive: ",
+		"archive size is ",
+		"archive sha256 ",
+		"the archive is not a gzip-compressed tar",
+		"the archive holds more than ",
+		"an entry name is longer than ",
+		"entry ",
+	}
+	archiveEnds = []string{
+		" is not listed in the manifest",
+		" is absent from the archive",
+		" does not match its shipped sha512",
+		" does not match its original integrity",
+		" does not match its sha256",
+		": shippedSha512 is not hex",
+		": originalIntegrity is not usable",
+		": sha256 is not hex",
+	}
+)
+
+// archiveRefused reports whether the archive check refused rep's attempt:
+// it measured the file it received, or the reason is one of its own. The
+// sha256 decides when a long file name cut the reason short; sealift 0.8.0
+// recorded none.
+func archiveRefused(rep importer.Report) bool {
+	if lowerHex64.MatchString(rep.ReceivedSHA256) {
+		return true
+	}
+	for _, p := range archiveStarts {
+		if strings.HasPrefix(rep.Reason, p) {
+			return true
+		}
+	}
+	for _, s := range archiveEnds {
+		if strings.HasSuffix(rep.Reason, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // checksOf is what attempt a says of its three checks. An attempt that ran
 // and does not say whether its archive passed was recorded by sealift 0.4.0
 // or earlier, and none of its checks reads as passed. One that ended before
 // it ran, cancelled or interrupted in the queue, names no import version. A
-// refusal fails the signature only when the signature check made it: others
-// came before the check, such as an object that changed in MinIO, or after
-// it, such as a manifest that does not parse.
+// refusal fails a check only when that check made it. Other refusals come
+// from MinIO, such as an object that changed, from the steps between the
+// checks, such as a manifest that does not parse or settings with no pip
+// repository, or from the service, such as a full disk.
 func checksOf(a imports.Attempt) ReportChecks {
 	rep := a.Report
 	var out ReportChecks
@@ -308,7 +354,7 @@ func checksOf(a imports.Attempt) ReportChecks {
 	switch {
 	case checked:
 		out.Archive = CheckStatePassed
-	case refused && parsed:
+	case refused && parsed && archiveRefused(rep):
 		out.Archive = CheckStateFailed
 	}
 	for _, p := range rep.Packages {

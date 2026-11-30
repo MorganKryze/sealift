@@ -1,8 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +26,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/importer"
 	"github.com/MorganKryze/sealift/internal/importer/token"
 	"github.com/MorganKryze/sealift/internal/importtest"
+	"github.com/MorganKryze/sealift/internal/nexus"
 	"github.com/MorganKryze/sealift/internal/store/imports"
 )
 
@@ -357,7 +363,7 @@ func TestAnswersNotRecordedChecksForA040Record(t *testing.T) {
 func TestAnswersNotReadAndTheReceivedSHA256OnARefusedImport(t *testing.T) {
 	r := newReportRig(t)
 	unchecked := false
-	reason := "the archive's sha256 is " + testMeasuredSHA256 + ", the manifest says " + testArchiveSHA256
+	reason := "archive sha256 " + testMeasuredSHA256 + " differs from the manifest's " + testArchiveSHA256
 	atCheck := importer.Report{
 		Outcome: importer.OutcomeRefused, Reason: reason, ImportVersion: "0.9.0", ToolVersion: "0.9.0",
 		Archive:         importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
@@ -711,6 +717,102 @@ func TestCountsNoPackageTheLatestAttemptFoundMissingFromNexus(t *testing.T) {
 		}
 		if len(got.Missing) != 1 || got.Missing[0].Name != "c" || got.Missing[0].Kind == nil || string(*got.Missing[0].Kind) != string(kind) {
 			t.Errorf("c failed as %s: missing %s, want c as %s", kind, mustJSON(got.Missing), kind)
+		}
+	}
+}
+
+// archiveRefusals are reasons the archive check gives, as it gives them.
+func archiveRefusals(t *testing.T) []string {
+	t.Helper()
+	tarball := []byte("a tarball")
+	shipped := sha512.Sum512(tarball)
+	file := func(name string, b []byte) archive.Entry {
+		return archive.Entry{Name: name, Size: int64(len(b)), Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }}
+	}
+	tarGz := func(entries ...archive.Entry) []byte {
+		var buf bytes.Buffer
+		if err := archive.WriteTarGz(&buf, "out", entries); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	listed := func(files ...string) []archive.Package {
+		out := make([]archive.Package, len(files))
+		for i, f := range files {
+			out[i] = archive.Package{File: f, ShippedSHA512: hex.EncodeToString(shipped[:]), PublishConfigStripped: true}
+		}
+		return out
+	}
+	summary := func(b []byte) archive.Summary {
+		sum := sha256.Sum256(b)
+		return archive.Summary{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))}
+	}
+	good := tarGz(file("a-1.0.0.tgz", tarball))
+	notGzip := []byte("not a gzip stream")
+	extra := tarGz(file("a-1.0.0.tgz", tarball), file("c-1.0.0.tgz", tarball))
+	other := tarGz(file("a-1.0.0.tgz", []byte("another tarball")))
+	larger := summary(good)
+	larger.Size++
+	var out []string
+	for _, tc := range []struct {
+		data     []byte
+		sum      archive.Summary
+		files    []string
+		expected string
+	}{
+		{good, archive.Summary{SHA256: testArchiveSHA256, Size: int64(len(good))}, []string{"a-1.0.0.tgz"}, ""},
+		{good, summary(good), []string{"a-1.0.0.tgz"}, testArchiveSHA256},
+		{good, larger, []string{"a-1.0.0.tgz"}, ""},
+		{notGzip, summary(notGzip), []string{"a-1.0.0.tgz"}, ""},
+		{good, summary(good), []string{"a-1.0.0.tgz", "b-1.0.0.tgz"}, ""},
+		{extra, summary(extra), []string{"a-1.0.0.tgz"}, ""},
+		{other, summary(other), []string{"a-1.0.0.tgz"}, ""},
+	} {
+		m := archive.Manifest{Archive: tc.sum, Packages: listed(tc.files...)}
+		var ref *archive.Refusal
+		if _, err := archive.Verify(bytes.NewReader(tc.data), m, archive.VerifyOptions{ExpectedSHA256: tc.expected, Dir: t.TempDir()}); !errors.As(err, &ref) {
+			t.Fatalf("Verify = %v, want a refusal", err)
+		}
+		out = append(out, ref.Reason)
+	}
+	return out
+}
+
+func TestMarksTheArchiveFailedOnlyWhenItsCheckRefused(t *testing.T) {
+	r := newReportRig(t)
+	type refusal struct {
+		reason, received string
+		archive          CheckState
+	}
+	var cases []refusal
+	// With no received sha256, the reason alone tells the check that refused.
+	for _, reason := range archiveRefusals(t) {
+		cases = append(cases, refusal{reason, "", CheckStateFailed})
+	}
+	cases = append(cases,
+		// A name of unprintable bytes, quoted, runs past the 1,000 characters a report keeps.
+		refusal{strconv.Quote("out/" + strings.Repeat("\x01", 251))[:1000], testMeasuredSHA256, CheckStateFailed},
+		refusal{importer.ErrNoPipRepository.Error(), "", CheckStateNotChecked},
+		refusal{nexus.ErrRepository.Error(), "", CheckStateNotChecked},
+		refusal{`nexus repository "pypi-hosted" is pypi proxy, not pypi hosted`, "", CheckStateNotChecked},
+		refusal{"the archive changed in MinIO; start a new import", "", CheckStateNotChecked},
+		refusal{"could not check the archive: copy a-1.0.0.tgz: write /data/a-1.0.0.tgz: no space left on device", "", CheckStateNotChecked},
+	)
+	unchecked := false
+	for i, tc := range cases {
+		rep := importer.Report{
+			Outcome: importer.OutcomeRefused, Reason: tc.reason, ImportVersion: "0.9.0",
+			Archive:         importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+			Packages:        []importer.Result{},
+			PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked, ReceivedSHA256: tc.received,
+			Crossing: crossingWith(3, figures()),
+		}
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		want := ReportChecks{Signature: CheckStatePassed, Archive: tc.archive, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(tc.reason)}
+		if !reflect.DeepEqual(got.Checks, want) {
+			t.Errorf("refused as %q: checks %s, want the archive %s", tc.reason, mustJSON(got.Checks), tc.archive)
 		}
 	}
 }
