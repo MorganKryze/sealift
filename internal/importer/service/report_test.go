@@ -938,3 +938,24 @@ func TestShowsTheReceivedSHA256OfTheDecidingAttempt(t *testing.T) {
 		t.Errorf("archive %s, want the second attempt's received sha256", mustJSON(got.Archive))
 	}
 }
+
+func TestShowsAnotherUserTheFixedSentenceForAnArchiveReasonBeforeTheManifestParsed(t *testing.T) {
+	r := newReportRig(t)
+	unchecked := false
+	for i, reason := range []string{
+		"archive sha256 read from /tmp/sealift-import-123 failed",
+		"entry /tmp/sealift-import-123/x: input/output error",
+	} {
+		rep := importer.Report{
+			Outcome: importer.OutcomeRefused, Reason: reason, ImportVersion: "0.9.0",
+			Archive:  importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+			Packages: []importer.Result{}, ArchiveChecked: &unchecked,
+		}
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		if got.Checks.Refusal == nil || *got.Checks.Refusal != uncheckedRefusal {
+			t.Errorf("refused as %q before the manifest parsed: refusal %v, want %q", reason, got.Checks.Refusal, uncheckedRefusal)
+		}
+	}
+}
