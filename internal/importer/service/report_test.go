@@ -657,3 +657,23 @@ func TestShowsTheChecksOfTheLatestAttemptThatRan(t *testing.T) {
 		t.Errorf("checks %s, archive %s, want the refused retry's checks and no received sha256", mustJSON(got.Checks), mustJSON(got.Archive))
 	}
 }
+
+func TestPassesThePackagesCheckOnlyOnACompleteImport(t *testing.T) {
+	r := newReportRig(t)
+	for i, tc := range []struct {
+		name string
+		rep  importer.Report
+		want CheckState
+	}{
+		{"complete", endedReport(importer.OutcomeComplete, pkg("a", importer.Published), pkg("b", importer.Present)), CheckStatePassed},
+		{"incomplete with a sha512 that differs", endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindMismatch, "")), CheckStateFailed},
+		{"incomplete with a package Nexus refused", endedReport(importer.OutcomeIncomplete, pkg("a", importer.Published), failedPkg("b", importer.KindNexus, "")), CheckStateNotChecked},
+	} {
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, tc.rep.Outcome, tc.rep)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		if c := got.Checks; c.Packages != tc.want || c.Signature != CheckStatePassed || c.Archive != CheckStatePassed {
+			t.Errorf("%s: checks %s, want the packages %s", tc.name, mustJSON(c), tc.want)
+		}
+	}
+}
