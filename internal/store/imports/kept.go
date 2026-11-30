@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -120,7 +121,7 @@ func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 	if imp.Kept == nil || !imp.Kept.Review {
 		return nil, nil
 	}
-	f, err := s.openFile(filepath.Join(s.dir(user, id), reviewFile))
+	f, err := os.Open(filepath.Join(s.dir(user, id), reviewFile))
 	if err != nil {
 		return nil, fmt.Errorf("imports: %w", err)
 	}

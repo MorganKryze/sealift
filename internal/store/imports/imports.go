@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -144,8 +143,6 @@ type Store struct {
 	// queue is the queue that runs this store's attempts, once NewQueue
 	// registers it; nil for a store nothing runs, such as the command line's.
 	queue *Queue
-	// openFile opens every record and kept review the store reads.
-	openFile func(name string) (*os.File, error)
 }
 
 type idKey struct {
@@ -165,7 +162,7 @@ func Open(root string, log *slog.Logger) (*Store, error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return nil, fmt.Errorf("imports: %w", err)
 	}
-	return &Store{root: root, log: log, now: func() time.Time { return time.Now().UTC() }, given: map[idKey]int64{}, openFile: os.Open}, nil
+	return &Store{root: root, log: log, now: func() time.Time { return time.Now().UTC() }, given: map[idKey]int64{}}, nil
 }
 
 func (s *Store) clock() time.Time { return s.now().UTC().Truncate(time.Second) }
@@ -481,15 +478,10 @@ func normalize(imp Import) Import {
 }
 
 func (s *Store) read(user, id string) (Import, error) {
-	f, err := s.openFile(filepath.Join(s.dir(user, id), recordFile))
+	b, err := os.ReadFile(filepath.Join(s.dir(user, id), recordFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return Import{}, ErrNotFound
 	}
-	if err != nil {
-		return Import{}, fmt.Errorf("imports: %w", err)
-	}
-	b, err := io.ReadAll(f)
-	_ = f.Close() // read only: a close error loses nothing
 	if err != nil {
 		return Import{}, fmt.Errorf("imports: %w", err)
 	}

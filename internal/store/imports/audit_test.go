@@ -2,11 +2,12 @@ package imports
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,14 +58,41 @@ func idAt(at time.Time, n int) string {
 	return fmt.Sprintf("%s-%08x", at.UTC().Format(idLayout), n)
 }
 
-// countOpens makes s count every file it opens.
-func countOpens(s *Store) *atomic.Int64 {
-	var opened atomic.Int64
-	s.openFile = func(name string) (*os.File, error) {
-		opened.Add(1)
-		return os.Open(name)
+// plantPipe puts a named pipe at path. A pipe blocks whoever opens it to read
+// until a writer opens it too, so a call that opens it stops there.
+func plantPipe(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
 	}
-	return &opened
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pipesOpened runs call while it watches the pipes at paths, and lists those
+// call opened. A writer that opens a pipe without waiting finds it only when
+// a reader holds it, and lets that reader go on.
+func pipesOpened(paths []string, call func()) []string {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		call()
+	}()
+	var opened []string
+	for {
+		for _, p := range paths {
+			if w, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				opened = append(opened, p)
+				_ = w.Close()
+			}
+		}
+		select {
+		case <-done:
+			return opened
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func idsOf(imps []Import) []string {
@@ -114,22 +142,34 @@ func TestReadsNoRecordOutsideTheRange(t *testing.T) {
 	s, logs := openStore(t, root)
 	inside := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 	plantComplete(t, root, "alice", idAt(inside, 0))
+	// A damaged record logs a line each time Range reads it.
+	plantBytes(t, root, "bob", idAt(inside, 1), recordFile, []byte("{damaged"))
 	for i, at := range []time.Time{november.Add(-time.Second), december, december.Add(48 * time.Hour)} {
 		plantBytes(t, root, "bob", idAt(at, i), recordFile, []byte("{damaged"))
 	}
-	opened := countOpens(s)
-	imps, more, err := s.Range(november, december, MaxAuditImports)
+	before := filepath.Join(root, "carol", idAt(november.Add(-time.Hour), 0), recordFile)
+	after := filepath.Join(root, "carol", idAt(december, 0), recordFile)
+	plantComplete(t, root, "carol", idAt(november.Add(-time.Hour), 0))
+	plantComplete(t, root, "carol", idAt(december, 0))
+	plantPipe(t, before)
+	plantPipe(t, after)
+
+	var imps []Import
+	var more int
+	var err error
+	opened := pipesOpened([]string{before, after}, func() { imps, more, err = s.Range(november, december, MaxAuditImports) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(imps) != 1 || more != 0 {
 		t.Errorf("Range = %v, more %d, want alice's one import", idsOf(imps), more)
 	}
-	if n := opened.Load(); n != 1 {
-		t.Errorf("Range opened %d files, want the one record in range", n)
+	if len(opened) > 0 {
+		t.Errorf("Range opened %v, records outside the range", opened)
 	}
-	if out := logs.String(); out != "" {
-		t.Errorf("records outside the range were read:\n%s", out)
+	out := logs.String()
+	if n := strings.Count(out, "skipping a damaged import"); n != 1 || !strings.Contains(out, idAt(inside, 1)) {
+		t.Errorf("Range logged %d damaged records, want the one in range, once:\n%s", n, out)
 	}
 }
 
@@ -137,9 +177,15 @@ func TestAnswersAtMost1000ImportsWithTheCountOfTheRestAndReadsNoKeptReview(t *te
 	root := testRoot(t)
 	s, logs := openStore(t, root)
 	start := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	users := []string{"alice", "bob", "carol"}
 	for i := range 1050 {
-		user := []string{"alice", "bob", "carol"}[i%3]
-		plantComplete(t, root, user, idAt(start.Add(time.Duration(i)*time.Minute), 0))
+		at := start.Add(time.Duration(i) * time.Minute)
+		// The 50 oldest are the ones left out: each logs a line if read.
+		if i < 50 {
+			plantBytes(t, root, users[i%3], idAt(at, 0), recordFile, []byte("{damaged"))
+			continue
+		}
+		plantComplete(t, root, users[i%3], idAt(at, 0))
 	}
 	for i := range 500 {
 		at := december.Add(time.Duration(i) * time.Minute)
@@ -149,20 +195,27 @@ func TestAnswersAtMost1000ImportsWithTheCountOfTheRestAndReadsNoKeptReview(t *te
 		}
 		plantComplete(t, root, "dave", idAt(at, 0))
 	}
-	opened := countOpens(s)
-	imps, more, err := s.Range(november, december, MaxAuditImports)
+	oldest := filepath.Join(root, "alice", idAt(start, 0), recordFile)
+	newest := start.Add(1049 * time.Minute)
+	review := filepath.Join(root, users[1049%3], idAt(newest, 0), reviewFile)
+	plantPipe(t, oldest)
+	plantPipe(t, review)
+
+	var imps []Import
+	var more int
+	var err error
+	opened := pipesOpened([]string{oldest, review}, func() { imps, more, err = s.Range(november, december, MaxAuditImports) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(imps) != 1000 || more != 50 {
 		t.Fatalf("Range answered %d imports with %d more, want 1000 with 50 more", len(imps), more)
 	}
-	newest := start.Add(1049 * time.Minute)
 	if !imps[0].CreatedAt.Equal(newest) || !imps[999].CreatedAt.Equal(start.Add(50*time.Minute)) {
 		t.Errorf("Range answered %s to %s, want the newest 1,000 from %s", imps[0].CreatedAt, imps[999].CreatedAt, newest)
 	}
-	if n := opened.Load(); n != 1000 {
-		t.Errorf("Range opened %d files, want the 1,000 records it answers and no kept review", n)
+	if len(opened) > 0 {
+		t.Errorf("Range opened %v, want only the 1,000 records it answers", opened)
 	}
 	if out := logs.String(); out != "" {
 		t.Errorf("Range logged:\n%s", out)
@@ -207,15 +260,19 @@ func TestCountsTheInstancesImportsAndTheOldestFromNamesAlone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "..bad", idAt(first.Add(-time.Hour), 0)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	opened := countOpens(s)
-	n, oldest, err := s.Census()
+	pipe := filepath.Join(root, "bob", idAt(first.Add(time.Hour), 0), recordFile)
+	plantPipe(t, pipe)
+	var n int
+	var oldest *time.Time
+	var err error
+	opened := pipesOpened([]string{pipe}, func() { n, oldest, err = s.Census() })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 3 || oldest == nil || !oldest.Equal(first) {
 		t.Errorf("census = %d, %v, want 3 imports since %s", n, oldest, first)
 	}
-	if c := opened.Load(); c != 0 {
-		t.Errorf("the census opened %d files, want none", c)
+	if len(opened) > 0 {
+		t.Errorf("the census opened %v, want no file", opened)
 	}
 }
