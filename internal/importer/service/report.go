@@ -247,10 +247,36 @@ func archiveOf(imp imports.Import, decided imports.Attempt) ReportedArchive {
 	return out
 }
 
+// signatureReasons begin the reasons the signature check refuses with.
+var signatureReasons = []string{
+	"the archive is unsigned: ",
+	archive.SignatureFile + " is not a signature this import reads: ",
+	"the manifest is signed by another key",
+	"the signature does not match the manifest",
+}
+
+// wrongFolderReason begins the reason of the one refusal an attempt makes
+// between the signature that verified and the manifest it parses.
+const wrongFolderReason = "the manifest describes "
+
+// signatureRefused reports whether a refusal's reason is the signature
+// check's.
+func signatureRefused(reason string) bool {
+	for _, p := range signatureReasons {
+		if strings.HasPrefix(reason, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // checksOf is what attempt a says of its three checks. An attempt that ran
 // and does not say whether its archive passed was recorded by sealift 0.4.0
 // or earlier, and none of its checks reads as passed. One that ended before
-// it ran, cancelled or interrupted in the queue, names no import version.
+// it ran, cancelled or interrupted in the queue, names no import version. A
+// refusal fails the signature only when the signature check made it: others
+// came before the check, such as an object that changed in MinIO, or after
+// it, such as a manifest that does not parse.
 func checksOf(a imports.Attempt) ReportChecks {
 	rep := a.Report
 	var out ReportChecks
@@ -266,18 +292,19 @@ func checksOf(a imports.Attempt) ReportChecks {
 		return out
 	}
 	checked := rep.ArchiveChecked != nil && *rep.ArchiveChecked
-	signed := checked || rep.Crossing != nil
+	// An attempt parses the manifest only once its signature verified.
+	parsed := checked || rep.Crossing != nil
 	out.Signature, out.Archive, out.Packages = CheckStateNotChecked, CheckStateNotChecked, CheckStateNotChecked
 	switch {
-	case signed:
+	case parsed, refused && strings.HasPrefix(rep.Reason, wrongFolderReason):
 		out.Signature = CheckStatePassed
-	case refused:
+	case refused && signatureRefused(rep.Reason):
 		out.Signature = CheckStateFailed
 	}
 	switch {
 	case checked:
 		out.Archive = CheckStatePassed
-	case refused && signed:
+	case refused && parsed:
 		out.Archive = CheckStateFailed
 	}
 	for _, p := range rep.Packages {

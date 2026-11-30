@@ -1,7 +1,10 @@
 package service
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +20,7 @@ import (
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 	"github.com/MorganKryze/sealift/internal/importer/token"
+	"github.com/MorganKryze/sealift/internal/importtest"
 	"github.com/MorganKryze/sealift/internal/store/imports"
 )
 
@@ -544,5 +548,84 @@ func TestReportCarriesNothingTheScreensDoNotShow(t *testing.T) {
 		if strings.Contains(rec.Body.String(), s) {
 			t.Errorf("the report carries %q:\n%s", s, rec.Body)
 		}
+	}
+}
+
+// signatureRefusals are the reasons the signature check gives, as it gives
+// them.
+func signatureRefusals(t *testing.T) []string {
+	t.Helper()
+	trusted, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`{"formatVersion":2}`)
+	signedBy := func(pub ed25519.PublicKey, key ed25519.PrivateKey, data []byte) []byte {
+		b, err := archive.SignatureFor(archive.PublicKeySHA256(pub), ed25519.Sign(key, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	out := []string{archive.Unsigned(archive.SignatureFile).Reason}
+	for _, sig := range [][]byte{[]byte("not a signature"), signedBy(other, otherPriv, manifest), signedBy(trusted, priv, []byte(`{"formatVersion":3}`))} {
+		var ref *archive.Refusal
+		if err := archive.CheckSignature(manifest, sig, trusted); !errors.As(err, &ref) {
+			t.Fatalf("CheckSignature = %v, want a refusal", err)
+		}
+		out = append(out, ref.Reason)
+	}
+	return out
+}
+
+func TestMarksTheSignatureFailedOnlyWhenItsCheckRefused(t *testing.T) {
+	r := newReportRig(t)
+	type refusal struct {
+		reason    string
+		signature CheckState
+	}
+	var cases []refusal
+	for _, reason := range signatureRefusals(t) {
+		cases = append(cases, refusal{reason, CheckStateFailed})
+	}
+	cases = append(cases,
+		// The folder is checked once the signature verified.
+		refusal{"the manifest describes a pip archive, and this folder takes npm archives: move the three files to packages/pip/", CheckStatePassed},
+		refusal{"formatVersion is missing or not 2, the only version this import reads", CheckStateNotChecked},
+		refusal{"the manifest is larger than 1048576 bytes", CheckStateNotChecked},
+		refusal{"the signature changed in MinIO; start a new import", CheckStateNotChecked},
+		refusal{"could not check the archive: no working directory", CheckStateNotChecked},
+	)
+	unchecked := false
+	for i, tc := range cases {
+		rep := importer.Report{
+			Outcome: importer.OutcomeRefused, Reason: tc.reason, ImportVersion: "0.9.0",
+			Archive: importer.ArchiveInfo{File: "app-1.tar.gz"}, Packages: []importer.Result{},
+			PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked,
+		}
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		want := ReportChecks{Signature: tc.signature, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(tc.reason)}
+		if !reflect.DeepEqual(got.Checks, want) {
+			t.Errorf("refused as %q: checks %s, want the signature %s", tc.reason, mustJSON(got.Checks), tc.signature)
+		}
+	}
+}
+
+func TestPassesTheSignatureOfAnArchiveRefusedForItsFolder(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true)})
+	archiveAt := base + "p/packages_pip.tar.gz"
+	r.seedPip(t, archiveAt, base+"p/manifest.json", pipWheels(t)...)
+	id := importOf(t, r.start("t", archiveAt), http.StatusAccepted).Id
+	waitEnded(t, r.store, id)
+	got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+	if c := got.Checks; got.Outcome != importer.OutcomeRefused || c.Signature != CheckStatePassed || c.Archive != CheckStateNotChecked || c.Packages != CheckStateNotChecked {
+		t.Errorf("outcome %s, checks %s, want refused with the signature passed", got.Outcome, mustJSON(c))
 	}
 }
