@@ -482,3 +482,44 @@ func TestSkipsAnImportRemovedWhileTheAuditReads(t *testing.T) {
 		t.Errorf("Range logged a removed import as damaged:\n%s", logs)
 	}
 }
+
+func TestReadsTheKeptReviewWithoutHoldingTheStore(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	id := idAt(time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC), 0)
+	plantComplete(t, root, "alice", id)
+	pipe := filepath.Join(root, "alice", id, reviewFile)
+	plantPipe(t, pipe)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.KeptReview("alice", id)
+		done <- err
+	}()
+	var w *os.File
+	for deadline := time.Now().Add(5 * time.Second); w == nil; {
+		f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			w = f
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("KeptReview never opened the review")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	free := s.mu.TryLock()
+	if free {
+		s.mu.Unlock()
+	}
+	if _, err := w.WriteString(`{"cves":{"before":[0,0,0,0,0]},"updates":[],"kept":[],"jumps":[],"left":[],"unchanged":0}`); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Error("KeptReview held the store's lock while it read the review, so a writer waited")
+	}
+}

@@ -107,14 +107,16 @@ func (s *Store) Keep(user, id string, n int, review *archive.Review, problem str
 }
 
 // KeptReview reads the signed review the import keeps, or nil when its
-// record keeps none.
+// record keeps none. It holds the store's lock only to read the record:
+// review.json is written once, before the record names it, so the import
+// that runs never waits on the review's decoding.
 func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 	if !ValidUser(user) || !ValidID(id) {
 		return nil, ErrNotFound
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	imp, err := s.read(user, id)
+	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
