@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { initials, offlineCrumbs } from "@/import/lib/places"
+import { initials, offlineCrumbs, offlinePlace } from "@/import/lib/places"
 
 describe("initials", () => {
   it("takes the first letter of two parts, else the first two letters", () => {
@@ -22,5 +22,13 @@ describe("offlineCrumbs", () => {
     ])
     expect(offlineCrumbs(path, "web-portal · 26 Nov", { ...report, viewer: "karim.benali" })).toEqual([{ label: "Audit", to: "/audit" }, { label: "web-portal · 26 Nov" }])
     expect(offlineCrumbs(path)).toEqual([{ label: "Audit", to: "/audit" }, { label: "Report" }])
+  })
+})
+
+describe("offlinePlace", () => {
+  it("puts a report in the place its breadcrumb starts from and leaves other paths to the frame", () => {
+    expect(offlinePlace("/reports/lea.martin/x", [{ label: "Audit", to: "/audit" }, { label: "Report" }])).toBe("/audit")
+    expect(offlinePlace("/reports/lea.martin/x", [{ label: "Imports", to: "/imports" }, { label: "Import", to: "/imports/x" }, { label: "Report" }])).toBe("/imports")
+    expect(offlinePlace("/imports/x", [{ label: "Imports", to: "/imports" }, { label: "Import" }])).toBeUndefined()
   })
 })

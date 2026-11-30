@@ -31,3 +31,8 @@ export function offlineCrumbs(pathname: string, importName?: string, report?: { 
   if (pathname === "/audit") return [{ label: "Audit" }]
   return [{ label: "Home" }]
 }
+
+/** The place a report sits in, the one its breadcrumb starts from; other paths fall under their own address. */
+export function offlinePlace(pathname: string, crumbs: Crumb[]): string | undefined {
+  return pathname.startsWith("/reports/") ? crumbs[0]?.to : undefined
+}

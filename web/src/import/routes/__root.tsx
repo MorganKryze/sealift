@@ -9,7 +9,7 @@ import { importName } from "@/components/import/import-row"
 import { reportName } from "@/components/report/report"
 import { useMe, type ImportReport } from "@/import/api/queries"
 import type { Import } from "@/import/lib/outcome"
-import { OFFLINE_INSTANCE, OFFLINE_PLACES, offlineCrumbs } from "@/import/lib/places"
+import { OFFLINE_INSTANCE, OFFLINE_PLACES, offlineCrumbs, offlinePlace } from "@/import/lib/places"
 
 export const Route = createRootRoute({
   component: () => (
@@ -51,9 +51,10 @@ function OfflineFrame({ children }: { children: ReactNode }) {
   // A report's crumb follows who reads it, from the report the page reads.
   const [user = "", reportId = ""] = pathname.startsWith("/reports/") ? pathname.slice("/reports/".length).split("/").map(decodePart) : []
   const report = useQuery({ queryKey: ["reports", user, reportId], enabled: false, select: (r: ImportReport) => ({ importer: r.importer, id: r.id, name: reportName(r) }) }).data
+  const crumbs = pathname.startsWith("/reports/") ? offlineCrumbs(pathname, report?.name, report && { ...report, viewer: me.data?.user }) : offlineCrumbs(pathname, name)
   return (
     <BrandProvider brand={DEFAULT_BRAND}>
-      <Frame side="offline" places={OFFLINE_PLACES} instance={OFFLINE_INSTANCE} user={me.data?.user} crumbs={pathname.startsWith("/reports/") ? offlineCrumbs(pathname, report?.name, report && { ...report, viewer: me.data?.user }) : offlineCrumbs(pathname, name)}>
+      <Frame side="offline" places={OFFLINE_PLACES} instance={OFFLINE_INSTANCE} user={me.data?.user} crumbs={crumbs} place={offlinePlace(pathname, crumbs)}>
         <div className="mx-auto flex w-full max-w-240 flex-1 flex-col px-5 py-8">{children}</div>
       </Frame>
     </BrandProvider>
