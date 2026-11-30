@@ -625,7 +625,7 @@ type ReportChecks struct {
 	// PublicKeySha256 The sha256 of the key the attempt checked the signature with. Absent from a record written by sealift 0.4.0 or earlier.
 	PublicKeySha256 *string `json:"publicKeySha256,omitempty"`
 
-	// Refusal The check's own words on why it refused the archive. Absent unless the import was refused.
+	// Refusal Why the attempt was refused. The signature check's, the folder check's and the archive check's own words, except a read error; any other refusal, such as a MinIO change, missing pip settings or a local error, reads "The archive could not be checked." The importer's import page keeps the full reason. Absent unless the import was refused.
 	Refusal *string `json:"refusal,omitempty"`
 
 	// Signature passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.

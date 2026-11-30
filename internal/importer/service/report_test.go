@@ -616,7 +616,11 @@ func TestMarksTheSignatureFailedOnlyWhenItsCheckRefused(t *testing.T) {
 		id := idAt(i + 2)
 		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
 		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
-		want := ReportChecks{Signature: tc.signature, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(tc.reason)}
+		shown := uncheckedRefusal
+		if tc.signature != CheckStateNotChecked {
+			shown = tc.reason
+		}
+		want := ReportChecks{Signature: tc.signature, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(shown)}
 		if !reflect.DeepEqual(got.Checks, want) {
 			t.Errorf("refused as %q: checks %s, want the signature %s", tc.reason, mustJSON(got.Checks), tc.signature)
 		}
@@ -658,7 +662,7 @@ func TestShowsTheChecksOfTheLatestAttemptThatRan(t *testing.T) {
 		}}
 	r.plant(t, record(id2, first, second))
 	got = readReport(t, r.get("/api/reports/alice/"+id2, "b"))
-	want = ReportChecks{Signature: CheckStateNotChecked, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(reason)}
+	want = ReportChecks{Signature: CheckStateNotChecked, Archive: CheckStateNotChecked, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(uncheckedRefusal)}
 	if !reflect.DeepEqual(got.Checks, want) || got.Archive.ReceivedSha256 != nil {
 		t.Errorf("checks %s, archive %s, want the refused retry's checks and no received sha256", mustJSON(got.Checks), mustJSON(got.Archive))
 	}
@@ -810,9 +814,40 @@ func TestMarksTheArchiveFailedOnlyWhenItsCheckRefused(t *testing.T) {
 		id := idAt(i + 2)
 		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
 		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
-		want := ReportChecks{Signature: CheckStatePassed, Archive: tc.archive, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(tc.reason)}
+		shown := uncheckedRefusal
+		if tc.archive == CheckStateFailed {
+			shown = tc.reason
+		}
+		want := ReportChecks{Signature: CheckStatePassed, Archive: tc.archive, Packages: CheckStateNotChecked, PublicKeySha256: ptr(testKeySHA256), Refusal: ptr(shown)}
 		if !reflect.DeepEqual(got.Checks, want) {
 			t.Errorf("refused as %q: checks %s, want the archive %s", tc.reason, mustJSON(got.Checks), tc.archive)
+		}
+	}
+}
+
+func TestShowsAnotherUserNoInternalTextOfARefusal(t *testing.T) {
+	r := newReportRig(t)
+	unchecked := false
+	for i, reason := range []string{
+		"could not check the archive: mkdir /tmp/sealift-import-123: permission denied",
+		"could not read the archive: open /tmp/sealift-import-123/x: input/output error",
+		"settings: pip: read /etc/sealift/nexus.json: no such file",
+	} {
+		rep := importer.Report{
+			Outcome: importer.OutcomeRefused, Reason: reason, ImportVersion: "0.9.0",
+			Archive:         importer.ArchiveInfo{File: "app-1.tar.gz", SHA256: testArchiveSHA256, Size: 4096},
+			Packages:        []importer.Result{},
+			PublicKeySHA256: testKeySHA256, ArchiveChecked: &unchecked, Crossing: crossingWith(3, figures()),
+		}
+		id := idAt(i + 2)
+		r.plant(t, record(id, ended(1, importer.OutcomeRefused, rep)))
+		body := r.get("/api/reports/alice/"+id, "b").Body.String()
+		if strings.Contains(body, "/tmp") || strings.Contains(body, "/etc") || strings.Contains(body, "error") || strings.Contains(body, "no such file") {
+			t.Errorf("refused as %q: the report shows internal text: %s", reason, body)
+		}
+		got := readReport(t, r.get("/api/reports/alice/"+id, "b"))
+		if got.Checks.Refusal == nil || *got.Checks.Refusal != uncheckedRefusal {
+			t.Errorf("refused as %q: refusal %v, want %q", reason, got.Checks.Refusal, uncheckedRefusal)
 		}
 	}
 }

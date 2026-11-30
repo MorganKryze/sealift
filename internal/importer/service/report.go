@@ -259,6 +259,11 @@ var signatureReasons = []string{
 	"the signature does not match the manifest",
 }
 
+// uncheckedRefusal is what the report, which every signed-in user reads,
+// says of a refusal no check made: its reason can carry a local path, an
+// error from MinIO or the settings, which only the importer's page shows.
+const uncheckedRefusal = "The archive could not be checked."
+
 // wrongFolderReason begins the reason of the one refusal an attempt makes
 // between the signature that verified and the manifest it parses.
 const wrongFolderReason = "the manifest describes "
@@ -274,11 +279,15 @@ func signatureRefused(reason string) bool {
 	return false
 }
 
+// archiveReadReason begins the archive check's refusal on a read error,
+// which it follows with the error's text.
+const archiveReadReason = "could not read the archive: "
+
 // The archive check's reasons (archive/verify.go) begin as archiveStarts do,
 // or name a file first and end as archiveEnds do.
 var (
 	archiveStarts = []string{
-		"could not read the archive: ",
+		archiveReadReason,
 		"archive size is ",
 		"archive sha256 ",
 		"the archive is not a gzip-compressed tar",
@@ -334,9 +343,6 @@ func checksOf(a imports.Attempt) ReportChecks {
 		out.PublicKeySha256 = &rep.PublicKeySHA256
 	}
 	refused := a.Status == imports.StatusEnded && a.Outcome == importer.OutcomeRefused
-	if refused && rep.Reason != "" {
-		out.Refusal = &rep.Reason
-	}
 	if a.Status == imports.StatusEnded && rep.ArchiveChecked == nil && rep.ImportVersion != "" {
 		out.Signature, out.Archive, out.Packages = CheckStateNotRecorded, CheckStateNotRecorded, CheckStateNotRecorded
 		return out
@@ -357,6 +363,9 @@ func checksOf(a imports.Attempt) ReportChecks {
 	case refused && parsed && archiveRefused(rep):
 		out.Archive = CheckStateFailed
 	}
+	if refused && rep.Reason != "" {
+		out.Refusal = refusalShown(rep.Reason, out)
+	}
 	for _, p := range rep.Packages {
 		if p.State == importer.Failed && p.Kind == importer.KindMismatch {
 			out.Packages = CheckStateFailed
@@ -366,6 +375,20 @@ func checksOf(a imports.Attempt) ReportChecks {
 		out.Packages = CheckStatePassed
 	}
 	return out
+}
+
+// refusalShown is the refusal's reason when the signature check, the folder
+// check or the archive check made it, and uncheckedRefusal otherwise. The
+// archive check's read errors carry the reader's error, so they read as
+// unchecked too.
+func refusalShown(reason string, checks ReportChecks) *string {
+	own := checks.Signature == CheckStateFailed ||
+		checks.Signature == CheckStatePassed && strings.HasPrefix(reason, wrongFolderReason) ||
+		checks.Archive == CheckStateFailed && !strings.HasPrefix(reason, archiveReadReason)
+	if own {
+		return &reason
+	}
+	return ptr(uncheckedRefusal)
 }
 
 // reviewStateOf chooses what the report says of the signed review, from the
