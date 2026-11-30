@@ -1,4 +1,4 @@
-import { ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleX, Clock, LoaderCircle } from "lucide-react"
+import { ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleX, Clock, LoaderCircle, ScrollText } from "lucide-react"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { Fragment, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react"
 
@@ -240,8 +240,9 @@ export function OfflineHome() {
   return (
     <div className="animate-enter mx-auto w-full max-w-170">
       <h1 className="text-[28px] font-bold tracking-tight text-ink [overflow-wrap:anywhere]">{greeting(now, me.data?.user)}</h1>
-      <div className="mt-6">
+      <div className="mt-6 grid gap-3 sm:grid-cols-2">
         <PathCard to="/import" icon={ArchiveRestore} title="Import" detail="an archive" lead />
+        <PathCard to="/audit" icon={ScrollText} title="Audit" detail="who brought what" />
       </div>
 
       {failure && !(list && imports.data) ? (

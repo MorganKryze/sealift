@@ -1,9 +1,10 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, type LucideIcon } from "lucide-react"
+import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, type LucideIcon } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { useBrand } from "@/components/frame/brand"
 import { SeverityMark } from "@/components/report/report-lists"
+import { Change, Move } from "@/components/report/report-states"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { monthRange, type Audit } from "@/import/api/queries"
@@ -87,36 +88,12 @@ export function AuditHead({ month, audit, aside }: { month: string; audit?: Audi
   )
 }
 
-/** A change after minus before, as the report's pills: green down, red up, grey at 0. */
-function Change({ before, after }: { before: number; after: number }) {
-  const d = after - before
-  const Icon = d < 0 ? ArrowDown : ArrowUp
-  return (
-    <span className={cn("inline-flex w-fit items-center rounded-full border px-1 font-mono text-xs leading-5 font-semibold whitespace-nowrap", d < 0 ? "border-ok-line text-ok" : d > 0 ? "border-bad-line text-bad" : "border-rule-2 text-muted")}>
-      {d === 0 ? null : <Icon aria-hidden="true" className="size-3" />}
-      {d < 0 ? `−${COUNT.format(Math.abs(d))}` : d > 0 ? `+${COUNT.format(d)}` : "0"}
-    </span>
-  )
-}
-
-/** Before and after, the after in weight 600; the arrow reads "to". */
-function Move({ before, after, large }: { before: number; after: number; large?: boolean }) {
-  return (
-    <span className={cn("inline-flex flex-wrap items-baseline justify-end gap-x-1 tabular-nums", large ? "text-[19px] leading-tight" : "text-[15px] leading-tight")}>
-      <span className="text-muted">{COUNT.format(before)}</span>
-      <ArrowRight aria-hidden="true" className="size-3 self-center text-muted" />
-      <span className="sr-only"> to </span>
-      <span className="font-semibold text-ink">{COUNT.format(after)}</span>
-    </span>
-  )
-}
-
 /** One severity of one import: its count when it did not move, else before → after with the change under it. */
 function Sounding({ before, after }: { before: number; after?: number }) {
   if (after === undefined || after === before) return <span className={cn("text-[15px] tabular-nums", before === 0 || after === undefined ? "text-muted" : "text-ink")}>{COUNT.format(before)}</span>
   return (
     <span className="inline-flex flex-col items-end gap-1">
-      <Move before={before} after={after} />
+      <Move before={before} after={after} size="cell" className="justify-end" />
       <Change before={before} after={after} />
     </span>
   )
@@ -359,7 +336,7 @@ export function AuditPage({ month, audit, readAt = 0, problem }: { month: string
                   <th key={s} scope="col" className={cn(head, "border-b border-l border-rule border-b-rule-2 px-1.5 text-right max-sm:block max-sm:border-0 max-sm:px-0 max-sm:text-left")}>
                     <SeverityMark severity={s} className="justify-end max-sm:justify-start" />
                     <span className="mt-1 block">
-                      {t.before[i] === t.after[i] ? <span className="text-[19px] leading-tight font-semibold text-ink tabular-nums">{COUNT.format(t.after[i])}</span> : <Move before={t.before[i]} after={t.after[i]} large />}
+                      {t.before[i] === t.after[i] ? <span className="text-[19px] leading-tight font-semibold text-ink tabular-nums">{COUNT.format(t.after[i])}</span> : <Move before={t.before[i]} after={t.after[i]} size="total" className="justify-end" />}
                     </span>
                   </th>
                 )

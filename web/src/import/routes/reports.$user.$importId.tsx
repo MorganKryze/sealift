@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router"
 
 import { ApiFailure } from "@/components/import/api-failure"
 import { Report } from "@/components/report/report"
+import { ReportNotFound } from "@/components/report/report-states"
 import { ImportApiError, SessionEnded } from "@/import/api/client"
 import { useMe, useReport } from "@/import/api/queries"
 
@@ -23,12 +24,7 @@ function ReportRoute() {
   }
   if (!query.data || query.error instanceof SessionEnded) {
     if (query.error instanceof ImportApiError && query.error.status === 404) {
-      return (
-        <>
-          <h1 className="text-2xl font-bold tracking-tight">No import has this address</h1>
-          <p className="mt-2 max-w-[62ch] text-muted [overflow-wrap:anywhere]">{`No import is recorded as ${importId}.`}</p>
-        </>
-      )
+      return <ReportNotFound address={`/reports/${user}/${importId}`} />
     }
     return <ApiFailure error={query.error} onRetry={() => void query.refetch()} />
   }

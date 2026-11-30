@@ -1,9 +1,20 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, within } from "@testing-library/react"
+import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { reportPollInterval, type ImportReport } from "@/import/api/queries"
 
 import { Report, reportAddress } from "./report"
+import { ReportNotFound } from "./report-states"
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: ReactNode }) => (
+    <a href={to.replace(/\$(\w+)/g, (_, k: string) => encodeURIComponent(params?.[k] ?? ""))} {...rest}>
+      {children}
+    </a>
+  ),
+}))
 
 // Tokyo sits east of UTC, so a time near midnight in UTC falls on another local day.
 vi.hoisted(() => {
@@ -287,5 +298,158 @@ describe("Report", () => {
     expect(reportPollInterval(report())).toBe(false)
     expect(reportPollInterval(report({ outcome: "incomplete" }))).toBe(false)
     expect(reportPollInterval(undefined)).toBe(false)
+  })
+})
+
+describe("the report of an old or unfinished import", () => {
+  const ID = "20261126T054100Z-a1b2c3d4"
+  const none = (state: ImportReport["review"]["state"], over: Partial<ImportReport["review"]> = {}): ImportReport["review"] => ({ state, ...over })
+  const old = (over: Partial<ImportReport> = {}) => report({ crossing: undefined, sealedBy: "0.7.0", importedBy: "0.7.0", review: none("not-carried"), ...over })
+  const missing: ImportReport["missing"] = [
+    { name: "@next/swc-linux-x64-gnu", version: "15.5.6", file: "swc.tgz", kind: "nexus", nexusStatus: 413 },
+    { name: "@types/node", version: "22.10.2", file: "node.tgz", kind: "nexus" },
+    { name: "typescript", version: "5.6.3", file: "typescript.tgz", kind: "interrupted" },
+    { name: "left-pad", version: "1.3.0", file: "left-pad.tgz" },
+  ]
+  const incomplete = (over: Partial<ImportReport> = {}) => report({ outcome: "incomplete", packages: { inNexus: 1280, total: 1284 }, missing, checks: { ...report().checks, packages: "not-checked" }, ...over })
+  const refused = (over: Partial<ImportReport> = {}) =>
+    report({
+      outcome: "refused", crossing: undefined, sealedBy: undefined, endedAt: "2026-11-26T05:31:00Z", packages: { inNexus: 0, total: 0 }, archive: {},
+      checks: { signature: "failed", archive: "not-checked", packages: "not-checked", publicKeySha256: KEY, refusal: "the manifest is signed by another key" },
+      review: none("not-read"), ...over,
+    })
+  const band = () => document.querySelector("[data-band]") as HTMLElement
+
+  it("says Not carried by this archive once with no figure", () => {
+    render(<Report report={old()} />)
+    expect(screen.getAllByText("Not carried by this archive")).toHaveLength(1)
+    expect(screen.queryByText(/Not recorded by this import/)).toBeNull()
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull()
+    expect(text(band())).toContain("1,284 packages in Nexus")
+    expect(text(block("Integrity"))).toContain("sealift 0.7.0")
+  })
+
+  it("says Not recorded by this import for a record that kept no review", () => {
+    render(<Report report={old({ sealedBy: "0.8.0", review: none("not-recorded") })} />)
+    expect(screen.getAllByText("Not recorded by this import")).toHaveLength(1)
+    expect(screen.queryByText(/Not carried by this archive/)).toBeNull()
+    expect(screen.queryByRole("table")).toBeNull()
+  })
+
+  it("shows a 0.8.0 record's figures and Not recorded in place of its lists", () => {
+    const figures = report().review.figures
+    render(<Report report={report({ sealedBy: "0.8.0", importedBy: "0.8.0", review: none("figures", { figures }) })} />)
+    expect(screen.getByRole("table")).toBeInTheDocument()
+    expect(screen.getAllByText("Not recorded by this import")).toHaveLength(1)
+    expect(text(screen.getByText("Not recorded by this import").parentElement)).toMatch(/CVEs left, major jumps, changes/)
+    expect(screen.queryByRole("region", { name: /known CVEs? left/ })).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull()
+  })
+
+  it("says The signed review could not be read with its problem", () => {
+    const problem = "review.left[3].reason is longer than 4,096 characters"
+    render(<Report report={report({ review: none("kept-out", { problem }) })} />)
+    const said = screen.getByText("The signed review could not be read")
+    expect(text(said.parentElement)).toContain(problem)
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull()
+  })
+
+  it("turns the band amber with its word and the count of total", () => {
+    for (const [outcome, word] of [["incomplete", "Not complete"], ["cancelled", "Cancelled"], ["interrupted", "Interrupted"]]) {
+      const { unmount } = render(<Report report={incomplete({ outcome })} />)
+      expect(band()).toHaveAttribute("data-tone", "warn")
+      expect(text(band())).toMatch(new RegExp(`^${word} 1,280 of 1,284 packages in Nexus · npm-internal`))
+      expect(screen.getByRole("table", { name: /^Known CVEs/ })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: "Changes" })).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it("lists each package not in Nexus with its cause's words", () => {
+    render(<Report report={incomplete()} />)
+    const list = block("4 packages not in Nexus")
+    const rows = within(list).getAllByRole("row").slice(1).map((r) => text(r))
+    expect(rows).toEqual([
+      "@next/swc-linux-x64-gnu 15.5.6 Too large for Nexus",
+      "@types/node 22.10.2 No answer from Nexus",
+      "typescript 5.6.3 Stopped before it was published",
+      "left-pad 1.3.0 Not in Nexus",
+    ])
+    expect(text(list)).not.toMatch(/413|answered|HTTP/)
+  })
+
+  it("offers Open the import to the importer and tells another reader only the importer can retry", () => {
+    const { unmount } = render(<Report report={incomplete()} viewer="lea.martin" />)
+    expect(within(band()).getByRole("link", { name: "Open the import" })).toHaveAttribute("href", `/imports/${ID}`)
+    expect(text(band())).not.toContain("only the importer can retry it")
+    unmount()
+    for (const viewer of ["karim.benali", undefined]) {
+      const view = render(<Report report={incomplete()} viewer={viewer} />)
+      expect(within(band()).queryByRole("link")).toBeNull()
+      expect(text(band())).toContain("only the importer can retry it")
+      view.unmount()
+    }
+  })
+
+  it("turns the band red with Refused and says Not read once", () => {
+    render(<Report report={refused()} viewer="karim.benali" />)
+    expect(band()).toHaveAttribute("data-tone", "bad")
+    expect(text(band())).toBe("Refused 0 packages published")
+    expect(screen.getAllByText("Not read")).toHaveLength(1)
+    expect(text(screen.getByText("Not read").parentElement)).toContain("Known CVEs, updates, major jumps, reasons carried")
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(screen.getAllByText("the manifest is signed by another key")).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "web-portal-2026-11-25.tar.gz" })).toBeInTheDocument()
+  })
+
+  it("shows a neutral band with the count so far and the figures once verified", () => {
+    const { unmount } = render(<Report report={report({ outcome: "running", endedAt: undefined, packages: { inNexus: 0, total: 1284 }, crossing: undefined, review: none("waiting") })} viewer="lea.martin" />)
+    expect(band()).toHaveAttribute("data-tone", "neutral")
+    expect(text(band())).toMatch(/^Running 0 of 1,284 packages in Nexus so far · npm-internal · Open the import$/)
+    expect(screen.queryByRole("table")).toBeNull()
+    expect(screen.getByText("Not read yet")).toBeInTheDocument()
+    unmount()
+    render(<Report report={report({ outcome: "queued", endedAt: undefined, packages: { inNexus: 412, total: 1284 } })} viewer="karim.benali" />)
+    expect(text(band())).toMatch(/^Queued 412 of 1,284 packages in Nexus so far/)
+    expect(screen.getByRole("table", { name: /^Known CVEs/ })).toBeInTheDocument()
+  })
+
+  it("says no import has that address with the id, the count and since when, and Open the audit only", async () => {
+    const calls: string[] = []
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url)
+      return new Response(JSON.stringify({ from: "", to: "", imports: [], more: 0, damaged: 0, total: 214, oldest: "2026-11-06T09:00:00Z" }), { headers: { "Content-Type": "application/json" } })
+    }))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ReportNotFound address="/reports/lea.martin/7f3a9c41" />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole("heading", { level: 1, name: "No import has this address" })).toBeInTheDocument()
+    expect(screen.getByText("7f3a9c41")).toBeInTheDocument()
+    expect(await screen.findByText("214 imports since 6 Nov 2026")).toBeInTheDocument()
+    expect(screen.getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([["Open the audit", "/audit"]])
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatch(/^\/api\/audit\?from=2026-10-31T15%3A00%3A00\.000Z&to=2026-11-30T15%3A00%3A00\.000Z$/)
+  })
+
+  it("shows no 0 where the record holds no figure", () => {
+    const states: ImportReport[] = [
+      old(),
+      old({ review: none("not-recorded") }),
+      report({ review: none("kept-out", { problem: "review.cves is not a vector" }) }),
+      report({ outcome: "running", endedAt: undefined, packages: { inNexus: 3, total: 1284 }, review: none("waiting") }),
+    ]
+    for (const r of states) {
+      const { unmount } = render(<Report report={r} />)
+      const result = block("Result")
+      expect(within(result).queryAllByText(/^[−+]?0$/)).toEqual([])
+      expect(text(result)).not.toMatch(/(^|\s)0 (known|CVE|major|updated)/i)
+      unmount()
+    }
   })
 })

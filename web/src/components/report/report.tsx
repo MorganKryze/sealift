@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, ArrowUp, Archive, CircleCheck, Package, Shield } from "lucide-react"
+import { Archive, Shield } from "lucide-react"
 import { useId, type ReactNode } from "react"
 
 import { CopyControl } from "@/components/copy-control"
@@ -10,6 +10,9 @@ import type { ImportReport } from "@/import/api/queries"
 import { cn, formatBytes } from "@/lib/utils"
 
 import { Changes, CvesLeft, Jumps, SeverityMark, Yanked } from "./report-lists"
+import { allInNexus, Change, Fact, MissingPackages, Move, ResultBand, ReviewAbsent } from "./report-states"
+
+export { allInNexus }
 
 const COUNT = new Intl.NumberFormat("en-US")
 const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const
@@ -52,33 +55,6 @@ function Section({ title, children, aside }: { title: string; children: ReactNod
   )
 }
 
-function Change({ before, after }: { before: number; after: number }) {
-  const d = after - before
-  const Icon = d < 0 ? ArrowDown : ArrowUp
-  return (
-    <span className={cn("mt-1 inline-flex w-fit items-center gap-0.5 rounded-full border px-1.5 font-mono text-xs leading-5 font-semibold", d < 0 ? "border-ok-line text-ok" : d > 0 ? "border-bad-line text-bad" : "border-rule-2 text-muted")}>
-      {d === 0 ? null : <Icon aria-hidden="true" className="size-3" />}
-      {d < 0 ? `−${Math.abs(d)}` : d > 0 ? `+${d}` : "0"}
-    </span>
-  )
-}
-
-/** Before and after, the after in weight 600; the arrow reads "to". */
-function Move({ before, after, large }: { before: number; after?: number; large?: boolean }) {
-  return (
-    <span className={cn("inline-flex flex-wrap items-baseline gap-x-1.5 tabular-nums", large ? "text-[34px] leading-none" : "text-[19px] leading-tight")}>
-      <span className="text-muted">{COUNT.format(before)}</span>
-      {after === undefined ? null : (
-        <>
-          <ArrowRight aria-hidden="true" className={cn("self-center text-muted", large ? "size-5" : "size-3.5")} />
-          <span className="sr-only"> to </span>
-          <span className="font-semibold text-ink">{COUNT.format(after)}</span>
-        </>
-      )}
-    </span>
-  )
-}
-
 /** The known CVEs before and after, in total and by severity, and the packages the major jumps move: one table, a column per severity. */
 function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["figures"]> }) {
   const after = figures.cvesAfter
@@ -116,8 +92,8 @@ function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["fig
           <tr>
             <td className={td}>
               <span className="grid gap-1">
-                <Move before={sum(figures.cvesBefore)} after={after ? sum(after) : undefined} large />{" "}
-                {after ? <Change before={sum(figures.cvesBefore)} after={sum(after)} /> : <span className="text-[13px] text-muted">not checked together</span>}
+                <Move before={sum(figures.cvesBefore)} after={after ? sum(after) : undefined} size="lead" />{" "}
+                {after ? <Change before={sum(figures.cvesBefore)} after={sum(after)} className="mt-1" /> : <span className="text-[13px] text-muted">not checked together</span>}
               </span>
             </td>
             {shown.map((s) => {
@@ -125,11 +101,11 @@ function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["fig
               return (
                 <td key={s} className={cn(td, "border-l border-rule")}>
                   <span className="grid gap-1">
-                    <Move before={figures.cvesBefore[i] ?? 0} after={after ? (after[i] ?? 0) : undefined} />
+                    <Move before={figures.cvesBefore[i] ?? 0} after={after ? (after[i] ?? 0) : undefined} size="figure" />
                     {after ? (
                       <>
                         {" "}
-                        <Change before={figures.cvesBefore[i] ?? 0} after={after[i] ?? 0} />
+                        <Change before={figures.cvesBefore[i] ?? 0} after={after[i] ?? 0} className="mt-1" />
                       </>
                     ) : null}
                   </span>
@@ -140,49 +116,6 @@ function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["fig
           </tr>
         </tbody>
       </table>
-    </div>
-  )
-}
-
-/** Whether every package of the import is in Nexus across its attempts: the one case the band turns green. */
-export function allInNexus(report: ImportReport): boolean {
-  return report.outcome === "complete" && report.packages.total > 0 && report.packages.inNexus === report.packages.total
-}
-
-function Band({ report }: { report: ImportReport }) {
-  const ok = allInNexus(report)
-  const { inNexus, total } = report.packages
-  return (
-    <p data-band className={cn("flex flex-wrap items-center gap-x-1.5 gap-y-1 px-4 py-3 text-[15px]", ok ? "tinted-ok" : "bg-canvas")}>
-      {ok ? <CircleCheck aria-hidden="true" className="mr-1 size-4.5 flex-none text-ok" /> : <Package aria-hidden="true" className="mr-1 size-4.5 flex-none text-ink-2" />}
-      {ok ? (
-        <span>
-          <b className="font-semibold text-ink tabular-nums">{`${COUNT.format(inNexus)} ${inNexus === 1 ? "package" : "packages"}`}</b> in Nexus
-        </span>
-      ) : (
-        <span>
-          <b className="font-semibold text-ink tabular-nums">{COUNT.format(inNexus)}</b>
-          {" of "}
-          <b className="font-semibold text-ink tabular-nums">{COUNT.format(total)}</b>
-          {" packages in Nexus"}
-        </span>
-      )}
-      {report.repository ? (
-        <>
-          {" "}
-          <span aria-hidden="true">·</span>{" "}
-          <span className="font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">{report.repository}</span>
-        </>
-      ) : null}
-    </p>
-  )
-}
-
-function Fact({ label, children, wide }: { label: ReactNode; children: ReactNode; wide?: boolean }) {
-  return (
-    <div className={cn("min-w-0 border-rule px-4 py-3 max-sm:border-t sm:border-l sm:first:border-l-0", wide && "sm:flex-[2_1_14rem]", !wide && "sm:flex-[1_1_7rem]")}>
-      <dt className="text-xs font-medium text-muted">{label}</dt>
-      <dd className="mt-1 text-sm text-ink [overflow-wrap:anywhere]">{children}</dd>
     </div>
   )
 }
@@ -223,22 +156,35 @@ function Integrity({ report }: { report: ImportReport }) {
             </Fact>
           ) : null}
           {report.importedBy ? (
-            <Fact label="Imported">
+            <Fact label={report.outcome === "refused" ? "Checked" : "Imported"}>
               <span className="font-semibold">{`sealift ${report.importedBy}`}</span>
             </Fact>
           ) : null}
         </dl>
-        <Checks publicKeySha256={report.checks.publicKeySha256} archiveSha256={report.archive.sha256 ?? ""} packages={{ checked: report.packages.inNexus, total: report.packages.total }} />
+        <Checks
+          publicKeySha256={report.checks.publicKeySha256}
+          archiveSha256={report.archive.sha256 ?? ""}
+          receivedSha256={report.archive.receivedSha256}
+          packages={{ checked: report.packages.inNexus, total: report.packages.total }}
+          states={report.checks}
+          cause={report.checks.refusal}
+        />
       </div>
     </Section>
   )
+}
+
+/** The report's title: the crossing's name, else the archive's file name. */
+export function reportName(report: ImportReport): string {
+  const project = report.crossing?.project
+  return project ? crossingLabel(project, report.createdAt, [report.createdAt]) : report.file
 }
 
 /**
  * An import's report, the same for every signed-in reader: who imported what and when, whether every package reached Nexus with
  * the known CVEs before and after, what stays and why, the changes, then the archive's integrity.
  */
-export function Report({ report }: { report: ImportReport; viewer?: string }) {
+export function Report({ report, viewer }: { report: ImportReport; viewer?: string }) {
   const project = report.crossing?.project
   const complete = report.outcome === "complete"
   const at = complete && report.endedAt ? report.endedAt : report.createdAt
@@ -249,7 +195,7 @@ export function Report({ report }: { report: ImportReport; viewer?: string }) {
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-[28px] font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">
-            {project ? crossingLabel(project, report.createdAt, [report.createdAt]) : <span className="font-mono text-[22px]">{report.file}</span>}
+            {project ? reportName(report) : <span className="font-mono text-[22px]">{report.file}</span>}
           </h1>
           <p className="mt-1 text-[15px] text-muted [overflow-wrap:anywhere]">
             {`${complete ? "Imported" : "Started"} ${whenWords(at)} by `}
@@ -260,9 +206,11 @@ export function Report({ report }: { report: ImportReport; viewer?: string }) {
       </div>
       <Section title="Result">
         <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">
-          <Band report={report} />
+          <ResultBand report={report} viewer={viewer} />
           {figures ? <Figures figures={figures} /> : null}
+          <ReviewAbsent review={report.review} />
         </div>
+        {report.missing.length > 0 ? <MissingPackages missing={report.missing} ecosystem={report.ecosystem} /> : null}
         {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} /> : null}
         {signed && signed.jumps.length > 0 ? <Jumps jumps={signed.jumps} /> : null}
         {signed && signed.yanked.length > 0 ? <Yanked yanked={signed.yanked} /> : null}
