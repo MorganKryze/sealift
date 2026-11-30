@@ -269,7 +269,8 @@ paths:
         matched on the ids before any record is read; the answer lists at most
         1,000 imports, newest first, and counts the others in more. It reads
         no kept review. 400 when from is not before to or they lie more than
-        32 days apart; the answer repeats neither.
+        32 days apart; the answer repeats neither. 429 while another audit
+        runs: the service reads one audit at a time.
       parameters:
         - name: from
           in: query
@@ -292,6 +293,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Audit"
+        "429":
+          description: Another audit is running
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         default:
           $ref: "#/components/responses/Problem"
 components:

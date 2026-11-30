@@ -222,3 +222,25 @@ func TestCountsADamagedRecordOfTheRange(t *testing.T) {
 		t.Errorf("audit lists %d imports with %d damaged, want 1 and 1 damaged", len(a.Imports), a.Damaged)
 	}
 }
+
+func TestAnswers429WhileAnotherAuditRunsThenServesTheNext(t *testing.T) {
+	r := newReportRig(t)
+	r.plant(t, record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published)))))
+
+	r.handlers.auditMu.Lock()
+	rec := r.get(auditPath(auditFrom, auditTo), "t")
+	r.handlers.auditMu.Unlock()
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429; body %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Errorf("Content-Type = %q, want application/problem+json", ct)
+	}
+	var p Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || p.Status != 429 || p.Detail == nil || *p.Detail != "another audit is running; try again shortly" {
+		t.Errorf("body %s, %v; want the 429 problem", rec.Body, err)
+	}
+	if got := readAudit(t, r.get(auditPath(auditFrom, auditTo), "t")); len(got.Imports) != 1 {
+		t.Errorf("the audit after the first lists %d imports, want 1", len(got.Imports))
+	}
+}

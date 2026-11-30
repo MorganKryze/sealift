@@ -151,7 +151,7 @@ export interface paths {
         };
         /**
          * List every user's imports created in a time range
-         * @description Answers any request whose token passes the check. An import belongs to the second its id names, the second it was created. The range is matched on the ids before any record is read; the answer lists at most 1,000 imports, newest first, and counts the others in more. It reads no kept review. 400 when from is not before to or they lie more than 32 days apart; the answer repeats neither.
+         * @description Answers any request whose token passes the check. An import belongs to the second its id names, the second it was created. The range is matched on the ids before any record is read; the answer lists at most 1,000 imports, newest first, and counts the others in more. It reads no kept review. 400 when from is not before to or they lie more than 32 days apart; the answer repeats neither. 429 while another audit runs: the service reads one audit at a time.
          */
         get: operations["getAudit"];
         put?: never;
@@ -897,6 +897,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Audit"];
+                };
+            };
+            /** @description Another audit is running */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             default: components["responses"]["Problem"];
