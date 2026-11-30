@@ -16,6 +16,8 @@ describe("the import client", () => {
     await importFetch("/imports/20261106T101500Z-3f9a0c1d")
     await importFetch("/imports/20261106T101500Z-3f9a0c1d/retry", { method: "POST" })
     await importFetch("/audit?from=x&to=y")
+    await importFetch("/reports/lea.martin/20261106T101500Z-3f9a0c1d")
+    await importFetch("/reports/%40ops~1/20261106T101500Z-3f9a0c1d")
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/api/me",
       "/api/archives",
@@ -23,11 +25,13 @@ describe("the import client", () => {
       "/api/imports/20261106T101500Z-3f9a0c1d",
       "/api/imports/20261106T101500Z-3f9a0c1d/retry",
       "/api/audit?from=x&to=y",
+      "/api/reports/lea.martin/20261106T101500Z-3f9a0c1d",
+      "/api/reports/%40ops~1/20261106T101500Z-3f9a0c1d",
     ])
-    for (const path of ["/projects", "/settings", "/tools", "/jobs/current/events", "/imports/../projects", "/imports/a/b", "/imports/x?y=1", "/audit", "/audit?from=x", "/audit?from=x&to=y&user=z", "/audit/../me"]) {
+    for (const path of ["/projects", "/settings", "/tools", "/jobs/current/events", "/imports/../projects", "/imports/a/b", "/imports/x?y=1", "/audit", "/audit?from=x", "/audit?from=x&to=y&user=z", "/audit/../me", "/reports/../me", "/reports/a/b/c", "/reports/a/x?y", "/reports/.lea/x", "/reports/lea/.x", "/reports/lea", "/reports//x"]) {
       await expect(importFetch(path as "/me")).rejects.toThrow("not part of the import contract")
     }
-    expect(fetchMock).toHaveBeenCalledTimes(6)
+    expect(fetchMock).toHaveBeenCalledTimes(8)
   })
 
   it("401 ends the session", async () => {

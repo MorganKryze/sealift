@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query"
 import { describe, expect, it, vi } from "vitest"
 
 import type { ReportPackage } from "../lib/outcome"
-import { followCancel, importPollInterval, importsPollInterval, retryGroups } from "./queries"
+import { followCancel, importPollInterval, importsPollInterval, reportPath, retryGroups } from "./queries"
 import type { Import, ImportList } from "./queries"
 
 const imp = (outcome: string) => ({ id: outcome, outcome }) as unknown as ImportList["imports"][number]
@@ -108,5 +108,13 @@ describe("followCancel", () => {
     const client = new QueryClient()
     client.setQueryData(["imports", "x"], {})
     await expect(followCancel(client, "x", 1)).resolves.toBeUndefined()
+  })
+})
+
+describe("report path", () => {
+  it("escapes the importer and the id so neither leaves its segment", () => {
+    expect(reportPath("lea.martin", "20261106T101500Z-3f9a0c1d")).toBe("/reports/lea.martin/20261106T101500Z-3f9a0c1d")
+    expect(reportPath("a/b", "x?y=1")).toBe("/reports/a%2Fb/x%3Fy%3D1")
+    expect(reportPath("@ops", "#x")).toBe("/reports/%40ops/%23x")
   })
 })

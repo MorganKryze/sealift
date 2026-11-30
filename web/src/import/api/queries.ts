@@ -85,11 +85,14 @@ export function reportPollInterval(report: ImportReport | undefined): number | f
   return report?.outcome === "queued" || report?.outcome === "running" ? 5000 : false
 }
 
+/** The API path of a report, the importer and the id each escaped into one segment. */
+export const reportPath = (user: string, id: string) => `/reports/${encodeURIComponent(user)}/${encodeURIComponent(id)}` as const
+
 /** The report of any user's import, by its importer and id. */
 export function useReport(user: string, id: string): UseQueryResult<ImportReport, Error> {
   return useQuery({
     queryKey: ["reports", user, id],
-    queryFn: () => importFetch<ImportReport>(`/reports/${encodeURIComponent(user)}/${encodeURIComponent(id)}`),
+    queryFn: () => importFetch<ImportReport>(reportPath(user, id)),
     refetchInterval: (query) => reportPollInterval(query.state.data),
     retry: retryOnlyTransient,
   })
