@@ -169,7 +169,7 @@ A record written by sealift 0.4.0 shows `Not recorded` for every field it lacks,
 
 ## An import's report
 
-![bob reads alice's report: 95 packages in Nexus, known CVEs 47 to 24 by severity, the CVE left with its reason, the major jump with its reason, the changes and Integrity](assets/import-report.png)
+![bob reads lea.martin's report: 1,284 packages in Nexus, known CVEs 25 to 2 by severity, the two CVEs left with a reason or kept on their major, the changes and Integrity](assets/import-report.png)
 
 Each import has a report at its own address, `/reports/<importer>/<import id>`, such as `/reports/alice/20261130T202519Z-00000000`. Any signed-in user can open it, whoever started the import. The report is read only: the import's page, its retry and its cancel stay its importer's. For the importer the breadcrumb reads Imports, the import, then Report. Any other reader finds it under Audit, and the sidebar marks the same place.
 
@@ -239,4 +239,4 @@ The same run found that Nexus 3.96.5 stores a scoped package such as `@babel/cod
 
 Not driven in this run: the clipboard of Copy details and of the comment in a real browser, and the screens after the fixes that followed the run. The unit tests and the browser gate cover them.
 
-A run on commit 3a1585a drove the report and the audit on the same gateway, signed in as `alice` and `bob`. bob opened alice's report and read the figures her signed manifest holds, while her import's own page answered him `No such import`. Both users' CSV files were identical byte for byte. The report and audit captures above come from it. Volumes written by 0.7.0 and 0.8.0 opened every report and audit row with no error, and no stored file changed.
+A run on commit 3a1585a drove the report and the audit on the same gateway, signed in as `alice` and `bob`. bob opened alice's report and read the figures her signed manifest holds, while her import's own page answered him `No such import`. Both users' CSV files were identical byte for byte. The report and audit captures above come from the browser gate's fixtures, read as `bob`. Volumes written by 0.7.0 and 0.8.0 opened every report and audit row with no error, and no stored file changed.
