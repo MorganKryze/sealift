@@ -134,6 +134,14 @@ describe("Report", () => {
     expect(within(withUnknown).getAllByRole("cell").map(text)).toEqual(["2 to 3 +1", "0 to 0 0", "0 to 0 0", "0 to 0 0", "0 to 0 0", "2 to 3 +1", "4"])
   })
 
+  it("keeps the unknown column when only the before count has unknown CVEs", () => {
+    const figures = { updated: 1, cvesBefore: [0, 1, 0, 0, 2], cvesAfter: [0, 0, 0, 0, 0], carried: 0, jumps: 0 }
+    render(<Report report={report({ review: { ...report().review, figures } })} />)
+    const table = within(block("Result")).getAllByRole("table")[0]
+    expect(within(table).getAllByRole("columnheader").map(text)).toContain("unknown")
+    expect(within(table).getAllByRole("cell").map(text)).toEqual(["3 to 0 −3", "0 to 0 0", "1 to 0 −1", "0 to 0 0", "0 to 0 0", "2 to 0 −2", "0"])
+  })
+
   it("shows the before counts and not checked together without an after count", () => {
     const figures = { updated: 17, cvesBefore: [1, 10, 11, 3, 0], carried: 1, jumps: 0 }
     render(<Report report={report({ review: { ...report().review, figures } })} />)
