@@ -287,6 +287,14 @@ describe("the audit", () => {
     expect(table().querySelector("tfoot")).toHaveClass("sticky")
   })
 
+  it("keeps each severity's total in the head on one line past a phone, so the marks share a baseline", async () => {
+    await open("/audit?month=2026-11")
+    await screen.findByRole("link", { name: "web-portal · 26 Nov" })
+    const heads = [...table().querySelectorAll("thead tr:nth-child(2) th")]
+    expect(heads).toHaveLength(4)
+    for (const th of heads) expect(th.querySelector("span.mt-1 > span")).toHaveClass("sm:whitespace-nowrap")
+  })
+
   it("puts Audit in the Offline places", async () => {
     expect(OFFLINE_PLACES.map((p) => [p.to, p.label])).toContainEqual(["/audit", "Audit"])
     expect(offlineCrumbs("/audit")).toEqual([{ label: "Audit" }])

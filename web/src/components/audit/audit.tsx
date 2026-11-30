@@ -336,7 +336,7 @@ export function AuditPage({ month, audit, readAt = 0, problem }: { month: string
                   <th key={s} scope="col" className={cn(head, "border-b border-l border-rule border-b-rule-2 px-1.5 text-right max-sm:block max-sm:border-0 max-sm:px-0 max-sm:text-left")}>
                     <SeverityMark severity={s} className="justify-end max-sm:justify-start" />
                     <span className="mt-1 block">
-                      {t.before[i] === t.after[i] ? <span className="text-[19px] leading-tight font-semibold text-ink tabular-nums">{COUNT.format(t.after[i])}</span> : <Move before={t.before[i]} after={t.after[i]} size="total" className="justify-end" />}
+                      {t.before[i] === t.after[i] ? <span className="text-[19px] leading-tight font-semibold text-ink tabular-nums sm:whitespace-nowrap">{COUNT.format(t.after[i])}</span> : <Move before={t.before[i]} after={t.after[i]} size="total" className="justify-end sm:flex-nowrap sm:whitespace-nowrap" />}
                     </span>
                   </th>
                 )
