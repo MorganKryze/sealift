@@ -391,6 +391,10 @@ func TestVersionMetaReadsTheLicenceAsTheRegistryStatesIt(t *testing.T) {
 		{"absent", `{}`, ""},
 		{"null", `{"license": null}`, ""},
 		{"a number", `{"license": 3}`, ""},
+		{"the legacy licenses array", `{"licenses": [{"type": "MIT", "url": "u"}, {"type": "Apache-2.0"}]}`, "MIT OR Apache-2.0"},
+		{"an array under license", `{"license": ["MIT", {"type": "ISC"}]}`, "MIT OR ISC"},
+		{"an array of one", `{"licenses": [{"type": "BSD-3-Clause"}]}`, "BSD-3-Clause"},
+		{"an empty array", `{"licenses": []}`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

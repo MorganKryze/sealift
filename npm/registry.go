@@ -52,6 +52,7 @@ type VersionMeta struct {
 	Scripts          map[string]json.RawMessage `json:"scripts"`
 	PeerDependencies map[string]string          `json:"peerDependencies"`
 	License          json.RawMessage            `json:"license"`
+	Licenses         json.RawMessage            `json:"licenses"`
 	NPMUser          struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
@@ -72,20 +73,39 @@ func (v VersionMeta) HasInstallScript() bool {
 	return false
 }
 
-// Licence returns the licence the version states: the string, or the type
-// of the old {type, url} object. It returns "" when the version states none.
+// Licence returns the licence the version states: the string, the type
+// of the old {type, url} object, or the ids of an array under license or
+// the legacy licenses joined with OR. It returns "" when the version
+// states none.
 func (v VersionMeta) Licence() string {
+	if s := licenceOf(v.License); s != "" {
+		return s
+	}
+	return licenceOf(v.Licenses)
+}
+
+func licenceOf(raw json.RawMessage) string {
 	var s string
-	if json.Unmarshal(v.License, &s) == nil {
+	if json.Unmarshal(raw, &s) == nil {
 		return s
 	}
 	var old struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(v.License, &old) == nil {
+	if json.Unmarshal(raw, &old) == nil {
 		return old.Type
 	}
-	return ""
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return ""
+	}
+	var ids []string
+	for _, item := range list {
+		if id := licenceOf(item); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, " OR ")
 }
 
 // HasProvenance reports whether the registry lists attestations for the version.
