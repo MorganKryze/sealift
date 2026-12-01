@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MorganKryze/sealift/internal/jobs"
 )
 
 func postAdd(t *testing.T, srv *httptest.Server, body string) (int, map[string]any) {
@@ -96,5 +98,30 @@ func TestQueueAddToAProjectAnswersItsEarlierCrossingsAndExports(t *testing.T) {
 	}
 	if first, _ := analyses[0].(map[string]any); first["state"] != "queued" {
 		t.Errorf("first analysis = %v, want the queued add", first)
+	}
+}
+
+func TestQueueAddAnswers409WhileTheProjectIsBusy(t *testing.T) {
+	q := jobs.NewQueue(nil)
+	h := newTestHandlers(t, q)
+	t.Cleanup(q.Close)
+	srv := httptest.NewServer(Routes(h, testStatic()))
+	t.Cleanup(srv.Close)
+	hold := holdJob{started: make(chan struct{}), release: make(chan struct{})}
+	if _, err := q.Submit(hold); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-hold.started
+	defer close(hold.release)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Service.QueueAnalysis(p.ID); err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	status, body := postAdd(t, srv, `{"ecosystem":"npm","project":"`+p.ID+`","packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d (%v), want 409", status, body)
 	}
 }
