@@ -727,3 +727,28 @@ func TestAddRefusesAPinOrAMoveTheAgeRuleDoesNotAccept(t *testing.T) {
 		t.Errorf("uv ran %d times, want none for a refused pin", len(calls))
 	}
 }
+
+func TestAddRecordsEveryPeerConflictItsVersionsCarryWhateverCheckOffered(t *testing.T) {
+	f, p := reactShop(t)
+	for _, c := range []struct {
+		add  AddRequest
+		want PeerConflict
+	}{
+		{
+			AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"drei", "10.0.0"}, {"three", "0.160.0"}}},
+			PeerConflict{Dependency: "drei", Version: "10.0.0", Peer: "react", Range: "^19.0.0", ProjectVersion: "18.3.1", Accepting: "9.1.0"},
+		},
+		{
+			AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"react-dom", "19.0.0"}}},
+			PeerConflict{Dependency: "react-dom", Version: "19.0.0", Peer: "react", Range: "^19.0.0", ProjectVersion: "18.3.1", Accepting: "18.3.1"},
+		},
+	} {
+		_, info := queueAdd(t, f, c.add)
+		r := resultOf(t, info)
+		got, _ := json.Marshal(r.Add.Peers)
+		want, _ := json.Marshal([]PeerConflict{c.want})
+		if string(got) != string(want) {
+			t.Errorf("peers = %s, want %s", got, want)
+		}
+	}
+}

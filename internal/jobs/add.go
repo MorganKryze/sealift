@@ -1029,21 +1029,24 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			added.Publisher = Publisher{State: "named", Name: name}
 		}
 		result.Packages = append(result.Packages, added)
+	}
+	// Each conflict the sent versions carry is recorded, whatever Check
+	// offered: the server does not trust the client to have taken the
+	// accepting version or the moves.
+	for _, pin := range slices.Concat(r.a.Add.Packages, r.a.Add.Moves) {
+		pk := tb.packuments[pin.Name]
 		for _, peer := range sortedKeys(pk.Versions[pin.Version].PeerDependencies) {
 			rng := pk.Versions[pin.Version].PeerDependencies[peer]
 			held, ok := afterVersions[peer]
 			if !ok || satisfies(rng, held) {
 				continue
 			}
-			tb.pin = pin
 			c := PeerConflict{Dependency: pin.Name, Version: pin.Version, Peer: peer, Range: cleanText(rng, maxPeerRange), ProjectVersion: held}
 			c.Accepting = tb.newestAccepted(pk, func(_ string, m npm.VersionMeta) bool {
 				r, named := m.PeerDependencies[peer]
 				return !named || satisfies(r, held)
 			})
-			if c.Accepting == "" {
-				result.Peers = append(result.Peers, c)
-			}
+			result.Peers = append(result.Peers, c)
 		}
 	}
 	via := map[string]string{}
