@@ -310,6 +310,13 @@ describe("a stopped analysis", () => {
     await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID))
   })
 
+  it("says the package.json is kept once when a restart stopped the analysis", () => {
+    const { container } = renderScreen(analysisIn("failed", { failure: undefined }))
+
+    expect(screen.getByRole("heading", { level: 1, name: "Analysis stopped" })).toBeInTheDocument()
+    expect(container.textContent?.split("Your package.json is kept.").length).toBe(2)
+  })
+
   it("offers Start again after an interruption", () => {
     renderScreen(analysisIn("interrupted"))
 

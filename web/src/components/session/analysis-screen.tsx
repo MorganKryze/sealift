@@ -298,14 +298,16 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
   const cancel = (words: Pick<CancelWords, "lost" | "keep">): CancelWords => ({ label: "Cancel", confirm: "Cancel analysis", onConfirm: cancelRun, ...words })
 
   const ranFor = events.steps.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)
-  const kept =
+  // A cause whose own words say the files are kept leaves them out of the line above it.
+  const keptLine = (withFiles: boolean) =>
     ranFor > 0 ? (
       <>
-        After <span className="figure text-ink">{elapsed(ranFor)}</span>. {files}
+        After <span className="figure text-ink">{elapsed(ranFor)}</span>.{withFiles ? ` ${files}` : null}
       </>
-    ) : (
+    ) : withFiles ? (
       files
-    )
+    ) : undefined
+  const kept = keptLine(true)
 
   const replace = (primary: boolean) => (
     <Button asChild size="page" variant={primary ? "default" : "outline"}>
@@ -400,7 +402,7 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
         projectId={projectId}
         analysisId={analysis.id}
         heading="Analysis stopped"
-        sub={kept}
+        sub={keptLine(cause.diagnosis !== files)}
         cause={cause}
         tone="failure"
         actions={cause.action === "replace" ? replace(true) : again("Retry")}
