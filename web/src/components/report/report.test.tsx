@@ -361,6 +361,26 @@ describe("Report", () => {
     expect(all).toHaveAttribute("aria-expanded", "true")
   })
 
+  it("lists a hidden package brought by a moved dependency under its own via after the named ones", () => {
+    const jumps = [{ family: "React 19", packages: [{ name: "react-dom", from: "18.3.1", to: "19.1.0" }], reason: REASON }]
+    const added = [
+      { name: "chart-kit", version: "1.0.0" },
+      { name: "scheduler", version: "0.26.0", via: "react-dom" },
+      { name: "chart-core", version: "1.0.0", via: "chart-kit" },
+      { name: "tslib", version: "2.8.1", via: "package-01" },
+      { name: "date-fns", version: "4.1.0" },
+    ]
+    render(<Report report={report({ review: { ...report().review, signed: signed({ added, jumps }) } })} />)
+    const region = block("Packages added")
+    expect(within(region).getByRole("heading", { name: "2 packages added" })).toBeInTheDocument()
+    expect(within(region).getByText("and 3 hidden packages")).toBeInTheDocument()
+    const rows = within(within(region).getByRole("table")).getAllByRole("row").map((r) => [...r.children].map(text).join(" "))
+    expect(rows).toEqual([
+      "Package Version", "chart-kit 1.0.0", "via chart-kit · 1 package", "chart-core 1.0.0", "date-fns 4.1.0",
+      "via react-dom · 1 package", "scheduler 0.26.0", "via package-01 · 1 package", "tslib 2.8.1",
+    ])
+  })
+
   it("shows each peer conflict with its reason in full", () => {
     const long = (n: number) => `${n} ${"p".repeat(298)}`
     const peers: NonNullable<Signed["peers"]> = [
