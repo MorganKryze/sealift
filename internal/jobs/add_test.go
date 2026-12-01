@@ -488,6 +488,22 @@ func TestSetStartsAddToAProjectFromItsLatestCrossingAnAddIncluded(t *testing.T) 
 	}
 }
 
+func TestSetReadsWhatAnNpmProjectHoldsFromItsLatestSealedCrossing(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", nil, "lodash@4.17.21", "react@18.3.1")
+	crossing(t, p, "20260403T100000Z", &Add{Packages: zod()}, "lodash@4.17.21", "react@18.3.1", "zod@3.23.8", "tiny@1.0.0")
+	if err := os.RemoveAll(filepath.Join(p.Dir, "exports", "20260403T100000Z")); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if !set.Resolved["react@18.3.1"] || set.Resolved["zod@3.23.8"] || set.Resolved["tiny@1.0.0"] {
+		t.Errorf("resolved = %v, want the sealed crossing's: the unexported add never crossed", set.Resolved)
+	}
+}
+
 func TestSetOfAnUpdateAfterAnAddKeepsTheAddedPackages(t *testing.T) {
 	f, p := reactShop(t)
 	crossing(t, p, "20260402T100000Z", &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}}, "zod@3.23.8")

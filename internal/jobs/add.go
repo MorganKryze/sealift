@@ -148,8 +148,8 @@ func (s *Service) addPipTarget() store.PipTarget {
 
 // projectSet is the set of p's latest crossing, which an add to p and an
 // update of p start from: its stored files, with the packages and moves
-// of each done add, oldest first; and the packages its latest done
-// analysis resolved (npm) or its latest sealed crossing holds (pip). Replace files makes a new project, so its set starts
+// of each done add, oldest first; and the packages its latest sealed
+// crossing holds. Replace files makes a new project, so its set starts
 // from the new files. Reading it changes no stored file.
 func (s *Service) projectSet(p store.Project) (Set, error) {
 	return s.readSet(p, true)
@@ -252,14 +252,21 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			}
 		}
 		set.Resolved = resolved
-	} else if latest != nil && withResolved {
-		resolved, err := s.resolvedSet(p, *latest)
+	} else if withResolved {
+		// What an unexported add resolved never crossed: npm's held
+		// keys come from the latest sealed crossing too.
+		crossing, err := s.latestSealed(p, infos)
 		if err != nil {
-			// Unread, every package of the add shows as new.
-			slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "analysis", latest.ID, "error", err)
-			resolved = map[string]bool{}
+			slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "error", err)
+		} else if crossing != nil {
+			resolved, err := s.resolvedSet(p, *crossing)
+			if err != nil {
+				// Unread, every package of the add shows as new.
+				slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "analysis", crossing.ID, "error", err)
+				resolved = map[string]bool{}
+			}
+			set.Resolved = resolved
 		}
-		set.Resolved = resolved
 	}
 	return set, nil
 }
@@ -1455,4 +1462,29 @@ func addSelectionProblem(r Result, sel map[string][]string) error {
 		return &ErrInvalidSelection{Bad: bad}
 	}
 	return nil
+}
+
+// latestSealed is the done analysis of p, among infos, with the newest
+// done export, or nil when p never crossed.
+func (s *Service) latestSealed(p store.Project, infos []store.AnalysisInfo) (*store.AnalysisInfo, error) {
+	exports, err := s.store.Exports(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	done := map[string]*store.AnalysisInfo{}
+	for i := range infos {
+		if infos[i].State == store.Done {
+			done[infos[i].ID] = &infos[i]
+		}
+	}
+	var newest *store.ExportInfo
+	for i, e := range exports {
+		if e.State == store.Done && done[e.AnalysisID] != nil && (newest == nil || e.CreatedAt.After(newest.CreatedAt) || e.CreatedAt.Equal(newest.CreatedAt) && e.ID > newest.ID) {
+			newest = &exports[i]
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	return done[newest.AnalysisID], nil
 }
