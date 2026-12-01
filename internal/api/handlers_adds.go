@@ -34,6 +34,9 @@ func (h *Handlers) QueueAdd(_ context.Context, req QueueAddRequestObject) (Queue
 		return QueueAdddefaultApplicationProblemPlusJSONResponse(autoProblem("queue an add", err)), nil
 	}
 	analyses, exports := []store.AnalysisInfo{info}, []store.ExportInfo(nil)
+	if h.afterQueueAdd != nil {
+		h.afterQueueAdd(project.ID, info.ID)
+	}
 	if in.ProjectID != "" {
 		// The add is queued: a read that fails here answers it alone.
 		earlier, aerr := h.Store.Analyses(project.ID)

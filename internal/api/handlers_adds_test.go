@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
 )
@@ -160,5 +161,32 @@ func TestQueueAnalysisWithRetryQueuesTheStoppedAddAgain(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if add, _ := out["add"].(map[string]any); resp.StatusCode != http.StatusAccepted || add == nil {
 		t.Fatalf("answer = %d %v, want 202 with the add queued again", resp.StatusCode, out)
+	}
+}
+
+func TestQueueAddListsAnAddThatEndedBeforeTheReadOnce(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.afterQueueAdd = func(projectID, id string) {
+		for {
+			if _, _, live := h.Service.LiveState(projectID, "analysis", id); !live {
+				if _, err := h.Store.AnalysisInfo(projectID, id); err == nil {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	status, body := postAdd(t, srv, `{"ecosystem":"npm","project":"`+p.ID+`","packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d (%v), want 201", status, body)
+	}
+	project, _ := body["project"].(map[string]any)
+	analyses, _ := project["analyses"].([]any)
+	if first, _ := analyses[0].(map[string]any); len(analyses) != 1 || first["state"] != "queued" {
+		t.Fatalf("analyses = %v, want the add once, as queued", analyses)
 	}
 }

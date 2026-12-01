@@ -37,6 +37,10 @@ type Handlers struct {
 	// Policy is the deployment's policy: the default targets, the limits
 	// and the brand.
 	Policy policy.Policy
+
+	// afterQueueAdd, when set, runs once QueueAdd has queued an add and
+	// before the project's crossings are read.
+	afterQueueAdd func(projectID, analysisID string)
 }
 
 // problemBody is the shape every operation's default response carries.
