@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -195,6 +196,7 @@ func reactShop(t *testing.T) (*treeFixture, store.Project) {
 		"drei": packumentJSON("drei",
 			release{"9.1.0", oldDate, "pmndrs", map[string]string{"react": "^18.0.0", "three": ">=0.150.0"}},
 			release{"9.2.0", youngDate, "pmndrs", map[string]string{"react": "^18.0.0", "three": ">=0.150.0"}},
+			release{"9.3.0-rc.1", oldDate, "pmndrs", map[string]string{"react": "^18.0.0", "three": ">=0.150.0"}},
 			release{"10.0.0", "2025-06-01T00:00:00Z", "pmndrs", map[string]string{"react": "^19.0.0", "three": ">=0.150.0"}}),
 		"react": packumentJSON("react",
 			release{"18.3.1", oldDate, "react-bot", nil},
@@ -214,6 +216,7 @@ func reactShop(t *testing.T) (*treeFixture, store.Project) {
 		"loose-envify": packumentJSON("loose-envify", release{"1.4.0", oldDate, "zertosh", nil}),
 		"zod":          packumentJSON("zod", release{"3.23.8", oldDate, "colinhacks", nil}),
 		"fiber":        packumentJSON("fiber", release{"1.0.0", oldDate, "pmndrs", map[string]string{"react": "^19.0.0"}}),
+		"wild":         packumentJSON("wild", release{"1.0.0", oldDate, "wild-author", map[string]string{"react": "^19.0.0 \x1b[2J" + strings.Repeat("x", 300)}}),
 	}
 	f := newTreeFixture(t, docs, nil)
 	f.ready(t)
@@ -894,5 +897,62 @@ func TestAddAnalysesAPipAddWithTheEarlierAddsAndWhatItBrings(t *testing.T) {
 	calls := f.uv.Calls()
 	if len(calls) != 1 || !strings.Contains(string(calls[0].Requirements), "idna==3.7") || !strings.Contains(string(calls[0].Requirements), "certifi==2024.2.2") {
 		t.Fatalf("uv requirements = %q, want the earlier add's idna and certifi", calls)
+	}
+}
+
+func TestTreeListsAtMost500CVEs(t *testing.T) {
+	f, p := reactShop(t)
+	findings := make([]fakeFinding, 501)
+	for i := range findings {
+		findings[i] = fakeFinding{id: fmt.Sprintf("CVE-2026-%d", 1000+i), severity: "LOW"}
+	}
+	f.trivy.db = map[string][]fakeFinding{"tiny@2.0.0": findings}
+	got := lookupTree(t, f, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "drei"})
+	if len(got.Tree.CVEs) != 500 {
+		t.Fatalf("cves = %d, want the bound of 500", len(got.Tree.CVEs))
+	}
+}
+
+func TestTreeReadsTheFactsOfAtMost200HiddenPackages(t *testing.T) {
+	docs := map[string]string{"big": packumentJSON("big", release{"1.0.0", oldDate, "big-author", nil})}
+	var tree []string
+	for i := range 201 {
+		name := fmt.Sprintf("h%03d", i)
+		docs[name] = packumentJSON(name, release{"1.0.0", oldDate, "hidden-author", nil})
+		tree = append(tree, name+"@1.0.0")
+	}
+	f := newTreeFixture(t, docs, nil)
+	f.ready(t)
+	f.pnpm.trees = map[string][]string{"big@1.0.0": tree}
+	got := lookupTree(t, f, LookupRequest{Ecosystem: store.NPM, Name: "big"})
+	if len(got.Tree.Hidden) != 201 {
+		t.Fatalf("hidden = %d, want 201", len(got.Tree.Hidden))
+	}
+	last, bound := got.Tree.Hidden[200], got.Tree.Hidden[199]
+	if bound.Published != oldDate || bound.Publisher.Name != "hidden-author" {
+		t.Errorf("the 200th hidden package = %+v, want its facts", bound)
+	}
+	if last.Published != "" || last.Publisher.State != notAvailable {
+		t.Errorf("the 201st hidden package = %+v, want its facts not read", last)
+	}
+}
+
+func TestPeerConflictKeepsItsRangePrintableAndCut(t *testing.T) {
+	f, p := reactShop(t)
+	got := lookupTree(t, f, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "wild"})
+	if len(got.Tree.Peers) != 1 {
+		t.Fatalf("peers = %+v, want wild's conflict with react", got.Tree.Peers)
+	}
+	rng, raw := got.Tree.Peers[0].Range, "^19.0.0 \x1b[2J"+strings.Repeat("x", 300)
+	if strings.ContainsRune(rng, 0x1b) || rng != cleanText(raw, maxPeerRange) || utf8.RuneCountInString(rng) >= utf8.RuneCountInString(raw) {
+		t.Fatalf("range = %q (%d runes), want it printable and cut at %d", rng, utf8.RuneCountInString(rng), maxPeerRange)
+	}
+}
+
+func TestPeerOffersNoPreReleaseTheDeveloperDidNotName(t *testing.T) {
+	f, p := reactShop(t)
+	got := lookupTree(t, f, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "drei"})
+	if len(got.Tree.Peers) != 1 || got.Tree.Peers[0].Accepting != "9.1.0" {
+		t.Fatalf("peers = %+v, want 9.1.0 accepting react 18, past 9.3.0-rc.1", got.Tree.Peers)
 	}
 }
