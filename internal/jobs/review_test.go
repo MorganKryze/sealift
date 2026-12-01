@@ -1157,6 +1157,9 @@ func TestCheckReasonsAsksNothingForAPeerConflictOfAVersionTheSelectionLeavesOut(
 	// 12.2.0 only.
 	r.Dependencies[0].Candidates = append(r.Dependencies[0].Candidates, Candidate{Version: "12.2.0", CVEs: []CVE{}})
 	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-beautiful-dnd", Version: "12.2.0", Peer: "react-dom", Range: "^16.8.5 || ^17.0.0", ProjectVersion: "19.1.0"})
+	// The hidden css-box-model ships with whichever version is taken, and
+	// its CVE would ask too; this test reads the peers alone.
+	r.Add.Packages = slices.DeleteFunc(r.Add.Packages, func(p AddedPackage) bool { return p.Via != "" })
 	sel := map[string][]string{"react-beautiful-dnd": {"12.2.0"}}
 	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}
 	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
@@ -1541,5 +1544,35 @@ func TestReviewOfSignsANamedPackageOnlyAtTheVersionTheSelectionTakes(t *testing.
 	}
 	if len(got.Added) != 2 {
 		t.Errorf("added = %+v, want react-beautiful-dnd and css-box-model", got.Added)
+	}
+}
+
+// combinedOnlyResult is an add of zod whose combined resolve alone places
+// stray, with a CVE no version fixes that zod's probe never scanned.
+func combinedOnlyResult() Result {
+	return Result{
+		Dependencies: []DependencyResult{{
+			Name: "zod", Best: "3.23.8", CVEs: []CVE{},
+			Candidates: []Candidate{{Version: "3.23.8", CVEs: []CVE{}}},
+		}},
+		Add: &AddResult{Packages: []AddedPackage{
+			{Name: "zod", Version: "3.23.8", CVEs: []CVE{}},
+			{Name: "stray", Version: "1.0.0", Via: "zod", CVEs: []CVE{{ID: "CVE-2026-77", Severity: "HIGH", Package: "stray@1.0.0"}}},
+		}, Peers: []PeerConflict{}},
+	}
+}
+
+func TestAddAsksAReasonForACVEOnAPackageOnlyTheCombinedResolvePlaces(t *testing.T) {
+	r, sel := combinedOnlyResult(), map[string][]string{"zod": {"3.23.8"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2026-77, which no version fixes, and needs a reason"})
+	refuse := askReasons()
+	refuse.CVEWithoutFix = policy.Refuse
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("Unused path.", "zod")), refuse),
+		[]string{"review.cveWithoutFix is refuse: zod 3.23.8 keeps CVE-2026-77, which no version fixes, and cannot cross"})
+	got := ReviewOf(r, request(sel, cveReason("Unused path.", "zod")), nil)
+	want := archive.ReviewCVE{Dependency: "zod", Version: "3.23.8", ID: "CVE-2026-77", Severity: "HIGH", Package: "stray", Reason: "Unused path."}
+	if !slices.Contains(got.Left, want) {
+		t.Errorf("left = %+v, want %+v", got.Left, want)
 	}
 }
