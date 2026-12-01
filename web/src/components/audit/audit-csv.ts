@@ -150,7 +150,7 @@ function rfc3339(at: string, timeZone: string): string {
 function itemLine(item: Carried): string {
   if (item.kind === "cve") return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
   if (item.kind === "jump") return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
-  if (item.kind === "peer") return `peer conflict ${item.subject}: ${item.reason}`
+  if (item.kind === "peer") return item.peer ? `Peer conflict in ${item.subject} (${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}): ${item.reason}` : `Peer conflict in ${item.subject}: ${item.reason}`
   return `Yanked release ${item.subject}: ${item.reason}`
 }
 

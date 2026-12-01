@@ -202,7 +202,7 @@ describe("a carried peer conflict", () => {
     const r = row()
     r.review.carried = [peerItem()]
     const cells = parse(csv([r]).text)[1]
-    expect(cells.at(-1)?.value).toBe(`peer conflict react-beautiful-dnd@13.1.1: ${PEER_REASON}`)
+    expect(cells.at(-1)?.value).toBe(`Peer conflict in react-beautiful-dnd@13.1.1 (react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0): ${PEER_REASON}`)
     expect(parse(csv([r]).text)[2].at(-1)?.value).toBe("1 peer conflict")
   })
 
@@ -213,7 +213,7 @@ describe("a carried peer conflict", () => {
     r.review.carriedMore = 3
     const lines = (parse(csv([r]).text)[1].at(-1)?.value ?? "").split("\n")
     expect(lines).toHaveLength(51)
-    expect(lines[49]).toBe(`peer conflict react-beautiful-dnd@13.1.1: ${PEER_REASON}`)
+    expect(lines[49]).toBe(`Peer conflict in react-beautiful-dnd@13.1.1 (react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0): ${PEER_REASON}`)
     expect(lines[50]).toBe("and 3 more, listed on the report")
     expect(carriedWords(r)).toBe("49 known CVEs, 1 peer conflict, and 3 more carried items")
   })
