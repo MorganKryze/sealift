@@ -102,6 +102,10 @@ type Service struct {
 	// Review holds the policy's review rules, copied into each analysis
 	// the Service queues. Set it before the first one.
 	Review policy.Review
+	// PipTarget is the policy's pip target, which a pip add with no
+	// project resolves for; the zero value takes store.DefaultPipTarget.
+	// Set it before the first add or lookup.
+	PipTarget store.PipTarget
 
 	mu          sync.Mutex
 	uv          runner.Uv   // nil until SetPip

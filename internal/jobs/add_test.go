@@ -752,3 +752,24 @@ func TestAddRecordsEveryPeerConflictItsVersionsCarryWhateverCheckOffered(t *test
 		}
 	}
 }
+
+func TestAddWithNoProjectTakesTheDeploymentsPipTarget(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: oldDate}}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	target := store.PipTarget{Python: "3.12.4", OS: "linux", CPU: "x86_64", Glibc: "2.36", UvVer: "0.13.8"}
+	f.svc.PipTarget = target
+	uvDir := filepath.Join(f.st.Root(), "tools", "uv")
+	if err := os.Rename(filepath.Join(uvDir, store.DefaultPipTarget.UvVer), filepath.Join(uvDir, target.UvVer)); err != nil {
+		t.Fatal(err)
+	}
+	f.uv.set = []runner.Resolved{{Name: "demo", Version: "1.0"}}
+	lookupTree(t, f, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if calls := f.uv.Calls(); len(calls) != 1 || calls[0].Target != target {
+		t.Fatalf("uv calls = %+v, want one for the deployment's target %+v", calls, target)
+	}
+	p, _ := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
+	if p.PipTarget != target {
+		t.Fatalf("the add's project targets %+v, want %+v", p.PipTarget, target)
+	}
+}

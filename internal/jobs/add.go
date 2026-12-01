@@ -125,7 +125,15 @@ type Set struct {
 
 // emptySet is the set of an add with no project.
 func (s *Service) emptySet(eco store.Ecosystem) Set {
-	return Set{Ecosystem: eco, Versions: map[string]string{}, Resolved: map[string]bool{}, target: s.store.Settings().Target, pipTarget: store.DefaultPipTarget}
+	return Set{Ecosystem: eco, Versions: map[string]string{}, Resolved: map[string]bool{}, target: s.store.Settings().Target, pipTarget: s.addPipTarget()}
+}
+
+// addPipTarget is the pip target of an add with no project.
+func (s *Service) addPipTarget() store.PipTarget {
+	if s.PipTarget == (store.PipTarget{}) {
+		return store.DefaultPipTarget
+	}
+	return s.PipTarget
 }
 
 // projectSet is the set an add to p starts from: its stored file, with
@@ -752,7 +760,7 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	case req.Ecosystem == store.Pip && !pipReady && req.ProjectID == "":
 		err = errors.New("jobs: this server is not set up to analyse pip projects")
 	case req.ProjectID == "" && req.Ecosystem == store.Pip:
-		project, err = s.store.CreatePipProject(addName(req.Packages), []store.RequirementsFile{{Name: "requirements.txt", Data: []byte{}}}, store.DefaultPipTarget)
+		project, err = s.store.CreatePipProject(addName(req.Packages), []store.RequirementsFile{{Name: "requirements.txt", Data: []byte{}}}, s.addPipTarget())
 	case req.ProjectID == "":
 		project, err = s.store.CreateProject(addName(req.Packages), []byte(`{"name":"add","private":true,"dependencies":{}}`))
 	case len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID):
