@@ -121,6 +121,9 @@ func carriedBytes(items []Carried) int {
 		for _, id := range c.IDs {
 			n += 16 + len(id)
 		}
+		if p := c.Peer; p != nil {
+			n += 48 + len(p.Name) + len(p.Range) + len(p.ProjectVersion)
+		}
 	}
 	return n
 }

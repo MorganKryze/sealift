@@ -137,3 +137,33 @@ func TestKeepsTheAnswerUnder4MiB(t *testing.T) {
 		t.Errorf("answer carries %d bytes, want just under 4194304", total)
 	}
 }
+
+func TestCountsACarriedPeerConflictsPeerInsideTheRowsBytes(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	noon := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	carried := make([]Carried, 60)
+	for i := range carried {
+		carried[i] = Carried{
+			Kind: carriedPeer, Subject: fmt.Sprintf("dep-%04d@1.0.0", i), Reason: strings.Repeat("r", 300),
+			Peer: &CarriedPeer{Name: strings.Repeat("p", 214), Range: strings.Repeat("^", 256), ProjectVersion: strings.Repeat("1", 64)},
+		}
+	}
+	plantCarrying(t, root, "alice", idAt(noon, 0), carried)
+
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	got := imps[0].Kept.Carried
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || len(b) > maxAuditRowBytes {
+		t.Errorf("row carries %d items in %d bytes, want at most %d", len(got), len(b), maxAuditRowBytes)
+	}
+	if len(got)+imps[0].CarriedMore != 60 {
+		t.Errorf("carries %d and %d more, want 60 in all", len(got), imps[0].CarriedMore)
+	}
+}
