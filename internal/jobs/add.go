@@ -58,9 +58,13 @@ type Add struct {
 // AddedPackage is a package an add brings: one it names, or a hidden one
 // that Via brings.
 type AddedPackage struct {
-	Name      string    `json:"name"`
-	Version   string    `json:"version"`
-	Via       string    `json:"via,omitempty"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Via     string `json:"via,omitempty"`
+	// Vias is each package whose own resolution holds it, moves first,
+	// then named packages in request order: the export signs it under
+	// the first one its selection takes.
+	Vias      []string  `json:"vias,omitempty"`
 	Published string    `json:"published,omitempty"` // RFC 3339 in UTC, empty when not read
 	Publisher Publisher `json:"publisher"`
 	CVEs      []CVE     `json:"cves"`
@@ -1242,12 +1246,15 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 	}
 	// A move comes first: an added package's probe holds the moved
 	// version as its peer, so it holds what the move brings too.
-	via := map[string]string{}
+	via, vias := map[string]string{}, map[string][]string{}
 	for _, pin := range slices.Concat(r.a.Add.Moves, r.a.Add.Packages) {
 		for _, o := range groupOutcomesByDep(outcomes)[pin.Name] {
 			for _, p := range o.pkgs {
 				if _, ok := via[p.Key()]; !ok {
 					via[p.Key()] = pin.Name
+				}
+				if !slices.Contains(vias[p.Key()], pin.Name) {
+					vias[p.Key()] = append(vias[p.Key()], pin.Name)
 				}
 			}
 		}
@@ -1271,7 +1278,7 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			if !ok {
 				by = first
 			}
-			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: by, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
+			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: by, Vias: vias[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
 	}
 	// A probe may take a version the combined resolve dedupes away; the
@@ -1281,7 +1288,7 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			continue
 		}
 		name := key[:strings.LastIndex(key, "@")]
-		result.Packages = append(result.Packages, AddedPackage{Name: name, Version: key[len(name)+1:], Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(probeIndex, []string{key}))})
+		result.Packages = append(result.Packages, AddedPackage{Name: name, Version: key[len(name)+1:], Via: via[key], Vias: vias[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(probeIndex, []string{key}))})
 	}
 	result.Held = heldKeys(beforeKeys, r.result.Dependencies)
 	r.result.Add = result
@@ -1382,8 +1389,8 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 			result.Packages = append(result.Packages, pkg)
 		} else {
 			pkg.Via = first
-			if v, ok := r.vias[key]; ok {
-				pkg.Via = v
+			if v := r.vias[key]; len(v) > 0 {
+				pkg.Via, pkg.Vias = v[0], v
 			}
 			hidden = append(hidden, pkg)
 		}
@@ -1419,24 +1426,39 @@ func heldKeys(before map[string]bool, deps []DependencyResult) []string {
 }
 
 // addedOf lists what an add's selection signs: each package the add names
-// at a version the selection takes, and each hidden one whose via is
-// still taken. A package left out takes the hidden ones it brings with
-// it. A hidden package another taken package also brings still leaves
-// with it: the add records one via per package. A package with no via
-// the selection does not take, as a hidden one an analysis recorded
-// without its via, is never signed as named.
+// at a version the selection takes, and each hidden one under the via
+// viaOf resolves from the selection. A hidden package no taken package
+// needs stays out. A package with no via the selection does not take, as
+// a hidden one an analysis recorded without its via, is never signed as
+// named.
 func addedOf(add *AddResult, selection map[string][]string) []archive.ReviewAdded {
 	var out []archive.ReviewAdded
 	for _, p := range add.Packages {
-		taken := len(selection[p.Via]) > 0
-		if p.Via == "" {
+		via, taken := viaOf(p, selection)
+		if p.Via == "" && len(p.Vias) == 0 {
 			taken = slices.Contains(selection[p.Name], p.Version)
 		}
 		if taken {
-			out = append(out, archive.ReviewAdded{Name: p.Name, Version: p.Version, Via: p.Via})
+			out = append(out, archive.ReviewAdded{Name: p.Name, Version: p.Version, Via: via})
 		}
 	}
 	return out
+}
+
+// viaOf is the package a hidden one ships under for selection: the first
+// of its vias the selection takes, so a package a taken probe needs never
+// leaves with a package left out. An analysis written before vias falls
+// back to its one via. False when no taken package needs it.
+func viaOf(p AddedPackage, selection map[string][]string) (string, bool) {
+	if len(p.Vias) == 0 {
+		return p.Via, p.Via != "" && len(selection[p.Via]) > 0
+	}
+	for _, v := range p.Vias {
+		if len(selection[v]) > 0 {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // addSelectionProblem refuses a selection of an add that names a package

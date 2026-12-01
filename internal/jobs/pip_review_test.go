@@ -470,3 +470,13 @@ func TestPipAddAsksAReasonForACVEOnAHiddenPackageItShips(t *testing.T) {
 		t.Errorf("left = %+v, want anyio's CVE with its reason", left)
 	}
 }
+
+func TestPipAddSignsAPackageTwoProbesShareUnderTheFirstThatHoldsIt(t *testing.T) {
+	add := &AddResult{Packages: []AddedPackage{
+		{Name: "httpx", Version: "0.28.1"}, {Name: "starlette", Version: "0.41.0"},
+		{Name: "anyio", Version: "4.7.0", Via: "httpx", Vias: []string{"HTTPX", "starlette"}},
+	}}
+	if got := pipAddedOf(add); !slices.Contains(got, archive.ReviewAdded{Name: "anyio", Version: "4.7.0", Via: "httpx"}) {
+		t.Errorf("added = %+v, want anyio signed under httpx", got)
+	}
+}

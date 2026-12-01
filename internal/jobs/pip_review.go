@@ -344,6 +344,9 @@ func pipAddedOf(add *AddResult) []archive.ReviewAdded {
 		if p.Via != "" {
 			normalized.Packages[i].Via = pip.Normalize(p.Via)
 		}
+		for _, v := range p.Vias {
+			normalized.Packages[i].Vias = append(normalized.Packages[i].Vias, pip.Normalize(v))
+		}
 		all[name] = append(all[name], p.Version)
 	}
 	return addedOf(normalized, all)

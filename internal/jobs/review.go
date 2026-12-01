@@ -139,7 +139,7 @@ func addAsked(r Result, req ExportRequest) []asked {
 				a.jumps = append(a.jumps, v)
 			}
 			h := held{version: v}
-			for _, cve := range slices.Concat(c.CVEs, hiddenCVEs(r.Add, d.Name, c.CVEs)) {
+			for _, cve := range slices.Concat(c.CVEs, hiddenCVEs(r.Add, req.Selection, d.Name, c.CVEs)) {
 				if projectHeld[cve.Package] && cve.Package != d.Name+"@"+v {
 					if withoutFix(cve) && !slices.Contains(h.heldNoFix, cve.ID) {
 						h.heldNoFix = append(h.heldNoFix, cve.ID)
@@ -166,14 +166,14 @@ func addAsked(r Result, req ExportRequest) []asked {
 	return out
 }
 
-// hiddenCVEs is what the scan of the combined resolve finds on the
-// packages the add records via name that the probe's own scan, seen,
-// missed: the combined resolve may place a package the probe never held,
-// and the export ships it with name.
-func hiddenCVEs(add *AddResult, name string, seen []CVE) []CVE {
+// hiddenCVEs is what the scans find on the packages selection ships via
+// name that the probe's own scan, seen, missed: the combined resolve may
+// place a package the probe never held, and a package another probe
+// took first ships with name once that one is left out.
+func hiddenCVEs(add *AddResult, selection map[string][]string, name string, seen []CVE) []CVE {
 	var out []CVE
 	for _, p := range add.Packages {
-		if p.Via != name {
+		if via, ok := viaOf(p, selection); !ok || via != name {
 			continue
 		}
 		for _, c := range p.CVEs {

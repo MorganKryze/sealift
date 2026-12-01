@@ -157,8 +157,8 @@ type pipRun struct {
 	yanked     map[string]PipYanked       // by normalized name
 	blocking   []PipBlocking              // every package with no wheel the target can install
 	warnings   []string
-	before     Set               // the set an add starts from; empty for an update
-	vias       map[string]string // by name@version, the first named package whose own resolution holds it
+	before     Set                 // the set an add starts from; empty for an update
+	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -447,7 +447,7 @@ func (r *pipRun) resolveVias(dir string, constraints []pip.Pin, exempt []string)
 		}
 	}
 	slices.SortStableFunc(held, func(a, b pip.Pin) int { return strings.Compare(a.Key, b.Key) })
-	r.vias = map[string]string{}
+	r.vias = map[string][]string{}
 	for _, named := range r.a.Add.Packages {
 		key := pip.Normalize(named.Name)
 		in := pip.Set{Requirements: []pip.Pin{{Name: key, Key: key, Version: named.Version}}, Constraints: held}
@@ -468,8 +468,8 @@ func (r *pipRun) resolveVias(dir string, constraints []pip.Pin, exempt []string)
 		}
 		for _, p := range res.Set {
 			k := pip.Normalize(p.Name) + "@" + p.Version
-			if _, ok := r.vias[k]; !ok {
-				r.vias[k] = named.Name
+			if !slices.Contains(r.vias[k], named.Name) {
+				r.vias[k] = append(r.vias[k], named.Name)
 			}
 		}
 	}

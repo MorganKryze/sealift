@@ -2032,3 +2032,70 @@ func TestQueueExportRefusesASelectionOutsideTheAdd(t *testing.T) {
 		t.Errorf("addSelectionProblem = %v, want react@18.3.1 named", err)
 	}
 }
+
+func TestAddSignsAPackageATakenProbeNeedsUnderItWhateverTookItFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		packages []Pin
+		moves    []Pin
+		first    string
+	}{
+		"a named package left out": {packages: []Pin{{"stdlib", "1.0.0"}, {"zod", "3.23.8"}}, first: "stdlib@1.0.0"},
+		"a move left out":          {packages: []Pin{{"zod", "3.23.8"}}, moves: []Pin{{"react", "19.0.0"}}, first: "react@19.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := reactShop(t)
+			f.pnpm.trees[c.first] = []string{"ansi-styles@6.2.1", "scheduler@0.25.0"}
+			f.pnpm.trees["zod@3.23.8"] = []string{"ansi-styles@6.2.1"}
+			f.trivy.db = map[string][]fakeFinding{"ansi-styles@6.2.1": {{id: "CVE-2026-41", severity: "HIGH"}}}
+			_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: c.packages, Moves: c.moves})
+			r := resultOf(t, info)
+			req := request(map[string][]string{"zod": {"3.23.8"}})
+			added := ReviewOf(r, req, nil).Added
+			if want := (archive.ReviewAdded{Name: "ansi-styles", Version: "6.2.1", Via: "zod"}); !slices.Contains(added, want) {
+				t.Errorf("added = %+v, want %+v", added, want)
+			}
+			if slices.ContainsFunc(added, func(a archive.ReviewAdded) bool { return a.Name == "scheduler" }) {
+				t.Errorf("added = %+v, want scheduler, which only the left-out one needs, unsigned", added)
+			}
+			if got := CheckReasons(r, req, askReasons()); !slices.Contains(got, "zod 3.23.8 keeps CVE-2026-41, which no version fixes, and needs a reason") {
+				t.Errorf("problems = %q, want ansi-styles' CVE asked on zod", got)
+			}
+		})
+	}
+}
+
+func TestAddExportShipsAPackageATakenProbeSharesWithALeftOutOne(t *testing.T) {
+	exp, exportDir := addExport(t, map[string][]string{"zod": {"3.23.8"}})
+	probe := filepath.Join(exp.Analysis.Dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml")
+	held, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, probe))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chalk, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, filepath.Join(exp.Analysis.Dir, "candidates", "chalk@5.3.0", "pnpm-lock.yaml")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ansi := chalk[slices.IndexFunc(chalk, func(p npm.LockPackage) bool { return p.Name == "ansi-styles" })]
+	writeLockfile(t, probe, append(held, ansi)...)
+	exp.Analysis.Result.Add.Packages[2].Vias = []string{"chalk", "zod"}
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var names []string
+	for _, k := range exportArchiveKeys(readArchive(t, readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz")))) {
+		if strings.HasSuffix(k, ".tgz") {
+			names = append(names, filepath.Base(k))
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"ansi-styles-6.2.1.tgz", "stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: zod installs offline", names, want)
+	}
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil || !slices.Contains(m.Review.Added, archive.ReviewAdded{Name: "ansi-styles", Version: "6.2.1", Via: "zod"}) {
+		t.Errorf("review = %+v, want ansi-styles signed under zod", m.Review)
+	}
+}
