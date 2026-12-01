@@ -249,6 +249,16 @@ On commit fa8b14e, with the image built by `just image` and an archive of five p
 - `bob` saw none of `alice`'s archives or imports, and `GET /api/imports/<id>` of `alice`'s import answered 404.
 - In `pip-shell`, `pip download` of each of the five wheels from the `pypi` repository gave the sha256 of the file fetched from files.pythonhosted.org.
 
+## Add packages
+
+Both adds start from **Add** on the connected side and end with a sealed archive that crosses like any other.
+
+1. Add only. Choose **Add only**, keep npm, type `zod`. Check shows its row: version, release date, publisher, licence and known CVEs, each equal to what `npm view zod` prints. Press **Analyse**; Review reads **Ready to seal**. Press **Seal**. The sealed `manifest.json` holds `review.project` `zod` and `review.added` with `zod` alone, and `shasum -a 256` prints its `archive.sha256`.
+2. Add to a project with a peer conflict. Create a project whose `package.json` holds `react` and `react-dom` 19.1.0, choose **Add to a project**, pick it and type `use-sync-external-store@1.2.2`, whose peer range stops at react 18. Check states the conflict with react 19.1.0. At Review, press **Decide**, then **Carry**, type a reason and record it; **Seal** opens. The sealed `manifest.json` holds the conflict in `review.peers`, with its range, the project's version and the reason.
+3. Import both. Upload each archive into alice's folder as step 3 of Cross the gap says and import it through the gateway; each import ends complete. Then import copies of both with the previous release's `sealift import` (`ghcr.io/morgankryze/sealift:0.8.0`) against a scratch hosted repository; each exits 0. Sign in as `bob` and open the second import's report: **Packages added** lists the package and the peer conflict quotes the signed reason. The month's **Audit** counts the peer conflict, and its CSV line holds the same reason.
+
+This ran on commit 184b1cd with `SEALIFT_IMAGE=sealift:dev`. A package whose peers name both react and react-dom could not be sealed from the screens on that commit: carry such a conflict through the API until the web sends one reason per package.
+
 ## Check a gateway that forwards another header
 
 Some gateways pass the access token in a header other than `X-Access-Token`. The service reads the one header `token.header` names and no other. The lab's gateway sends the token in both `X-Access-Token` and `X-Auth-Request-Access-Token`, so the lab can run the service on the second.
