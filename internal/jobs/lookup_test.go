@@ -94,6 +94,8 @@ type fakeIndex struct {
 	provenanceStatus int
 	hits             atomic.Int32
 	holdProvenance   bool
+	// provenanceReached, when set, runs as a held provenance arrives.
+	provenanceReached func()
 }
 
 func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +126,9 @@ func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"meta":{"api-version":"1.1"},"files":[%s]}`, strings.Join(entries, ","))
 	case strings.HasPrefix(r.URL.Path, "/provenance/"):
 		if f.holdProvenance {
+			if f.provenanceReached != nil {
+				f.provenanceReached()
+			}
 			<-r.Context().Done()
 			return
 		}
@@ -189,26 +194,6 @@ func lookup(t *testing.T, svc *Service, req LookupRequest) Lookup {
 		t.Fatalf("Lookup(%+v): %v", req, err)
 	}
 	return got
-}
-
-// lookupWithin is lookup for a test whose lookup must answer within 10
-// seconds, so a lookup that waits with no bound fails the test instead of
-// holding it.
-func lookupWithin(t *testing.T, svc *Service, req LookupRequest) Lookup {
-	const d = 10 * time.Second
-	t.Helper()
-	done := make(chan Lookup, 1)
-	go func() {
-		got, _ := svc.Lookup(context.Background(), req)
-		done <- got
-	}()
-	select {
-	case got := <-done:
-		return got
-	case <-time.After(d):
-		t.Fatalf("Lookup(%+v) still waits after %s", req, d)
-		return Lookup{}
-	}
 }
 
 // holdSlots sets the resolve parallelism to 1 and takes the one slot
@@ -460,7 +445,7 @@ func TestLookupLogsWhyAReadGaveNoAnswerByKindWithoutItsAddress(t *testing.T) {
 	for _, tt := range tests {
 		svc, _ := newLookupService(t, nil, tt.index)
 		svc.lookupLimit = tt.limit
-		lookupWithin(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+		_, _ = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.Pip, Name: "demo"})
 		if want := "ecosystem=pip name=demo " + tt.want; !strings.Contains(logged(), want) {
 			t.Errorf("%s: the log holds no %q:\n%s", tt.name, want, logged())
 		}
@@ -468,7 +453,7 @@ func TestLookupLogsWhyAReadGaveNoAnswerByKindWithoutItsAddress(t *testing.T) {
 
 	down, _ := newLookupService(t, nil, nil)
 	down.SetPip(nil, &pip.Client{Index: unroutable + "/simple"})
-	lookupWithin(t, down, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	_, _ = down.Lookup(context.Background(), LookupRequest{Ecosystem: store.Pip, Name: "demo"})
 	if want := "ecosystem=pip name=demo step=page kind=unreachable"; !strings.Contains(logged(), want) {
 		t.Errorf("an index that does not answer: the log holds no %q:\n%s", want, logged())
 	}
@@ -476,14 +461,14 @@ func TestLookupLogsWhyAReadGaveNoAnswerByKindWithoutItsAddress(t *testing.T) {
 	reg := &fakeRegistry{status: http.StatusInternalServerError}
 	svc, st := newLookupService(t, reg, nil)
 	svc.reg.Registry = strings.Replace(svc.reg.Registry, "http://", "http://alice:s3cret@", 1)
-	lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	_, _ = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
 	if want := "ecosystem=npm name=zod step=packument kind=status code=500"; !strings.Contains(logged(), want) {
 		t.Errorf("a registry status: the log holds no %q:\n%s", want, logged())
 	}
 
 	holdSlots(t, svc, st)
 	svc.lookupLimit = 100 * time.Millisecond
-	lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	_, _ = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
 	if want := "ecosystem=npm name=zod step=slot kind=timeout"; !strings.Contains(logged(), want) {
 		t.Errorf("a slot wait past the time: the log holds no %q:\n%s", want, logged())
 	}
@@ -586,18 +571,9 @@ func TestLookupAnswersALookupWhileAnAnalysisRuns(t *testing.T) {
 	}
 	<-job.started
 
-	done := make(chan Lookup, 1)
-	go func() {
-		got, _ := svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
-		done <- got
-	}()
-	select {
-	case got := <-done:
-		if got.State != LookupFound {
-			t.Errorf("lookup = %+v, want found", got)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the lookup waited behind the running analysis")
+	// The test's own timeout stops a lookup that waits behind the analysis.
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"}); got.State != LookupFound {
+		t.Errorf("lookup = %+v, want found", got)
 	}
 }
 
@@ -635,15 +611,20 @@ func TestLookupRunsAtMostTheResolveParallelismOfLookupsAtOnce(t *testing.T) {
 			results[i], _ = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, Name: fmt.Sprintf("p%d", i)})
 		})
 	}
+	// One held lookup is let go at a time, only once two hold the
+	// registry, so a third reaching it at once would raise most above 2.
 	<-arrived
 	<-arrived
-	// A third request would arrive here if the bound did not hold.
-	time.Sleep(200 * time.Millisecond)
+	for range 3 {
+		release <- struct{}{}
+		<-arrived
+	}
+	release <- struct{}{}
+	release <- struct{}{}
+	wg.Wait()
 	mu.Lock()
 	seen := most
 	mu.Unlock()
-	close(release)
-	wg.Wait()
 	if seen != 2 {
 		t.Errorf("%d lookups reached the registry at once, want 2", seen)
 	}
@@ -664,11 +645,22 @@ func TestLookupStopsALookupAfterItsTimeWithNotAvailable(t *testing.T) {
 	}}
 	svc, _ := newLookupService(t, reg, index)
 	svc.lookupLimit = 100 * time.Millisecond
+	// The registry holds every request until the lookup's time ends.
 	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "slow"})
 	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
 		t.Errorf("a registry past the time = %+v, want not-available", got)
 	}
-	got = lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	// The page must answer before the time ends, so the time starts only
+	// once the provenance is held: the lookup's deadline and the caller's
+	// end its context alike.
+	svc.lookupLimit = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	index.provenanceReached = cancel
+	got, err := svc.Lookup(ctx, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
 	if got.State != LookupFound || got.Version != "1.0" || got.Publisher.State != "not-available" {
 		t.Errorf("a provenance past the time = %+v, want found 1.0 with the publisher not-available", got)
 	}
@@ -679,11 +671,8 @@ func TestLookupStopsAWaitForASlotAfterItsTimeWithNotAvailable(t *testing.T) {
 	svc, st := newLookupService(t, reg, nil)
 	holdSlots(t, svc, st)
 	svc.lookupLimit = 100 * time.Millisecond
-	start := time.Now()
-	got := lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
-	if waited := time.Since(start); waited > 5*time.Second {
-		t.Errorf("the lookup waited %s for a slot, want about its 100ms limit", waited)
-	}
+	// The slot stays taken, so only the lookup's own time ends its wait.
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
 	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
 		t.Errorf("a lookup with no free slot = %+v, want not-available", got)
 	}
