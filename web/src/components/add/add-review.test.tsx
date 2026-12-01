@@ -265,6 +265,20 @@ describe("AddReview", () => {
     expect(sent.reasons).toEqual([{ kind: "major-jump", dependencies: ["date-fns"], text: "We moved to the v4 API last sprint" }])
   })
 
+  it("asks the major jump of the peer version taken and sends the move with its reason", async () => {
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf({ xlsx: false, peer: true })
+    review.result.dependencies.push({ ...dependency("react", "19.2.0"), current: "18.3.1" })
+    const server: Server = (req) => ({ needs: has(req, "react") ? [{ kind: "major-jump", dependencies: ["react"], version: "19.2.0", from: "18.3.1", covered: false }] : [] })
+    show(review, server)
+    expect(await screen.findByText(/react 18\.3\.1 to 19\.2\.0 leaves its major line/)).toBeInTheDocument()
+    expect(lastCheck().selection).toMatchObject({ react: ["19.2.0"], "react-quill": ["2.0.0"] })
+    await decide("react", "The editor needs react 19")
+    const sent = await sealWhenReady()
+    expect(sent.selection).toMatchObject({ react: ["19.2.0"] })
+    expect(sent.reasons).toEqual([{ kind: "major-jump", dependencies: ["react"], text: "The editor needs react 19" }])
+  })
+
   it("asks a yanked pip release's reason and sends it", async () => {
     vi.mocked(queueExport).mockResolvedValue(queued)
     const server: Server = () => ({ needs: [{ kind: "yanked", dependencies: ["xlsx"], version: "0.18.5", covered: false }] })

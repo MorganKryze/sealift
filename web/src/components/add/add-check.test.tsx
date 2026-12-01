@@ -218,6 +218,17 @@ describe("Add, the Check step", () => {
     expect(screen.getByText("1 package to fix first")).toBeInTheDocument()
   })
 
+  it("closes a malformed row in red naming the rule it breaks", async () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "malformed", rule: "A name holds no capital letter", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("LeftPad")
+    const row = rowOf("LeftPad")
+    expect(await within(row).findByText("A name holds no capital letter")).toBeInTheDocument()
+    expect(row).toHaveAttribute("data-tone", "bad")
+    expect(within(row).getByRole("button", { name: "Remove LeftPad" })).toBeInTheDocument()
+    expect(screen.getByText("1 package to fix first")).toBeInTheDocument()
+  })
+
   it("moves focus to the names field after a remove", async () => {
     answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
     withClient(<AddCheck />)
