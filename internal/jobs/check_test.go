@@ -247,3 +247,59 @@ func TestCheckRefusesAPipAddWithTheExportsCauseUnderRefuse(t *testing.T) {
 		t.Errorf("CheckExport = %v, QueueExport = %v, want the same refusal", checkErr, queueErr)
 	}
 }
+
+// Shipping the project tree asks reasons for the CVEs its lockfile keeps:
+// the check reads them as the queue does, so the reasons it asks queue.
+func TestCheckAsksTheProjectTreesReasonsAsTheQueueDoes(t *testing.T) {
+	svc, st := newTestService(t)
+	t.Cleanup(holdWorker(t, svc))
+	svc.Review = policy.DefaultReview()
+	project, err := st.CreateProject("left-pad", []byte(`{"name":"left-pad","dependencies":{"express":"4.17.1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":[0,0,0,0,0],"dependencies":[{"name":"express","current":"4.17.1","vector":[0,0,0,0,0],"cves":[],"candidates":[]}],"warnings":[]}`
+	scan := `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2025-0300", "PkgName": "qs", "InstalledVersion": "6.0.0", "Severity": "HIGH", "Title": "t"}
+  ]}]}`
+	lock := "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      express:\n        specifier: 4.17.1\n        version: 4.17.1\nsnapshots:\n  express@4.17.1:\n    dependencies:\n      qs: 6.0.0\n  qs@6.0.0: {}\n"
+	const id = "20260917T101502Z"
+	analysisDir := filepath.Join(st.Root(), "projects", project.ID, "analyses", id)
+	if err := os.MkdirAll(filepath.Join(analysisDir, "project"), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": scan, "project/pnpm-lock.yaml": lock} {
+		if err := os.WriteFile(filepath.Join(analysisDir, name), []byte(data), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := ExportRequest{Selection: map[string][]string{}, IncludeProject: true}
+	check, err := svc.CheckExport(project.ID, id, req)
+	if err != nil {
+		t.Fatalf("CheckExport: %v", err)
+	}
+	want := []ReasonNeed{{Kind: CVEWithoutFixReason, Dependencies: []string{"express"}, Version: "4.17.1", CVEs: []string{"CVE-2025-0300"}}}
+	if !reflect.DeepEqual(check.Needs, want) {
+		t.Fatalf("needs = %+v, want %+v", check.Needs, want)
+	}
+	req.Reasons = reasonsFor(check.Needs)
+	if _, err := svc.QueueExport(project.ID, id, req); err != nil {
+		t.Errorf("QueueExport with the reasons the check asked = %v, want it queued", err)
+	}
+}
+
+func TestCheckNamesAPipReasonThatCoversNothing(t *testing.T) {
+	f := checkPipAdd(t)
+	first := f.ref.Result.Packages[0].Name
+	req := ExportRequest{Reasons: []Reason{jumpReason("Checked.", first)}}
+	check, err := f.svc.CheckExport(f.project.ID, f.ref.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Ready() || len(check.ReasonProblems) != 1 || !strings.Contains(check.ReasonProblems[0], "covers nothing") {
+		t.Fatalf("reason problems = %q, want the jump reason named as covering nothing", check.ReasonProblems)
+	}
+	if _, err := f.svc.QueueExport(f.project.ID, f.ref.ID, req); err == nil || !strings.Contains(err.Error(), check.ReasonProblems[0]) {
+		t.Errorf("QueueExport = %v, want %q", err, check.ReasonProblems[0])
+	}
+}
