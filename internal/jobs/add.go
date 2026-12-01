@@ -135,8 +135,8 @@ type Set struct {
 	Versions  map[string]string
 	Resolved  map[string]bool
 	Of        time.Time
-	// Damaged holds when each add left out for a damaged add.json ran.
-	Damaged []time.Time
+	// Damaged holds each crossing left out for a damaged record.
+	Damaged []Damaged
 
 	target    store.Target
 	pipTarget store.PipTarget
@@ -226,7 +226,7 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			// One damaged crossing must not lock the project out of
 			// adds and updates; its packages leave the set.
 			slog.Warn("jobs: skip a damaged add.json", "project", p.ID, "analysis", infos[i].ID, "error", err)
-			set.Damaged = append(set.Damaged, infos[i].CreatedAt)
+			set.Damaged = append(set.Damaged, Damaged{At: infos[i].CreatedAt, Add: true})
 			continue
 		}
 		adds = append(adds, add)
@@ -238,7 +238,7 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 	}
 	for i := range infos {
 		if damaged[infos[i].ID] {
-			set.Damaged = append(set.Damaged, infos[i].CreatedAt)
+			set.Damaged = append(set.Damaged, Damaged{At: infos[i].CreatedAt, Add: true})
 		}
 	}
 	for i := len(adds) - 1; i >= 0; i-- {
@@ -275,8 +275,9 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 				slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "export", crossing.ID, "error", err)
 				resolved = map[string]bool{}
 				for i := range infos {
-					if infos[i].ID == crossing.AnalysisID && !slices.Contains(set.Damaged, infos[i].CreatedAt) {
-						set.Damaged = append(set.Damaged, infos[i].CreatedAt)
+					d := Damaged{At: infos[i].CreatedAt, Add: infos[i].Add != nil}
+					if infos[i].ID == crossing.AnalysisID && !slices.Contains(set.Damaged, d) {
+						set.Damaged = append(set.Damaged, d)
 					}
 				}
 			}
@@ -366,12 +367,23 @@ func (s *Service) sealed(p store.Project, ids []string) (sealed map[string]map[s
 	return sealed, damaged, nil
 }
 
-// warnings names each add the set left out for its damaged record, for
-// the review of an update that starts from the set.
+// Damaged is a crossing the set left out for its damaged record: when it
+// ran, and whether it was an add or an update.
+type Damaged struct {
+	At  time.Time
+	Add bool
+}
+
+// warnings names each crossing the set left out for its damaged record,
+// for the review of an update that starts from the set.
 func (set Set) warnings() []string {
 	out := []string{}
-	for _, at := range set.Damaged {
-		out = append(out, fmt.Sprintf("The add of %s is left out of the project's set: its record is damaged.", at.UTC().Format("2006-01-02 15:04 UTC")))
+	for _, d := range set.Damaged {
+		kind := "update"
+		if d.Add {
+			kind = "add"
+		}
+		out = append(out, fmt.Sprintf("The %s of %s is left out of the project's set: its record is damaged.", kind, d.At.UTC().Format("2006-01-02 15:04 UTC")))
 	}
 	return out
 }
