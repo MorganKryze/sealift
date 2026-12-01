@@ -1,32 +1,29 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCircle, Lock, Minus, PackagePlus, PackageX, Pencil, Plug } from "lucide-react"
-import { Fragment, useId, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
-import { queueExport, type Analysis, type AnalysisResult, type Project } from "@/api/projects"
-import { getInstance } from "@/api/settings"
+import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
 import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
-import { addAfter, addGroups, addSelection, brought, nameOf, peerFact, sealWaitsFor, vectorOf, type AddedPackage, type ReviewPolicy } from "@/lib/addReview"
-import { reasonKey, reasonProblem, reasonsToSend, type NeededReason } from "@/lib/requiredReasons"
+import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
 
 const COLUMNS = ["critical", "high", "medium", "low"] as const
 /** Rows a hidden group shows before "Show all". */
 const SHOWN = 15
-// Until the instance answers, every rule asks a reason; the server checks the real rules at Seal.
-const ASK: ReviewPolicy = { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: "reason", peerMismatch: "reason" }
+/** How long the page waits after a change before it asks the check again. */
+const SETTLE_MS = 250
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
 const sum = (vectors: number[][]) => vectors.reduce((t, v) => t.map((n, i) => n + (v[i] ?? 0)), [0, 0, 0, 0, 0])
-const withoutFix = (cve: { fixedIn?: string }) => (cve.fixedIn ?? "").trim() === ""
 
 const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" })
 const TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
@@ -42,7 +39,15 @@ function publisherOf(p: AddedPackage): string {
   return p.publisher.state === "no-attestation" ? "No attestation" : "Not available"
 }
 
-type Opened = { need: NeededReason }
+/** value once it has stayed the same for ms. */
+function useSettled<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms)
+    return () => clearTimeout(timer)
+  }, [value, ms])
+  return settled
+}
 
 interface AddReviewProps {
   project: Project
@@ -53,34 +58,51 @@ interface AddReviewProps {
 
 /**
  * The Review step of an add: what needs the developer first, then the known CVEs before and after, then
- * what the add brings. A removal takes a package and what only it brings out of every figure, with no new
- * analysis; Seal sends an update's export request.
+ * what the add brings. The export's own check answers what the request asks, refuses and signs; the page
+ * shows that answer and Seal sends the request it answered.
  */
 export function AddReview({ project, analysis, result, onNavigateStep }: AddReviewProps) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const reasons = useReasons(analysis.id)
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set())
-  const [opened, setOpened] = useState<Opened | null>(null)
+  const [opened, setOpened] = useState<string | null>(null)
   const [open, setOpen] = useState({ added: true, hidden: false })
   const [all, setAll] = useState(false)
   const causeId = useId()
-  const instance = useQuery({ queryKey: ["instance"], queryFn: getInstance, staleTime: Infinity })
 
   const pip = project.ecosystem === "pip"
   const alone = analysis.add?.alone ?? false
   // A pip analysis measures no before for the set an add joins.
   const noBefore = alone || pip
-  const groups = addGroups(result, removed, instance.data?.policy.review ?? ASK, pip ? "PyPI" : "npm")
-  const after = addAfter(result, removed)
-  const cause = sealWaitsFor(groups, reasons.reasons, pip)
-  const waiting = groups.needs.filter((n) => {
-    const text = reasons.reasons[reasonKey(n)] ?? ""
-    return text.trim() === "" || reasonProblem(text) !== undefined
+
+  // The last answer stays until the next one comes, so the needs it lists shape the next request.
+  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
+  // The reasons sent are those recorded for the needs the last answer listed, so none covers nothing.
+  const request: ExportRequest = { selection: addSelection(result, removed), includeProject: false, reasons: reasonsFor(lastNeeds, reasons.reasons) }
+  const asked = JSON.stringify(request)
+  const settled = useSettled(asked, SETTLE_MS)
+  const check = useQuery({
+    queryKey: ["review-check", project.id, analysis.id, settled],
+    queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
   })
-  const count = new Set(groups.refused.map((r) => r.name)).size + waiting.length
-  const title =
-    groups.added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
+  const answer = check.data
+  if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  // Seal reads only the answer to the request as it stands.
+  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? answer : undefined
+
+  const signed = answer?.signed ?? { added: [], moves: [], peers: [] }
+  const added = namedOf(result, signed)
+  const hidden = Object.entries(hiddenBy(result, signed))
+  const after = addAfter(result, answer?.signed)
+  const groups = needGroups(answer?.needs ?? [])
+  const refusals = answer?.refusals ?? []
+  const named = added.map((p) => p.name)
+  const cause = check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
+  const count = refusals.length + groups.filter((g) => !g.covered).length
+  const title = !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
 
   const go = (step: StepId) => {
     if (onNavigateStep) onNavigateStep(step)
@@ -89,7 +111,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const steps = sessionSteps({ project, analysis, current: "review", onNavigate: go })
 
   const sealMutation = useMutation({
-    mutationFn: () => queueExport(project.id, analysis.id, { selection: addSelection(result, removed), includeProject: false, reasons: reasonsToSend(groups.needs, reasons.reasons) }),
+    mutationFn: (body: ExportRequest) => queueExport(project.id, analysis.id, body),
     onSuccess: (created) => {
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) => (prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev))
       go("export")
@@ -99,19 +121,30 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
 
   // A pip export carries the analysis's whole set, so nothing can leave it here.
   const remove = pip ? undefined : (name: string) => setRemoved((was) => new Set([...was, name]))
-  const hidden = Object.entries(groups.hiddenBy)
-  const peers = (result.add?.peers ?? []).filter((p) => groups.needs.some((n) => n.kind === "peer-mismatch" && n.label === p.dependency))
-  // One row and one reason per package, whatever the count of its peers.
-  const peerRows = [...new Set(peers.map((p) => p.dependency))].map((name) => peers.filter((p) => p.dependency === name))
-  const cveNeeds = groups.needs.filter((n) => n.kind === "cve-without-fix")
-  const openIds = cveNeeds.reduce((n, need) => n + new Set(brought(result, need.dependencies[0]).filter((c) => withoutFix(c) && (nameOf(c.package) || need.dependencies[0]) === need.label).map((c) => c.id)).size, 0)
-  const packageOf = (name: string) => result.add?.packages.find((p) => p.name === name)
+  const packageOf = (name: string) => [...added, ...hidden.flatMap(([, list]) => list)].find((p) => p.name === name)
+  // A CVE need names the package that brings it; the row names the package that carries the CVE.
+  const carrierOf = (g: NeedGroup) => {
+    const ids = g.needs.flatMap((n) => n.cves ?? [])
+    return [...hidden.flatMap(([, list]) => list), ...added].find((p) => p.cves.some((c) => ids.includes(c.id))) ?? packageOf(g.dependencies[0])
+  }
+  const peerGroups = groups.filter((g) => g.kind === "peer-mismatch")
+  const cveGroups = groups.filter((g) => g.kind === "cve-without-fix")
+  const otherGroups = groups.filter((g) => g.kind !== "peer-mismatch" && g.kind !== "cve-without-fix")
+  const peerCount = peerGroups.reduce((n, g) => n + g.needs.length, 0)
+  const openIds = new Set(cveGroups.flatMap((g) => g.needs.flatMap((n) => n.cves ?? []))).size
+  const peerOf = (dependency: string, peer?: string) => signed.peers.find((p) => p.dependency === dependency && p.peer === peer)
+  const acceptingOf = (dependency: string, peer?: string) => result.add?.peers.find((p) => p.dependency === dependency && p.peer === peer)?.accepting
+  const factOf = (g: NeedGroup) => {
+    const n = g.needs[0]
+    const name = g.dependencies.join(", ")
+    if (g.kind === "major-jump") return `${name} ${n.from ?? ""} to ${n.version} leaves its major line.`
+    if (g.kind === "yanked") return `${name} ${n.version} is yanked.`
+    return `${name} ${n.version} needs a reason.`
+  }
 
-  const openedNeed = opened?.need
-  const openedPeer = openedNeed?.kind === "peer-mismatch" ? result.add?.peers.find((p) => p.dependency === openedNeed.label) : undefined
-  const bringer = openedNeed?.dependencies[0] ?? ""
-  const openedPackage = openedNeed ? (packageOf(openedNeed.label) ?? packageOf(bringer)) : undefined
-  const openedCves = openedNeed?.kind === "cve-without-fix" ? brought(result, bringer).filter((c) => withoutFix(c) && (nameOf(c.package) || bringer) === openedNeed.label) : []
+  const openedGroup = groups.find((g) => g.key === opened)
+  const openedCarrier = openedGroup ? (openedGroup.kind === "cve-without-fix" ? carrierOf(openedGroup) : packageOf(openedGroup.dependencies[0])) : undefined
+  const openedPeer = openedGroup?.kind === "peer-mismatch" ? openedGroup.needs[0] : undefined
 
   return (
     <div className="animate-enter mx-auto flex w-full max-w-240 flex-1 flex-col px-5 py-9">
@@ -127,99 +160,103 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
         ) : null}
       </p>
 
-      {groups.refused.length + peers.length + cveNeeds.length > 0 ? (
+      {refusals.length + groups.length + (answer?.reasonProblems.length ?? 0) > 0 ? (
         <div data-add-needs className="mb-5 flex flex-col gap-4">
-          {groups.refused.length > 0 ? (
+          {refusals.length > 0 ? (
             <section data-add-refused aria-label="Refused" className="tinted-bad overflow-hidden rounded-xl">
               <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink">
                 <Ban aria-hidden="true" className="size-4 flex-none text-bad" />
                 <span className="font-semibold text-bad">Refused</span>
-                <span className="text-muted">{` · ${plural(new Set(groups.refused.map((r) => r.name)).size, "package added", "packages added")}`}</span>
+                <span className="text-muted">{` · ${plural(refusals.length, "refusal", "refusals")}`}</span>
               </p>
-              {groups.refused.map((r) => (
-                <NeedRow key={`${r.name}:${r.fact}`} name={r.name} version={packageOf(r.name)?.version} fact={r.fact}>
-                  {remove ? (
-                    <Button type="button" variant="outline" onClick={() => remove(r.name)}>
-                      <PackageX aria-hidden="true" />
-                      {`Remove ${r.name}`}
-                    </Button>
-                  ) : (
-                    <Button asChild variant="outline">
-                      <Link to="/add" search={{ from: analysis.id, ...(alone ? {} : { project: project.id }) }}>
-                        <ArrowLeft aria-hidden="true" />
-                        Back to Check
-                      </Link>
-                    </Button>
-                  )}
-                </NeedRow>
-              ))}
-            </section>
-          ) : null}
-          {peers.length > 0 ? (
-            <section aria-label="Peer conflicts" className="tinted-warn overflow-hidden rounded-xl">
-              <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
-                <Plug aria-hidden="true" className="size-4 flex-none text-warn" />
-                <span>
-                  <span className="font-semibold text-ink">{plural(peers.length, "peer conflict", "peer conflicts")}</span> in the packages added
-                </span>
-              </p>
-              {peerRows.map((rows) => {
-                const p = rows[0]
-                const need = groups.needs.find((n) => n.kind === "peer-mismatch" && n.label === p.dependency)!
+              {refusals.map((r) => {
+                const names = refusedNames(r, named)
                 return (
-                  <NeedRow
-                    key={p.dependency}
-                    name={p.dependency}
-                    version={p.version}
-                    sub={rows.map((r, i) => (
-                      <Fragment key={r.peer}>
-                        {`${i > 0 ? ", " : ""}peer ${r.peer} `}
-                        <span className="font-mono [font-variant-ligatures:none]">{r.range}</span>
-                      </Fragment>
-                    ))}
-                    fact={rows.map((r) => (
-                      <span key={r.peer} className="block">
-                        {`${project.name} has `}
-                        <span className="font-mono font-semibold [font-variant-ligatures:none]">{`${r.peer} ${r.projectVersion}`}</span>
-                        {`. ${peerFact(r)}`}
-                      </span>
-                    ))}
-                  >
-                    <ReasonChip recorded={!waiting.includes(need)} />
+                  <NeedRow key={r} name={names.join(", ")} version={names.length === 1 ? packageOf(names[0])?.version : undefined} fact={refusalWords(r)}>
                     {remove ? (
-                      <Button type="button" variant="outline" aria-label={`Remove ${p.dependency}`} onClick={() => remove(p.dependency)}>
-                        <PackageX aria-hidden="true" />
-                        Remove
+                      names.map((name) => (
+                        <Button key={name} type="button" variant="outline" onClick={() => remove(name)}>
+                          <PackageX aria-hidden="true" />
+                          {`Remove ${name}`}
+                        </Button>
+                      ))
+                    ) : (
+                      <Button asChild variant="outline">
+                        <Link to="/add" search={{ from: analysis.id, ...(alone ? {} : { project: project.id }) }}>
+                          <ArrowLeft aria-hidden="true" />
+                          Back to Check
+                        </Link>
                       </Button>
-                    ) : null}
-                    <DecideButton name={p.dependency} onClick={() => setOpened({ need })} />
+                    )}
                   </NeedRow>
                 )
               })}
             </section>
           ) : null}
-          {cveNeeds.length > 0 ? (
+          {peerGroups.length > 0 ? (
+            <section aria-label="Peer conflicts" className="tinted-warn overflow-hidden rounded-xl">
+              <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
+                <Plug aria-hidden="true" className="size-4 flex-none text-warn" />
+                <span>
+                  <span className="font-semibold text-ink">{plural(peerCount, "peer conflict", "peer conflicts")}</span> in the packages added
+                </span>
+              </p>
+              {peerGroups.map((g) => {
+                const name = g.dependencies[0]
+                return (
+                  <NeedRow
+                    key={g.key}
+                    name={name}
+                    version={g.needs[0].version}
+                    sub={g.needs.map((n, i) => (
+                      <Fragment key={n.peer}>
+                        {`${i > 0 ? ", " : ""}peer ${n.peer} `}
+                        <span className="font-mono [font-variant-ligatures:none]">{peerOf(name, n.peer)?.range ?? ""}</span>
+                      </Fragment>
+                    ))}
+                    fact={g.needs.map((n) => (
+                      <span key={n.peer} className="block">
+                        {`${project.name} has `}
+                        <span className="font-mono font-semibold [font-variant-ligatures:none]">{`${n.peer} ${n.peerVersion}`}</span>
+                        {`. ${peerFact({ dependency: name, peer: n.peer ?? "", projectVersion: n.peerVersion ?? "", accepting: acceptingOf(name, n.peer) })}`}
+                      </span>
+                    ))}
+                  >
+                    <ReasonChip recorded={g.covered} />
+                    {remove ? (
+                      <Button type="button" variant="outline" aria-label={`Remove ${name}`} onClick={() => remove(name)}>
+                        <PackageX aria-hidden="true" />
+                        Remove
+                      </Button>
+                    ) : null}
+                    <DecideButton name={name} onClick={() => setOpened(g.key)} />
+                  </NeedRow>
+                )
+              })}
+            </section>
+          ) : null}
+          {cveGroups.length > 0 ? (
             <section aria-label="Known CVEs with no fixed version" className="tinted-warn overflow-hidden rounded-xl">
               <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
                 <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
                 <span>
                   <span className="font-semibold text-ink">{plural(openIds, "known CVE", "known CVEs")}</span>
                   {" with no fixed version, in "}
-                  <span className="font-semibold text-ink">{plural(cveNeeds.length, "package", "packages")}</span> the add brings
+                  <span className="font-semibold text-ink">{plural(cveGroups.length, "package", "packages")}</span> the add brings
                 </span>
               </p>
-              {cveNeeds.map((need) => {
-                const carrier = packageOf(need.label)
-                const ids = brought(result, need.dependencies[0]).filter((c) => withoutFix(c) && (nameOf(c.package) || need.dependencies[0]) === need.label)
+              {cveGroups.map((g) => {
+                const carrier = carrierOf(g)
+                const ids = [...new Set(g.needs.flatMap((n) => n.cves ?? []))]
                 return (
                   <NeedRow
-                    key={reasonKey(need)}
-                    name={need.label}
-                    version={carrier?.version}
+                    key={g.key}
+                    name={carrier?.name ?? g.dependencies[0]}
+                    version={carrier?.version ?? g.needs[0].version}
                     sub={carrier?.via ? `via ${carrier.via}` : undefined}
                     fact={
                       <span className="flex flex-wrap gap-x-3 gap-y-1">
-                        {ids.map((c) => (
+                        {cvesOf(result, ids).map((c) => (
                           <span key={c.id} className="inline-flex items-center gap-1.5">
                             <CveId id={c.id} />
                             <SeverityMark severity={severityOf(c)} />
@@ -228,11 +265,40 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
                       </span>
                     }
                   >
-                    <ReasonChip recorded={!waiting.includes(need)} />
-                    <DecideButton name={need.label} onClick={() => setOpened({ need })} />
+                    <ReasonChip recorded={g.covered} />
+                    <DecideButton name={carrier?.name ?? g.dependencies[0]} onClick={() => setOpened(g.key)} />
                   </NeedRow>
                 )
               })}
+            </section>
+          ) : null}
+          {otherGroups.length > 0 ? (
+            <section aria-label="Releases that need a reason" className="tinted-warn overflow-hidden rounded-xl">
+              <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
+                <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
+                <span>
+                  <span className="font-semibold text-ink">{plural(otherGroups.length, "release", "releases")}</span> that need a reason
+                </span>
+              </p>
+              {otherGroups.map((g) => (
+                <NeedRow key={g.key} name={g.dependencies.join(", ")} version={g.needs[0].version} fact={factOf(g)}>
+                  <ReasonChip recorded={g.covered} />
+                  <DecideButton name={g.dependencies.join(", ")} onClick={() => setOpened(g.key)} />
+                </NeedRow>
+              ))}
+            </section>
+          ) : null}
+          {answer && answer.reasonProblems.length > 0 ? (
+            <section data-reason-problems aria-label="Reasons to fix" className="tinted-bad overflow-hidden rounded-xl px-4 py-2.5">
+              <p className="flex items-center gap-2 text-[15px] font-semibold text-bad">
+                <Pencil aria-hidden="true" className="size-4 flex-none" />
+                Reasons to fix
+              </p>
+              <ul className="mt-1 text-[13px] text-ink [overflow-wrap:anywhere]">
+                {answer.reasonProblems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
             </section>
           ) : null}
         </div>
@@ -292,12 +358,12 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           <GroupHead
             kind="added"
             icon={PackagePlus}
-            words={<><span className="figure">{plural(groups.added.length, "package", "packages")}</span> added</>}
-            vector={sum(groups.added.map((p) => vectorOf(p.cves)))}
+            words={<><span className="figure">{plural(added.length, "package", "packages")}</span> added</>}
+            vector={sum(added.map((p) => vectorOf(p.cves)))}
             open={open.added}
             onToggle={() => setOpen((o) => ({ ...o, added: !o.added }))}
           >
-            {groups.added.map((p) => (
+            {added.map((p) => (
               <PackageRow key={p.name} p={p} strong />
             ))}
           </GroupHead>
@@ -320,7 +386,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
                   <span className="flex items-center gap-3">
                     <Minus aria-hidden="true" className="size-4 flex-none" />
                     <span>
-                      <span className="figure font-semibold text-ink">{plural(groups.unchanged, "package", "packages")}</span> unchanged
+                      <span className="figure font-semibold text-ink">{plural(result.add?.unchanged ?? 0, "package", "packages")}</span> unchanged
                     </span>
                   </span>
                 </th>
@@ -342,7 +408,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           aria-disabled={cause || sealMutation.isPending ? true : undefined}
           aria-describedby={cause ? causeId : undefined}
           onClick={() => {
-            if (!cause && !sealMutation.isPending) sealMutation.mutate()
+            if (!cause && !sealMutation.isPending) sealMutation.mutate(JSON.parse(settled) as ExportRequest)
           }}
         >
           {sealMutation.isPending ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <Lock aria-hidden="true" />}
@@ -351,22 +417,23 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
       </div>
       {sealError ? <ProblemNotice status={sealError.status} problem={sealError.problem} className="mt-3" /> : null}
 
-      {openedNeed ? (
+      {openedGroup ? (
         <AddDecidePanel
-          name={openedPeer ? openedPeer.dependency : openedNeed.label}
-          version={openedPeer ? openedPeer.version : (openedPackage?.version ?? "")}
-          via={openedPeer ? undefined : openedPackage?.via}
-          cves={openedCves}
+          name={openedCarrier?.name ?? openedGroup.dependencies.join(", ")}
+          version={openedCarrier?.version ?? openedGroup.needs[0].version}
+          via={openedPeer ? undefined : openedCarrier?.via}
+          cves={cvesOf(result, [...new Set(openedGroup.needs.flatMap((n) => n.cves ?? []))])}
           advisories={result.advisories}
-          newest={openedPackage && !openedPackage.via ? openedPackage.version : undefined}
-          publisher={openedPackage?.publisher ?? { state: "not-available" }}
-          peer={openedPeer}
-          leaves={remove ? bringer : undefined}
-          reason={reasons.reasons[reasonKey(openedNeed)] ?? ""}
+          newest={openedCarrier && !openedCarrier.via ? openedCarrier.version : undefined}
+          publisher={openedCarrier?.publisher ?? { state: "not-available" }}
+          peer={openedPeer ? { peer: openedPeer.peer ?? "", range: peerOf(openedGroup.dependencies[0], openedPeer.peer)?.range ?? "", projectVersion: openedPeer.peerVersion ?? "" } : undefined}
+          fact={openedGroup.kind === "major-jump" || openedGroup.kind === "yanked" ? factOf(openedGroup) : undefined}
+          leaves={remove ? openedGroup.dependencies[0] : undefined}
+          reason={reasons.reasons[openedGroup.key] ?? ""}
           onClose={() => setOpened(null)}
           onRecord={(choice) => {
-            if (choice.carry) reasons.setReason(reasonKey(openedNeed), choice.reason)
-            else remove?.(bringer)
+            if (choice.carry) reasons.setReason(openedGroup.key, choice.reason)
+            else remove?.(openedGroup.dependencies[0])
             setOpened(null)
           }}
         />

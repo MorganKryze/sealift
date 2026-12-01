@@ -12,6 +12,8 @@ export type Candidate = components["schemas"]["Candidate"]
 export type Signal = components["schemas"]["Signal"]
 export type Target = components["schemas"]["Target"]
 export type ExportRequest = components["schemas"]["ExportRequest"]
+export type ReviewCheck = components["schemas"]["ReviewCheck"]
+export type ReasonNeed = components["schemas"]["ReasonNeed"]
 
 /**
  * Lists projects, newest first. With manifestSha256, narrows to the
@@ -55,6 +57,15 @@ export function queueExport(projectId: string, analysisId: string, body: ExportR
   return apiFetchProblem<Export>(`/projects/${projectId}/analyses/${analysisId}/exports`, {
     method: "POST",
     body: JSON.stringify(body),
+  })
+}
+
+/** What the export would say of body, through its own rules, without queueing anything. */
+export function checkReview(projectId: string, analysisId: string, body: ExportRequest, signal?: AbortSignal): Promise<ReviewCheck> {
+  return apiFetchProblem<ReviewCheck>(`/projects/${projectId}/analyses/${analysisId}/review-check`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
   })
 }
 

@@ -396,6 +396,8 @@ interface AddDecidePanelProps {
   newest?: string
   publisher: { state: "named" | "no-attestation" | "not-available"; name?: string }
   peer?: { peer: string; range: string; projectVersion: string }
+  /** What else asks the reason, such as a major jump or a yanked release. */
+  fact?: string
   /** The package Leave out takes out of the add, with what only it brings; absent where nothing can leave. */
   leaves?: string
   reason: string
@@ -407,7 +409,7 @@ interface AddDecidePanelProps {
  * The decision on what an add brings: a CVE no version fixes, or a peer range that excludes the project's
  * version. Carry it with a reason, or leave the package that brings it out of the add.
  */
-export function AddDecidePanel({ name, version, via, cves, advisories, newest, publisher, peer, leaves, reason, onRecord, onClose }: AddDecidePanelProps) {
+export function AddDecidePanel({ name, version, via, cves, advisories, newest, publisher, peer, fact, leaves, reason, onRecord, onClose }: AddDecidePanelProps) {
   const [choice, setChoice] = useState<"carry" | "leave">("carry")
   const [text, setText] = useState(reason)
   const cause = choice === "carry" ? reasonCause(text) : undefined
@@ -435,6 +437,11 @@ export function AddDecidePanel({ name, version, via, cves, advisories, newest, p
             <span className="font-mono [font-variant-ligatures:none] [overflow-wrap:anywhere]">{peer.range}</span>
             <span className="text-muted">{`, the project has ${peer.peer} `}</span>
             <span className="font-mono [font-variant-ligatures:none] [overflow-wrap:anywhere]">{peer.projectVersion}</span>
+          </Fact>
+        ) : null}
+        {fact ? (
+          <Fact label="Release" className={cn((cves.length > 0 || peer) && "border-t border-rule")}>
+            <span className="[overflow-wrap:anywhere]">{fact}</span>
           </Fact>
         ) : null}
         <Fact label="Newest version" className="border-t border-rule">

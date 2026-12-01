@@ -1,25 +1,17 @@
-import type { AnalysisResult } from "@/api/projects"
+import type { AnalysisResult, ExportRequest, ReasonNeed, ReviewCheck } from "@/api/projects"
 import type { components } from "@/api/schema"
-import { reasonKey, reasonProblem, type NeededReason } from "@/lib/requiredReasons"
 
 export type AddedPackage = components["schemas"]["AddedPackage"]
-export type ReviewPolicy = components["schemas"]["ReviewPolicy"]
 export type PeerConflict = components["schemas"]["PeerConflict"]
 type Cve = AddedPackage["cves"][number]
+type Reason = NonNullable<ExportRequest["reasons"]>[number]
+type Signed = ReviewCheck["signed"]
 
-/** What Review shows of an add once the developer's removals are taken out. */
-export type AddGroups = {
-  needs: NeededReason[]
-  refused: { name: string; fact: string }[]
-  added: AddedPackage[]
-  hiddenBy: Record<string, AddedPackage[]>
-  unchanged: number
-}
+/** The needs one reason answers: the check's needs of one kind and one set of dependencies. */
+export type NeedGroup = { key: string; kind: string; dependencies: string[]; needs: ReasonNeed[]; covered: boolean }
 
 const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-const WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
-
-const withoutFix = (cve: Cve) => (cve.fixedIn ?? "").trim() === ""
+const RULE = /^review\.\w+ is refuse: /
 
 /** The name of a "name@version" key; a scoped name keeps its leading @. */
 export function nameOf(key: string | undefined): string {
@@ -28,7 +20,7 @@ export function nameOf(key: string | undefined): string {
   return at > 0 ? key.slice(0, at) : key
 }
 
-function andList(items: string[]): string {
+export function andList(items: string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
 }
 
@@ -42,124 +34,130 @@ export function vectorOf(cves: Cve[]): number[] {
   return vector
 }
 
-const named = (result: AnalysisResult) => (result.add?.packages ?? []).filter((p) => !p.via)
-
-/**
- * What brings packages into the set: each package the add names, then each
- * dependency it moves, with the version the analysis took.
- */
-function bringers(result: AnalysisResult): { name: string; version: string }[] {
-  const out = named(result).map((p) => ({ name: p.name, version: p.version }))
-  for (const d of result.dependencies) {
-    const version = d.candidates[0]?.version
-    if (d.current !== "" && version && !out.some((b) => b.name === d.name)) out.push({ name: d.name, version })
-  }
-  return out
-}
-
-/**
- * The CVEs a package brings with its version and the hidden dependencies it
- * brings: a CVE on a package the project already held is the project's and
- * stays out, unless held is true, as a refusal counts what the tree ships.
- */
-export function brought(result: AnalysisResult, name: string, held = false): Cve[] {
-  const own = bringers(result).find((b) => b.name === name)
-  if (!own) return []
-  const hidden = (result.add?.packages ?? []).filter((p) => p.via === name)
-  const keys = new Set([`${name}@${own.version}`, ...hidden.map((p) => `${p.name}@${p.version}`)])
-  const candidate = result.dependencies.find((d) => d.name === name)?.candidates.find((c) => c.version === own.version)
-  const all = [...(candidate?.cves ?? []), ...named(result).filter((p) => p.name === name).flatMap((p) => p.cves), ...hidden.flatMap((p) => p.cves)]
-  const out: Cve[] = []
-  for (const cve of all) {
-    const key = cve.package ?? `${name}@${own.version}`
-    if ((held || keys.has(key)) && !out.some((o) => o.id === cve.id && (o.package ?? "") === (cve.package ?? ""))) out.push(cve)
-  }
-  return out
-}
-
 /**
  * A peer conflict's fact: the release the lookup found that accepts the
  * project's version, or that none does.
  */
-export function peerFact(peer: PeerConflict): string {
+export function peerFact(peer: { dependency: string; peer: string; projectVersion: string; accepting?: string }): string {
   return peer.accepting
     ? `${peer.dependency} ${peer.accepting} accepts ${peer.peer} ${peer.projectVersion}.`
     : `No ${peer.dependency} release accepts ${peer.peer} ${peer.projectVersion}.`
 }
 
-/** The add's groups, what it asks a reason for and what the instance refuses, with the removed packages taken out. */
-export function addGroups(result: AnalysisResult, removed: ReadonlySet<string>, policy: ReviewPolicy, registry = "npm"): AddGroups {
-  const needs: NeededReason[] = []
-  const refused: AddGroups["refused"] = []
-  for (const peer of result.add?.peers ?? []) {
-    if (removed.has(peer.dependency)) continue
-    if (policy.peerMismatch === "refuse") {
-      refused.push({ name: peer.dependency, fact: peerFact(peer) })
-      continue
-    }
-    // The server keys a peer-mismatch reason by package: one covers all its peers.
-    const asks = `${peer.peer} ${peer.range}, and the project has ${peer.projectVersion}`
-    const need = needs.find((n) => n.kind === "peer-mismatch" && n.label === peer.dependency)
-    if (need) need.detail += `; ${asks}`
-    else needs.push({ kind: "peer-mismatch", dependencies: [peer.dependency], label: peer.dependency, detail: `${peer.dependency} ${peer.version} asks for ${asks}` })
-  }
-  for (const bringer of bringers(result)) {
-    if (removed.has(bringer.name)) continue
-    const open = brought(result, bringer.name, policy.cveWithoutFix === "refuse").filter(withoutFix)
-    if (open.length === 0) continue
-    const carriers = [...new Set(open.map((cve) => nameOf(cve.package) || bringer.name))]
-    const label = carriers.length === 1 ? carriers[0] : bringer.name
-    const ids = [...new Set(open.map((cve) => cve.id))]
-    if (policy.cveWithoutFix === "refuse") {
-      const these = ids.length === 1 ? ids[0] : `these ${WORDS[ids.length] ?? ids.length.toLocaleString("en-US")}`
-      refused.push({ name: bringer.name, fact: `No ${label} release on ${registry} fixes ${these}.` })
-    } else {
-      needs.push({ kind: "cve-without-fix", dependencies: [bringer.name], label, detail: `${label} keeps ${andList(ids)}, with no known fix` })
-    }
-  }
-
-  const hiddenBy: Record<string, AddedPackage[]> = {}
-  for (const p of result.add?.packages ?? []) {
-    if (p.via && !removed.has(p.via)) (hiddenBy[p.via] ??= []).push(p)
-  }
-  return { needs, refused, added: named(result).filter((p) => !removed.has(p.name)), hiddenBy, unchanged: result.add?.unchanged ?? 0 }
+/** Where a reason's text lives in useReasons: one per kind and dependencies, as one reason covers them. */
+export function needKey(need: { kind: string; dependencies: string[] }): string {
+  return `${need.kind}:${need.dependencies.join(",")}`
 }
 
-/** The export's selection: each kept package and move at the version the analysis took. */
+/** The check's needs, one group per reason that answers them, in the order the check lists them. */
+export function needGroups(needs: ReasonNeed[]): NeedGroup[] {
+  const groups: NeedGroup[] = []
+  for (const need of needs) {
+    const key = needKey(need)
+    const group = groups.find((g) => g.key === key)
+    if (group) {
+      group.needs.push(need)
+      group.covered &&= need.covered
+    } else groups.push({ key, kind: need.kind, dependencies: need.dependencies, needs: [need], covered: need.covered })
+  }
+  return groups
+}
+
+/** The reasons a request carries: the recorded text, trimmed, for each need the check listed, once per reason. */
+export function reasonsFor(needs: ReasonNeed[], reasons: Record<string, string>): Reason[] {
+  return needGroups(needs).flatMap((g) => {
+    const text = (reasons[g.key] ?? "").trim()
+    return text === "" ? [] : [{ kind: g.kind as Reason["kind"], dependencies: g.dependencies, text }]
+  })
+}
+
+/** The export's selection: each named package and move the analysis took, at its version, less the removed ones. */
 export function addSelection(result: AnalysisResult, removed: ReadonlySet<string>): Record<string, string[]> {
   const selection: Record<string, string[]> = {}
-  for (const b of bringers(result)) {
-    if (!removed.has(b.name) && result.dependencies.some((d) => d.name === b.name)) selection[b.name] = [b.version]
+  for (const p of result.add?.packages ?? []) {
+    if (!p.via && !removed.has(p.name) && result.dependencies.some((d) => d.name === p.name)) selection[p.name] = [p.version]
+  }
+  for (const d of result.dependencies) {
+    const version = d.candidates[0]?.version
+    if (d.current !== "" && version && !removed.has(d.name) && !(d.name in selection)) selection[d.name] = [version]
   }
   return selection
 }
 
-/** The known CVEs after the add: the analysis's figure less what each removed package brought, with no new scan. */
-export function addAfter(result: AnalysisResult, removed: ReadonlySet<string>): number[] {
-  const all = bringers(result).map((b) => vectorOf(brought(result, b.name)))
-  const base = result.after ?? all.reduce((sum, v) => sum.map((n, i) => n + v[i]), [...result.before])
-  const out = [...base]
-  for (const b of bringers(result)) {
-    if (!removed.has(b.name)) continue
-    vectorOf(brought(result, b.name)).forEach((n, i) => (out[i] = Math.max(0, out[i] - n)))
+function readOf(result: AnalysisResult, name: string, version: string, via?: string): AddedPackage {
+  const read = result.add?.packages.find((p) => p.name === name && p.version === version)
+  const base = read ?? { name, version, published: undefined, publisher: { state: "not-available" as const }, cves: [] }
+  const out: AddedPackage = { ...base, name, version }
+  if (via) out.via = via
+  else delete out.via
+  return out
+}
+
+/** The packages the check signs by name, with what the analysis read of them. */
+export function namedOf(result: AnalysisResult, signed: Signed): AddedPackage[] {
+  return signed.added.filter((s) => !s.via).map((s) => readOf(result, s.name, s.version))
+}
+
+/** The packages the check signs under each via, with what the analysis read of them. */
+export function hiddenBy(result: AnalysisResult, signed: Signed): Record<string, AddedPackage[]> {
+  const out: Record<string, AddedPackage[]> = {}
+  for (const s of signed.added) {
+    if (s.via) (out[s.via] ??= []).push(readOf(result, s.name, s.version, s.via))
   }
   return out
 }
 
 /**
- * What keeps Seal closed, in words, or undefined once nothing does. A pip
- * add cannot remove a package on Review, so its refusal points to Check.
+ * The known CVEs after the add: the analysis's figure less the CVEs of each
+ * added package the check no longer signs, with no new scan. Before the
+ * check answers, the analysis's figure.
  */
-export function sealWaitsFor(groups: AddGroups, reasons: Record<string, string>, pip = false): string | undefined {
-  if (groups.added.length === 0) return "Opens once the add holds a package."
-  const out = [...new Set(groups.refused.map((r) => r.name))]
-  if (out.length > 0 && pip) return `Take ${andList(out)} out at Check.`
-  if (out.length > 0) return `Opens once ${andList(out)} ${out.length === 1 ? "is" : "are"} out of the add.`
-  const waiting = groups.needs.filter((n) => {
-    const text = reasons[reasonKey(n)] ?? ""
-    return text.trim() === "" || reasonProblem(text) !== undefined
-  })
-  const labels = [...new Set(waiting.map((n) => n.label))]
-  if (labels.length > 0) return `Opens once ${andList(labels)} ${labels.length === 1 ? "has" : "have"} a reason.`
-  return undefined
+export function addAfter(result: AnalysisResult, signed: Signed | undefined): number[] {
+  const packages = result.add?.packages ?? []
+  const base = result.after ?? packages.map((p) => vectorOf(p.cves)).reduce((sum, v) => sum.map((n, i) => n + v[i]), [...result.before])
+  const out = [...base]
+  for (const p of packages) {
+    if (!signed || signed.added.some((s) => s.name === p.name && s.version === p.version)) continue
+    vectorOf(p.cves).forEach((n, i) => (out[i] = Math.max(0, out[i] - n)))
+  }
+  return out
+}
+
+/** The CVE records behind the ids a need names, read from the analysis. */
+export function cvesOf(result: AnalysisResult, ids: string[]): Cve[] {
+  const all = [...(result.add?.packages ?? []).flatMap((p) => p.cves), ...result.dependencies.flatMap((d) => [...d.cves, ...d.candidates.flatMap((c) => c.cves)])]
+  return ids.map((id) => all.find((c) => c.id === id) ?? { id, severity: "UNKNOWN" })
+}
+
+/** A refusal as the page shows it: the export's words without the rule that refuses. */
+export function refusalWords(refusal: string): string {
+  // The fact starts with a package name, so its case stays as the registry writes it.
+  const fact = refusal.replace(RULE, "")
+  return /[.!?]$/.test(fact) ? fact : `${fact}.`
+}
+
+/** The packages a refusal names among names, matched word for word. */
+export function refusedNames(refusal: string, names: string[]): string[] {
+  const words = new Set(refusal.replace(RULE, "").split(/[\s,]+/))
+  return names.filter((n) => words.has(n))
+}
+
+/**
+ * What keeps Seal closed, in words, or undefined once the check is ready. A
+ * pip add cannot remove a package on Review, so its refusal points to Check.
+ */
+export function sealWaitsFor(check: ReviewCheck | undefined, named: string[], pip = false): string | undefined {
+  if (!check) return "Opens once the check answers."
+  if (check.ready) return undefined
+  if (check.signed.added.length === 0) return "Opens once the add holds a package."
+  if (check.refusals.length > 0) {
+    const out = [...new Set(check.refusals.flatMap((r) => refusedNames(r, named)))]
+    if (out.length === 0) return "Opens once nothing is refused."
+    if (pip) return `Take ${andList(out)} out at Check.`
+    return `Opens once ${andList(out)} ${out.length === 1 ? "is" : "are"} out of the add.`
+  }
+  const waiting = [...new Set(check.needs.filter((n) => !n.covered).flatMap((n) => n.dependencies))]
+  if (waiting.length > 0) return `Opens once ${andList(waiting)} ${waiting.length === 1 ? "has" : "have"} a reason.`
+  if (check.reasonProblems.length > 0) return "Opens once each reason reads right."
+  return "Opens once the check is ready."
 }

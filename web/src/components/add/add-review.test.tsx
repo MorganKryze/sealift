@@ -4,7 +4,7 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { getAnalysisLog, queueExport, type Analysis, type AnalysisResult, type Project } from "@/api/projects"
+import { checkReview, getAnalysisLog, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReasonNeed, type ReviewCheck } from "@/api/projects"
 import { getInstance } from "@/api/settings"
 import { AddReview } from "@/components/add/add-review"
 import { AnalysisScreen } from "@/components/session/analysis-screen"
@@ -29,11 +29,10 @@ vi.mock("@/api/settings", async (importOriginal) => ({ ...(await importOriginal<
 vi.mock("@/api/projects", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/projects")>()),
   queueExport: vi.fn(),
+  checkReview: vi.fn(),
   getAnalysisLog: vi.fn(),
 }))
 
-type Rule = "reason" | "refuse"
-const policy = (cveWithoutFix: Rule = "reason", peerMismatch: Rule = "reason") => ({ proposeOtherMajors: false, majorJump: "reason", cveWithoutFix, yanked: "reason", peerMismatch })
 
 const cve = (id: string, severity: string, pkg: string, fixedIn = "") => ({ id, severity, package: pkg, fixedIn })
 const pkg = (name: string, version: string, cves: AddedPackage["cves"] = [], via?: string): AddedPackage => ({
@@ -88,22 +87,67 @@ function reviewOf({ hidden = 8, alone = false, peer = false, xlsx = true, hidden
   return { analysis, result }
 }
 const project = { id: "web-portal", name: "web-portal", ecosystem: "npm", createdAt: "2026-11-01T10:00:00Z", analyses: [], exports: [] } as unknown as Project
+const pipProject = { ...project, ecosystem: "pip" } as Project
 
-function show(review = reviewOf(), rules = policy()) {
-  vi.mocked(getInstance).mockResolvedValue({ policy: { review: rules } } as never)
+type Server = (req: ExportRequest, result: AnalysisResult) => Partial<ReviewCheck>
+
+const XLSX_NEED: ReasonNeed = { kind: "cve-without-fix", dependencies: ["xlsx"], version: "0.18.5", cves: ["CVE-2023-30533", "CVE-2024-22363"], covered: false }
+const PEER_NEED: ReasonNeed = { kind: "peer-mismatch", dependencies: ["react-quill"], version: "2.0.0", peer: "react", peerVersion: "19.2.0", covered: false }
+const has = (req: ExportRequest, name: string) => name in (req.selection ?? {})
+const given = (req: ExportRequest, kind: string, name: string) => (req.reasons ?? []).some((r) => r.kind === kind && r.dependencies.join() === name)
+
+/** The export's answer: each need is covered once a reason names it, and ready once nothing waits. */
+function answerOf(req: ExportRequest, result: AnalysisResult, server: Server): ReviewCheck {
+  const part = server(req, result)
+  const needs = (part.needs ?? []).map((n) => ({ ...n, covered: given(req, n.kind, n.dependencies.join()) }))
+  const refusals = part.refusals ?? []
+  const added = (result.add?.packages ?? []).filter((p) => req.selection === undefined || Object.keys(req.selection).length === 0 || has(req, p.via ?? p.name)).map((p) => ({ name: p.name, version: p.version, ...(p.via ? { via: p.via } : {}) }))
+  return {
+    needs,
+    refusals,
+    reasonProblems: part.reasonProblems ?? [],
+    signed: part.signed ?? { added, moves: [], peers: (result.add?.peers ?? []).filter((p) => has(req, p.dependency)) },
+    ready: part.ready ?? (refusals.length === 0 && needs.every((n) => n.covered) && (part.reasonProblems ?? []).length === 0),
+  }
+}
+
+/** The usual server: xlsx asks a reason for its CVEs, react-quill one for its peers, while each is in the request. */
+const usual: Server = (req) => ({ needs: [...(has(req, "xlsx") ? [XLSX_NEED] : []), ...(has(req, "react-quill") ? [PEER_NEED] : [])] })
+
+function show(review = reviewOf(), server: Server = usual, p: Project = project) {
+  vi.mocked(getInstance).mockResolvedValue({ policy: { review: {} } } as never)
+  vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answerOf(req, review.result, server))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <AddReview project={project} analysis={review.analysis} result={review.result} />
+      <AddReview project={p} analysis={review.analysis} result={review.result} />
     </QueryClientProvider>,
   )
 }
 const before = (a: Element, b: Element) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 const seal = () => screen.getByRole("button", { name: /^Seal/ })
+const lastCheck = () => vi.mocked(checkReview).mock.calls.at(-1)![2]
+const queued = { id: "e1", projectId: "web-portal", analysisId: "20261130T104200Z", state: "queued", createdAt: "2026-11-30T10:50:00Z" } as never
+
+async function decide(name: string, reason: string) {
+  fireEvent.click(await screen.findByRole("button", { name: `Decide ${name}` }))
+  const panel = await screen.findByRole("dialog")
+  fireEvent.change(within(panel).getByRole("textbox"), { target: { value: reason } })
+  fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+}
+
+async function sealWhenReady() {
+  await screen.findByRole("heading", { level: 1, name: "Ready to seal" })
+  await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  fireEvent.click(seal())
+  await waitFor(() => expect(queueExport).toHaveBeenCalled())
+  return vi.mocked(queueExport).mock.calls[0][2]
+}
 
 beforeEach(() => {
   localStorage.clear()
   vi.mocked(queueExport).mockReset()
+  vi.mocked(checkReview).mockReset()
   vi.mocked(getAnalysisLog).mockReset().mockResolvedValue("")
   vi.mocked(useJobEvents).mockReset().mockReturnValue(initialAnalysisEventsState)
 })
@@ -128,12 +172,36 @@ describe("AddReview", () => {
     expect(within(needs as HTMLElement).getByText("2 known CVEs")).toBeInTheDocument()
   })
 
-  it("puts hidden dependencies under their package with the groups with a CVE first", async () => {
+  it("puts hidden dependencies under the package the check names, the groups with a CVE first", async () => {
     show(reviewOf({ peer: true, hiddenCve: true, hidden: 6 }))
     fireEvent.click(await screen.findByRole("button", { name: /7 hidden dependencies/ }))
     const hidden = document.querySelector("[data-add-group=hidden]") as HTMLElement
     const vias = within(hidden).getAllByText(/^via /).map((el) => el.closest("td")!.textContent)
     expect(vias).toEqual(["via react-quill · 4 packages", "via date-fns · 3 packages"])
+  })
+
+  it("moves a hidden package shared by two named ones under the other once one is removed", async () => {
+    const review = reviewOf({ xlsx: false, hidden: 0 })
+    review.result.add!.packages.push({ ...review.result.add!.packages[0], name: "left-pad", via: undefined }, { ...review.result.add!.packages[0], name: "shared", version: "1.0.0", cves: [{ id: "CVE-2026-1", severity: "HIGH", package: "shared@1.0.0", fixedIn: "" }] })
+    review.result.dependencies.push({ ...review.result.dependencies[0], name: "left-pad" })
+    const server: Server = (req) => {
+      const via = has(req, "date-fns") ? "date-fns" : "left-pad"
+      const named = ["date-fns", "left-pad"].filter((n) => has(req, n))
+      return {
+        needs: [{ kind: "cve-without-fix", dependencies: [via], version: "1.0.0", cves: ["CVE-2026-1"], covered: false }],
+        signed: { added: [...named.map((n) => ({ name: n, version: "4.1.0" })), { name: "shared", version: "1.0.0", via }], moves: [], peers: [] },
+      }
+    }
+    show(review, server)
+    fireEvent.click(await screen.findByRole("button", { name: /1 hidden dependency/ }))
+    expect(within(document.querySelector("[data-add-group=hidden]") as HTMLElement).getByText(/^via /).closest("td")).toHaveTextContent("via date-fns · 1 package")
+    fireEvent.click(screen.getByRole("button", { name: "Decide shared" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.click(within(panel).getByRole("radio", { name: "Leave out" }))
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(within(document.querySelector("[data-add-group=hidden]") as HTMLElement).getByText(/^via /).closest("td")).toHaveTextContent("via left-pad · 1 package"))
+    expect(lastCheck().selection).toEqual({ "left-pad": ["4.1.0"] })
+    expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
   })
 
   it("shows 15 then Show all with the header kept in view", async () => {
@@ -169,7 +237,7 @@ describe("AddReview", () => {
     fireEvent.click(within(panel).getByRole("radio", { name: "Leave out" }))
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
     await waitFor(() => expect(screen.queryByText(/No react-quill release accepts/)).not.toBeInTheDocument())
-    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
   })
 
@@ -186,16 +254,54 @@ describe("AddReview", () => {
     expect(within(panel).queryByText(/author/i)).not.toBeInTheDocument()
   })
 
-  it("shows Refused with the fact and Remove only", async () => {
-    show(reviewOf(), policy("refuse"))
+  it("asks a major jump's reason and sends it as the check names it", async () => {
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const server: Server = () => ({ needs: [{ kind: "major-jump", dependencies: ["date-fns"], version: "4.1.0", from: "2.30.0", covered: false }] })
+    show(reviewOf({ xlsx: false }), server)
+    expect(await screen.findByText(/date-fns 2\.30\.0 to 4\.1\.0 leaves its major line/)).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    await decide("date-fns", "We moved to the v4 API last sprint")
+    const sent = await sealWhenReady()
+    expect(sent.reasons).toEqual([{ kind: "major-jump", dependencies: ["date-fns"], text: "We moved to the v4 API last sprint" }])
+  })
+
+  it("asks a yanked pip release's reason and sends it", async () => {
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const server: Server = () => ({ needs: [{ kind: "yanked", dependencies: ["xlsx"], version: "0.18.5", covered: false }] })
+    show(reviewOf({ xlsx: true }), server, pipProject)
+    expect(await screen.findByText(/xlsx 0\.18\.5 is yanked/)).toBeInTheDocument()
+    await decide("xlsx", "The fixed release breaks our parser")
+    const sent = await sealWhenReady()
+    expect(sent.reasons).toEqual([{ kind: "yanked", dependencies: ["xlsx"], text: "The fixed release breaks our parser" }])
+  })
+
+  it("seals a package with two peer conflicts with one reason and shows a refused Seal's cause", async () => {
+    const review = reviewOf({ xlsx: false, peer: true })
+    review.result.add!.peers.push({ dependency: "react-quill", version: "2.0.0", peer: "react-dom", range: "^16 || ^17 || ^18", projectVersion: "19.2.0", accepting: "1.3.5" })
+    vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { title: "invalid export reasons", status: 400, detail: "review.peerMismatch is refuse: no react-quill release accepts react 19.2.0" } as never))
+    show(review, () => ({ needs: [PEER_NEED, { ...PEER_NEED, peer: "react-dom" }] }))
+    await screen.findByText(/No react-quill release accepts react 19\.2\.0\./)
+    expect(screen.getByText(/react-quill 1\.3\.5 accepts react-dom 19\.2\.0\./)).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: "Decide react-quill" })).toHaveLength(1)
+    await decide("react-quill", "Our editor pins react 19 and quill works with it")
+    const sent = await sealWhenReady()
+    expect(sent).toEqual({ selection: { "date-fns": ["4.1.0"], "react-quill": ["2.0.0"] }, includeProject: false, reasons: [{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }] })
+    expect(await screen.findByText("review.peerMismatch is refuse: no react-quill release accepts react 19.2.0")).toBeInTheDocument()
+  })
+
+  it("shows each refusal the check gives in Refused with Remove, and opens Seal once it is gone", async () => {
+    const server: Server = (req) => ({ refusals: has(req, "xlsx") ? ["review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2023-30533 and CVE-2024-22363, which no version fixes, and cannot cross"] : [] })
+    show(reviewOf(), server)
     const band = (await screen.findByText("Refused")).closest("[data-add-refused]") as HTMLElement
-    expect(within(band).getByText("No xlsx release on npm fixes these two.")).toBeInTheDocument()
+    expect(within(band).getByText("xlsx 0.18.5 keeps CVE-2023-30533 and CVE-2024-22363, which no version fixes, and cannot cross.")).toBeInTheDocument()
     expect(within(band).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove xlsx"])
     expect(screen.queryByRole("button", { name: "Decide xlsx" })).not.toBeInTheDocument()
     expect(screen.getByText("Opens once xlsx is out of the add.")).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
     fireEvent.click(within(band).getByRole("button", { name: "Remove xlsx" }))
-    expect(screen.queryByText("Refused")).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText("Refused")).not.toBeInTheDocument())
     expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
   })
 
   it("keeps Seal disabled with what opens it", async () => {
@@ -207,27 +313,29 @@ describe("AddReview", () => {
     expect(queueExport).not.toHaveBeenCalled()
   })
 
-  it("titles Ready to seal when nothing waits", async () => {
-    vi.mocked(queueExport).mockResolvedValue({ id: "e1", projectId: "web-portal", analysisId: "20261130T104200Z", state: "queued", createdAt: "2026-11-30T10:50:00Z" })
-    show(reviewOf({ xlsx: false, peer: true }), policy())
-    await screen.findByText(/No react-quill release accepts/)
-    fireEvent.click(screen.getByRole("button", { name: "Decide react-quill" }))
-    const panel = await screen.findByRole("dialog")
-    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Our editor pins react 19 and quill works with it" } })
-    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
-    expect(await screen.findByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
-    expect(seal()).not.toHaveAttribute("aria-disabled")
+  it("keeps Seal shut while the check fails, with a short reason", async () => {
+    show(reviewOf({ xlsx: false }), () => {
+      throw new ProblemError(500, { title: "Internal Server Error", status: 500 } as never)
+    })
+    expect(await screen.findByText("Opens once the check answers.")).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
     fireEvent.click(seal())
-    await waitFor(() => expect(queueExport).toHaveBeenCalled())
-    expect(vi.mocked(queueExport).mock.calls[0]).toEqual([
-      "web-portal",
-      "20261130T104200Z",
-      {
-        selection: { "date-fns": ["4.1.0"], "react-quill": ["2.0.0"] },
-        includeProject: false,
-        reasons: [{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }],
-      },
-    ])
+    expect(queueExport).not.toHaveBeenCalled()
+  })
+
+  it("shows a reason the check finds wrong where the reasons are", async () => {
+    show(reviewOf({ xlsx: false }), () => ({ reasonProblems: ["the reason for left-pad covers nothing"] }))
+    expect(await screen.findByText("the reason for left-pad covers nothing")).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("titles Ready to seal and sends only the reasons for the needs the check listed", async () => {
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    localStorage.setItem("sealift:reasons:20261130T104200Z", JSON.stringify({ "cve-without-fix:left-pad": "an old reason" }))
+    show(reviewOf({ xlsx: false, peer: true }))
+    await decide("react-quill", "Our editor pins react 19 and quill works with it")
+    const sent = await sealWhenReady()
+    expect(sent.reasons).toEqual([{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }])
   })
 
   it("offers Back to Check on a failed add and keeps the rows", async () => {
@@ -248,32 +356,9 @@ describe("AddReview", () => {
     await screen.findByText("Known CVEs")
     expect(screen.queryByText(/Signals/)).not.toBeInTheDocument()
   })
-  it("seals a package with two peer conflicts with one reason and shows a refused Seal's cause", async () => {
-    const review = reviewOf({ xlsx: false, peer: true })
-    review.result.add!.peers.push({ dependency: "react-quill", version: "2.0.0", peer: "react-dom", range: "^16 || ^17 || ^18", projectVersion: "19.2.0", accepting: "1.3.5" })
-    vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { title: "invalid export reasons", status: 400, detail: "review.peerMismatch is refuse: no react-quill release accepts react 19.2.0" } as never))
-    show(review, policy())
-    await screen.findByText(/No react-quill release accepts react 19\.2\.0\./)
-    expect(screen.getByText(/react-quill 1\.3\.5 accepts react-dom 19\.2\.0\./)).toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "Decide react-quill" })).toHaveLength(1)
-    fireEvent.click(screen.getByRole("button", { name: "Decide react-quill" }))
-    const panel = await screen.findByRole("dialog")
-    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Our editor pins react 19 and quill works with it" } })
-    fireEvent.click(within(panel).getByRole("button", { name: /Record/ }))
-    fireEvent.click(seal())
-    await waitFor(() => expect(queueExport).toHaveBeenCalled())
-    expect(vi.mocked(queueExport).mock.calls[0][2].reasons).toEqual([{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }])
-    expect(await screen.findByText("review.peerMismatch is refuse: no react-quill release accepts react 19.2.0")).toBeInTheDocument()
-  })
 
   it("sends a refused pip package back to Check", async () => {
-    vi.mocked(getInstance).mockResolvedValue({ policy: { review: policy("refuse") } } as never)
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <AddReview project={{ ...project, ecosystem: "pip" } as Project} analysis={reviewOf().analysis} result={reviewOf().result} />
-      </QueryClientProvider>,
-    )
+    show(reviewOf(), () => ({ refusals: ["review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2023-30533, which no version fixes, and cannot cross"] }), pipProject)
     const band = (await screen.findByText("Refused")).closest("[data-add-refused]") as HTMLElement
     expect(within(band).getByRole("link", { name: "Back to Check" })).toHaveAttribute("href", "/add?from=20261130T104200Z&project=web-portal")
     expect(within(band).queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument()
