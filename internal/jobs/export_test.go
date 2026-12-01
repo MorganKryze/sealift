@@ -37,6 +37,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/rank"
 )
 
 // --- test helpers ---
@@ -2188,6 +2189,30 @@ func TestHeldInKeepsOnlyTheHeldVersionsTheAddNoLongerHolds(t *testing.T) {
 	got := heldIn(held, combined, selected, "express", "4.18.0")
 	if want := []string{"express@4.18.0", "lodash@4.17.20"}; !slices.Equal(got, want) {
 		t.Errorf("heldIn = %q, want %q", got, want)
+	}
+}
+
+func TestHeldInReadsAHeldPackageTheAddStillHoldsAsTheProjectHeldIt(t *testing.T) {
+	held := []string{"express@4.18.0", "debug@2.6.9", "lodash@4.17.20"}
+	combined := []string{"express@4.21.0", "debug@2.6.9", "lodash@4.17.21"}
+	selected := []string{"express@4.21.0", "debug@2.6.9", "lodash@4.17.21"}
+	ix := rank.NewIndex([]rank.Finding{
+		{ID: "CVE-DEBUG", Package: "debug", Version: "2.6.9", Severity: rank.High},
+		{ID: "CVE-LODASH", Package: "lodash", Version: "4.17.20", Severity: rank.High, FixedVersion: "4.17.21"},
+	})
+	rows := report.FindingsRows(ix, []report.DependencyResolution{{
+		Name: "express", CurrentVersion: "4.18.0", SelectedVersion: "4.21.0",
+		CurrentKeys: heldIn(held, combined, selected, "express", "4.18.0"), SelectedKeys: selected,
+	}})
+	got := map[string]rank.Status{}
+	for _, r := range rows {
+		got[r.VulnerabilityID] = r.Status
+	}
+	if got["CVE-DEBUG"] != rank.Remaining {
+		t.Errorf("debug 2.6.9's CVE reads %q, want %q: the project held it", got["CVE-DEBUG"], rank.Remaining)
+	}
+	if got["CVE-LODASH"] != rank.Fixed {
+		t.Errorf("the moved lodash's CVE reads %q, want %q", got["CVE-LODASH"], rank.Fixed)
 	}
 }
 

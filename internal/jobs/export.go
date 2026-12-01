@@ -927,8 +927,9 @@ func (e *Export) writeFindingsCSV() error {
 
 // heldIn is what an add's selected tree compares with: the moved
 // dependency at its current version, and each held key of a name the
-// tree holds that the combined lockfile no longer holds. A held version
-// the add keeps, through another dependency, still ships, so its
+// tree holds that the combined lockfile no longer holds, and each held
+// key the tree itself holds, which reads as the project held it. A held
+// version the add keeps through another dependency still ships, so its
 // findings are neither fixed nor remaining there; nor are a held
 // package's outside the tree.
 func heldIn(held, combined, selected []string, name, current string) []string {
@@ -936,13 +937,16 @@ func heldIn(held, combined, selected []string, name, current string) []string {
 	for _, key := range selected {
 		names[key[:max(strings.LastIndex(key, "@"), 0)]] = true
 	}
-	kept := map[string]bool{}
+	kept, tree := map[string]bool{}, map[string]bool{}
 	for _, key := range combined {
 		kept[key] = true
 	}
+	for _, key := range selected {
+		tree[key] = true
+	}
 	var out []string
 	for _, key := range held {
-		if key == name+"@"+current || names[key[:max(strings.LastIndex(key, "@"), 0)]] && !kept[key] {
+		if key == name+"@"+current || tree[key] || names[key[:max(strings.LastIndex(key, "@"), 0)]] && !kept[key] {
 			out = append(out, key)
 		}
 	}
