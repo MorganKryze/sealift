@@ -34,6 +34,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - An analysis stopped by a server restart says once that your package.json or requirements files are kept.
 - Review of an add shows one Remove button for a package that two refusals name.
 - Imports and the other lists read their times on a 24 hour clock, as the report does.
+- At phone width, an import's row on Imports stacks its result and counts under its name, where they overlapped the date.
 
 ## [0.8.0] - 2026-11-27
 

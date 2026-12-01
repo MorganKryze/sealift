@@ -32,7 +32,7 @@ export function ImportRow({ imp }: { imp: Import }) {
       <Link
         to="/imports/$importId"
         params={{ importId: imp.id }}
-        className="grid min-h-18 grid-cols-[minmax(0,1fr)_128px_288px_16px] items-center gap-5 px-5 py-4 text-ink outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        className="grid min-h-18 grid-cols-[minmax(0,1fr)_16px] items-center gap-x-5 gap-y-3 sm:grid-cols-[minmax(0,1fr)_128px_288px_16px] sm:gap-5 px-5 py-4 text-ink outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         <div className="min-w-0">
           <p data-row-name="" className={project ? `font-semibold ${clamp}` : `font-mono text-[13px] font-medium ${clamp}`}>
@@ -45,12 +45,14 @@ export function ImportRow({ imp }: { imp: Import }) {
             </time>
           </p>
         </div>
-        <div>
+        <div className="max-sm:col-span-full">
           <OutcomeBadge outcome={imp.outcome} />
           <p className="mt-1 text-xs text-muted">Attempt {attempt.n}</p>
         </div>
-        <Summary imp={imp} attempt={attempt} file={file} />
-        <ChevronRight aria-hidden className="size-4 text-muted" />
+        <div className="min-w-0 max-sm:col-span-full">
+          <Summary imp={imp} attempt={attempt} file={file} />
+        </div>
+        <ChevronRight aria-hidden className="size-4 text-muted max-sm:col-start-2 max-sm:row-start-1" />
       </Link>
     </li>
   )
