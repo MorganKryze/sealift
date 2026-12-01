@@ -89,7 +89,10 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ghcr.io/morgankryze/sealift:${{ github.sha }}-${{ matrix.arch }}
+          # The version sits in the name: a main push and a tag push of the
+          # same commit run side by side, and a shared name let the dev build
+          # land under the release manifest.
+          tags: ghcr.io/morgankryze/sealift:${{ github.sha }}-${{ steps.version.outputs.value }}-${{ matrix.arch }}
           build-args: |
             VERSION=${{ steps.version.outputs.value }}
 
@@ -111,19 +114,51 @@ jobs:
       - name: create one manifest from the two native builds
         env:
           REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
         run: |
-          tags=(-t "ghcr.io/morgankryze/sealift:${{ github.sha }}")
+          stamp=dev
+          tags=(-t "ghcr.io/morgankryze/sealift:$SHA")
           if [[ "$REF" == refs/tags/v* ]]; then
+            stamp="${REF#refs/tags/}"
             version="${REF#refs/tags/v}"
             tags+=(-t "ghcr.io/morgankryze/sealift:$version" -t "ghcr.io/morgankryze/sealift:latest")
           fi
           docker buildx imagetools create "${tags[@]}" \
-            "ghcr.io/morgankryze/sealift:${{ github.sha }}-amd64" \
-            "ghcr.io/morgankryze/sealift:${{ github.sha }}-arm64"
+            "ghcr.io/morgankryze/sealift:$SHA-$stamp-amd64" \
+            "ghcr.io/morgankryze/sealift:$SHA-$stamp-arm64"
+
+  check-version:
+    name: check the published version (${{ matrix.arch }}, native)
+    needs: merge-manifest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: pull the release image and compare its binary's version with the tag
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/morgankryze/sealift:${GITHUB_REF_NAME#v}"
+          docker pull --quiet --platform "linux/$ARCH" "$image"
+          got=$(docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/sealift "$image" version)
+          if [[ "$got" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "linux/$ARCH reports $got"
 
   chart:
     name: publish the chart
-    needs: merge-manifest
+    needs: check-version
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

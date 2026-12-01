@@ -25,6 +25,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - The Online home offers an Add card beside Update.
 - The import service keeps the signed review an import read, once per import, with each item carried with a reason and the sha256 the import measured. [Archive format](docs/dev/archive-format.md#what-the-import-service-keeps) lists what it keeps.
 
+### Fixed
+
+- A release image stamps its own version in each export's manifest and on the import report. The 0.8.0 image read `dev`. `sealift version` prints the version, and the release build checks it on both platforms before it publishes the chart.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added

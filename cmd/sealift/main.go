@@ -32,6 +32,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		os.Exit(runVersion(os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "signing-key" {
 		os.Exit(runSigningKey(os.Args[2:], os.Stdout, os.Stderr))
 	}
