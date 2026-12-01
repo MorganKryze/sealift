@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ArrowRight, FileUp, LoaderCircle, RotateCcw } from "lucide-react"
+import { ArrowLeft, ArrowRight, FileUp, LoaderCircle, RotateCcw } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { ApiError } from "@/api/client"
@@ -309,7 +309,13 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
 
   const replace = (primary: boolean) => (
     <Button asChild size="page" variant={primary ? "default" : "outline"}>
-      {pip ? (
+      {analysis.add ? (
+        // An add goes back to its Check with its rows, in the way it was made.
+        <Link to="/add" search={{ from: analysis.id, ...(analysis.add.alone ? {} : { project: project.id }) }}>
+          <ArrowLeft aria-hidden="true" />
+          Back to Check
+        </Link>
+      ) : pip ? (
         // A pip crossing continues under the project's name, so Update opens titled with it.
         <Link to="/update" search={{ from: project.id }}>
           <FileUp aria-hidden="true" />

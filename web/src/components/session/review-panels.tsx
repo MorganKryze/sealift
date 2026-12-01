@@ -384,6 +384,97 @@ export function DecidePanel({ dependency, version, dev, advisories, reason, onRe
   )
 }
 
+interface AddDecidePanelProps {
+  name: string
+  version: string
+  /** The added package that brings it, for a hidden dependency. */
+  via?: string
+  /** The CVEs no version fixes, empty for a peer conflict. */
+  cves: Cve[]
+  advisories?: Advisories
+  /** The newest version on the registry as the analysis read it, when it did. */
+  newest?: string
+  publisher: { state: "named" | "no-attestation" | "not-available"; name?: string }
+  peer?: { peer: string; range: string; projectVersion: string }
+  /** The package Leave out takes out of the add, with what only it brings; absent where nothing can leave. */
+  leaves?: string
+  reason: string
+  onRecord: (choice: { carry: true; reason: string } | { carry: false }) => void
+  onClose: () => void
+}
+
+/**
+ * The decision on what an add brings: a CVE no version fixes, or a peer range that excludes the project's
+ * version. Carry it with a reason, or leave the package that brings it out of the add.
+ */
+export function AddDecidePanel({ name, version, via, cves, advisories, newest, publisher, peer, leaves, reason, onRecord, onClose }: AddDecidePanelProps) {
+  const [choice, setChoice] = useState<"carry" | "leave">("carry")
+  const [text, setText] = useState(reason)
+  const cause = choice === "carry" ? reasonCause(text) : undefined
+  const who = publisher.state === "named" ? (publisher.name ?? "Not available") : publisher.state === "no-attestation" ? "No attestation" : "Not available"
+
+  return (
+    <Panel open onClose={onClose} tone="warn" heading="Decision" icon={CircleAlert}>
+      <p className="flex flex-wrap items-baseline gap-x-2 text-[22px] font-semibold tracking-tight text-ink">
+        <span className="[overflow-wrap:anywhere]">{name}</span>
+        <span className="font-mono text-base font-normal text-muted [font-variant-ligatures:none] [overflow-wrap:anywhere]">{version}</span>
+      </p>
+      {via ? <p className="mt-1 text-[13px] text-muted [overflow-wrap:anywhere]">{`via ${via}`}</p> : null}
+      {cves.length > 0 ? (
+        <div className="mt-2.5">
+          <SeverityCounts vector={vectorOfCves(cves)} />
+        </div>
+      ) : null}
+
+      <div className="mt-4 rounded-xl border border-rule">
+        {cves.length > 0 ? <CveList cves={cves} /> : null}
+        <FlawFact cves={cves} advisories={advisories} />
+        {peer ? (
+          <Fact label="Peer dependency" className={cn(cves.length > 0 && "border-t border-rule")}>
+            <span className="[overflow-wrap:anywhere]">{`${peer.peer} `}</span>
+            <span className="font-mono [font-variant-ligatures:none] [overflow-wrap:anywhere]">{peer.range}</span>
+            <span className="text-muted">{`, the project has ${peer.peer} `}</span>
+            <span className="font-mono [font-variant-ligatures:none] [overflow-wrap:anywhere]">{peer.projectVersion}</span>
+          </Fact>
+        ) : null}
+        <Fact label="Newest version" className="border-t border-rule">
+          {newest ? (
+            <>
+              <span className="font-mono [font-variant-ligatures:none] [overflow-wrap:anywhere]">{newest}</span>
+              {newest === version ? <span>, this one</span> : null}
+            </>
+          ) : (
+            "Not available"
+          )}
+        </Fact>
+        <Fact label="Publisher" className="border-t border-rule">
+          <span className="[overflow-wrap:anywhere]">{who}</span>
+        </Fact>
+      </div>
+
+      <div className="mt-5">
+        {leaves ? (
+          <Segmented
+            label={`What to do with ${name}`}
+            value={choice}
+            onChange={setChoice}
+            options={[
+              { value: "carry", label: "Carry" },
+              { value: "leave", label: "Leave out" },
+            ]}
+          />
+        ) : null}
+      </div>
+      {choice === "carry" ? (
+        <ReasonField value={text} onChange={setText} help={help} />
+      ) : (
+        <p className="mt-4 text-[13px] text-ink-2">{leaves === name ? `The add will not carry ${name} or what only it brings.` : `The add will not carry ${leaves}, ${name} or what only ${leaves} brings.`}</p>
+      )}
+      <RecordAction cause={cause} onRecord={() => onRecord(choice === "carry" ? { carry: true, reason: text.trim() } : { carry: false })} />
+    </Panel>
+  )
+}
+
 /** The highest version the analysis lists for a dependency, its current one when it lists none higher. */
 function newestOf(dependency: DependencyResult): string {
   const parts = (version: string) => {

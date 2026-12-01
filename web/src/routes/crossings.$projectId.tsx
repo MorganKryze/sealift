@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 
-import { getProject, getProjectManifest, type Analysis, type Project } from "@/api/projects"
+import { getProject, getProjectManifest, type Analysis, type AnalysisResult, type Project } from "@/api/projects"
+import { AddReview } from "@/components/add/add-review"
 import { StartAnalysis } from "@/components/projects/start-analysis"
 import { SessionLoadError } from "@/components/route-error"
 import { AnalysisScreen } from "@/components/session/analysis-screen"
@@ -77,6 +78,11 @@ function CrossingRoute() {
   const named = analysis && analysis.id === analysisId ? analysisId : undefined
 
   function goToStep(target: StepId) {
+    // An add's Check is the add page, holding its rows again.
+    if (target === "drop" && analysis?.add) {
+      void navigate({ to: "/add", search: { from: analysis.id, ...(analysis.add.alone ? {} : { project: projectId }) } })
+      return
+    }
     const to = target === "drop" ? "check" : target === "review" ? "review" : undefined
     void navigate({ to: "/crossings/$projectId", params: { projectId }, search: { ...(named ? { analysis: named } : {}), ...(to ? { step: to } : {}) } })
   }
@@ -120,10 +126,21 @@ function CrossingRoute() {
     )
   }
 
+  const addResult = analysis.add ? (analysis.result ?? pipAddResult(analysis)) : undefined
+  if (addResult) {
+    return <AddReview key={analysis.id} project={project} analysis={analysis} result={addResult} onNavigateStep={goToStep} />
+  }
   if (pip) {
     return <PipReviewScreen key={analysis.id} project={project} analysis={analysis} onNavigateStep={goToStep} />
   }
   return <ReviewScreen key={analysis.id} project={project} analysis={analysis} onNavigateStep={goToStep} />
+}
+
+/** A pip add's result in the shape Review reads: its whole set crosses, so it selects nothing and asks per package. */
+function pipAddResult(analysis: Analysis): AnalysisResult | undefined {
+  const pip = analysis.pipResult
+  if (!pip?.add) return undefined
+  return { add: pip.add, target: pip.target as unknown as AnalysisResult["target"], before: [0, 0, 0, 0, 0], after: null, dependencies: [], warnings: pip.warnings }
 }
 
 /** The Check step read back: the package.json the server stored, with no file to replace. */

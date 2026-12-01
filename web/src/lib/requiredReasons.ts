@@ -3,7 +3,7 @@ import type { AnalysisResult, DependencyResult, ExportRequest } from "@/api/proj
 type Cve = DependencyResult["cves"][number]
 
 /** One reason the server asks before it exports a selection. */
-export type NeededReason = { kind: "major-jump" | "cve-without-fix"; dependencies: string[]; label: string; detail: string }
+export type NeededReason = { kind: "major-jump" | "cve-without-fix" | "peer-mismatch"; dependencies: string[]; label: string; detail: string }
 
 type Reason = NonNullable<ExportRequest["reasons"]>[number]
 
