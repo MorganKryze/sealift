@@ -23,29 +23,118 @@ func (h *Handlers) QueueExport(_ context.Context, req QueueExportRequestObject) 
 		p := NewProblem(http.StatusBadRequest, "export request too large", bound)
 		return QueueExportdefaultApplicationProblemPlusJSONResponse(problemBody{Body: p, StatusCode: http.StatusBadRequest}), nil
 	}
-	jobsReq := jobs.ExportRequest{
+	info, err := h.Service.QueueExport(req.ProjectId, req.AnalysisId, exportRequestOf(body))
+	if err != nil {
+		return QueueExportdefaultApplicationProblemPlusJSONResponse(exportProblem(err)), nil
+	}
+	return QueueExport202JSONResponse(exportToAPI(info)), nil
+}
+
+// exportRequestOf is the jobs request a body asks for.
+func exportRequestOf(body ExportRequest) jobs.ExportRequest {
+	out := jobs.ExportRequest{
 		Selection:      body.Selection,
 		IncludeProject: body.IncludeProject != nil && *body.IncludeProject,
 	}
 	if body.Reasons != nil {
 		for _, r := range *body.Reasons {
-			jobsReq.Reasons = append(jobsReq.Reasons, jobs.Reason{Kind: jobs.ReasonKind(r.Kind), Dependencies: r.Dependencies, Text: r.Text})
+			out.Reasons = append(out.Reasons, jobs.Reason{Kind: jobs.ReasonKind(r.Kind), Dependencies: r.Dependencies, Text: r.Text})
 		}
 	}
-	info, err := h.Service.QueueExport(req.ProjectId, req.AnalysisId, jobsReq)
+	return out
+}
+
+// exportProblem is how the export answers a request it refuses.
+func exportProblem(err error) problemBody {
+	var invalid *jobs.ErrInvalidSelection
+	if errors.As(err, &invalid) {
+		return invalidSelectionProblem(invalid.Bad)
+	}
+	var reasons *jobs.ErrInvalidReasons
+	if errors.As(err, &reasons) {
+		p := NewProblem(http.StatusBadRequest, "invalid export reasons", strings.Join(reasons.Problems, "; "))
+		return problemBody{Body: p, StatusCode: http.StatusBadRequest}
+	}
+	return autoProblem("queue export", err)
+}
+
+// CheckReview answers what QueueExport would say of the same body, from
+// the export's own checks, and the lists the seal would sign. A refusal
+// before the reasons is its one cause, worded as the export words it.
+func (h *Handlers) CheckReview(_ context.Context, req CheckReviewRequestObject) (CheckReviewResponseObject, error) {
+	if req.Body == nil {
+		return CheckReviewdefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "check review", errors.New("a request body is required"))), nil
+	}
+	if bound := exportRequestBound(*req.Body); bound != "" {
+		p := NewProblem(http.StatusBadRequest, "export request too large", bound)
+		return CheckReviewdefaultApplicationProblemPlusJSONResponse(problemBody{Body: p, StatusCode: http.StatusBadRequest}), nil
+	}
+	check, err := h.Service.CheckExport(req.ProjectId, req.AnalysisId, exportRequestOf(*req.Body))
 	if err != nil {
-		var invalid *jobs.ErrInvalidSelection
-		if errors.As(err, &invalid) {
-			return QueueExportdefaultApplicationProblemPlusJSONResponse(invalidSelectionProblem(invalid.Bad)), nil
+		refused := exportProblem(err)
+		if refused.StatusCode != http.StatusBadRequest && refused.StatusCode != http.StatusConflict {
+			return CheckReviewdefaultApplicationProblemPlusJSONResponse(refused), nil
 		}
-		var reasons *jobs.ErrInvalidReasons
-		if errors.As(err, &reasons) {
-			p := NewProblem(http.StatusBadRequest, "invalid export reasons", strings.Join(reasons.Problems, "; "))
-			return QueueExportdefaultApplicationProblemPlusJSONResponse(problemBody{Body: p, StatusCode: http.StatusBadRequest}), nil
+		cause := refused.Body.Title
+		if refused.Body.Detail != nil {
+			cause = *refused.Body.Detail
 		}
-		return QueueExportdefaultApplicationProblemPlusJSONResponse(autoProblem("queue export", err)), nil
+		return CheckReview200JSONResponse(reviewCheckToAPI(jobs.ReviewCheck{Refusals: []string{cause}}, false)), nil
 	}
-	return QueueExport202JSONResponse(exportToAPI(info)), nil
+	return CheckReview200JSONResponse(reviewCheckToAPI(check, check.Ready())), nil
+}
+
+// maxCheckEntries bounds each list of a check's answer.
+const maxCheckEntries = 10_000
+
+func reviewCheckToAPI(c jobs.ReviewCheck, ready bool) ReviewCheck {
+	out := ReviewCheck{
+		Ready:          ready,
+		Needs:          []ReasonNeed{},
+		Refusals:       bounded(c.Refusals),
+		ReasonProblems: bounded(c.ReasonProblems),
+		Signed:         ReviewSigned{Added: []SignedAdded{}, Moves: []SignedMove{}, Peers: []SignedPeer{}},
+	}
+	for _, n := range bounded(c.Needs) {
+		need := ReasonNeed{Kind: string(n.Kind), Dependencies: n.Dependencies, Version: n.Version, Covered: n.Covered}
+		need.From, need.Peer, need.PeerVersion = optional(n.From), optional(n.Peer), optional(n.PeerVersion)
+		if len(n.CVEs) > 0 {
+			need.Cves = &n.CVEs
+		}
+		out.Needs = append(out.Needs, need)
+	}
+	for _, a := range bounded(c.Review.Added) {
+		out.Signed.Added = append(out.Signed.Added, SignedAdded{Name: a.Name, Version: a.Version, Via: optional(a.Via)})
+	}
+	for _, j := range c.Review.Jumps {
+		for _, m := range j.Packages {
+			out.Signed.Moves = append(out.Signed.Moves, SignedMove{Name: m.Name, From: m.From, To: m.To, Jump: true})
+		}
+	}
+	for _, u := range c.Review.Updates {
+		out.Signed.Moves = append(out.Signed.Moves, SignedMove{Name: u.Name, From: u.From, To: u.To})
+	}
+	out.Signed.Moves = bounded(out.Signed.Moves)
+	for _, p := range bounded(c.Review.Peers) {
+		out.Signed.Peers = append(out.Signed.Peers, SignedPeer{Dependency: p.Dependency, Version: p.Version, Peer: p.Peer, Range: p.Range, ProjectVersion: p.ProjectVersion})
+	}
+	return out
+}
+
+// bounded keeps the first maxCheckEntries of items, never nil.
+func bounded[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items[:min(len(items), maxCheckEntries)]
+}
+
+// optional is s as an optional field, absent when empty.
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // GetExport returns an export's status and files. A queued or running
