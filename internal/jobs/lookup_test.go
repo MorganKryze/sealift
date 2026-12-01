@@ -707,3 +707,21 @@ func TestAcceptedVersionsHoldsTheAgeAndTheNamedMajor(t *testing.T) {
 		t.Errorf("a named young version alone in its major = %q %v, want none taken and too new", taken, tooNew)
 	}
 }
+
+func TestLookupDatesAPipReleaseByTheWheelsTheAnalysisKeeps(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"},
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-05-30T00:00:00Z"},
+		{name: "demo-0.9-py3-none-any.whl", upload: lookupCut},
+		{name: "demo-0.8-py3-none-any.whl", upload: "2026-05-17T23:59:59Z"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupFound || got.Version != "0.8" {
+		t.Errorf("lookup = %+v, want found 0.8: the 1.0 wheel is young and 0.9 sits on the cut", got)
+	}
+	got = lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+	if got.State != LookupTooNew {
+		t.Errorf("named 1.0 = %+v, want too-new", got)
+	}
+}

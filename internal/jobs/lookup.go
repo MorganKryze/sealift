@@ -250,7 +250,7 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 		}
 		versions = append(versions, r.Version)
 		files[r.Version] = r.Files
-		if t, ok := firstUpload(r.Files); ok {
+		if t, ok := firstUpload(slices.DeleteFunc(slices.Clone(r.Files), func(f pip.IndexFile) bool { return !isWheel(f) })); ok {
 			dates[r.Version] = t
 		}
 	}
@@ -258,7 +258,9 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 		named = req.Version
 	}
 	published := func(v string) (time.Time, bool) { t, ok := dates[v]; return t, ok }
-	if !settle(store.Pip, out, versions, published, cut, named, exists) {
+	// The analysis keeps only wheels uploaded strictly before the cut, so
+	// a release dates from its first wheel and one on the cut is young.
+	if !settle(store.Pip, out, versions, published, cut.Add(-time.Nanosecond), named, exists) {
 		return
 	}
 	chosen := files[out.Version]
