@@ -836,3 +836,63 @@ func TestQueueAddRefusesAMoveThatBreaksARuleWithTheRule(t *testing.T) {
 		t.Errorf("analyses = %d, want the crossing alone", len(infos))
 	}
 }
+
+// pipCrossing writes a done pip analysis of project, id, whose result
+// holds pkgs (name@version) and, for an add, its add.json.
+func pipCrossing(t *testing.T, p store.Project, id string, add *Add, pkgs ...string) {
+	t.Helper()
+	dir := filepath.Join(p.Dir, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	var result PipResult
+	for _, key := range pkgs {
+		name, version, _ := strings.Cut(key, "@")
+		result.Packages = append(result.Packages, PipPackage{Name: name, Version: version})
+	}
+	raw, _ := json.Marshal(result)
+	writes := map[string][]byte{"status.json": []byte(`{"state":"done"}`), "pip-result.json": raw}
+	if add != nil {
+		writes["add.json"], _ = json.Marshal(add)
+	}
+	for name, body := range writes {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAddAnalysesAPipAddWithTheEarlierAddsAndWhatItBrings(t *testing.T) {
+	wheel := func(name string) []pipFile { return []pipFile{{name: name + "-py3-none-any.whl", upload: oldDate}} }
+	index := &fakeIndex{files: wheel("demo-1.0"), pages: map[string][]pipFile{"idna": wheel("idna-3.7"), "certifi": wheel("certifi-2024.2.2")}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("demo==1.0\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	pipCrossing(t, p, "20260401T100000Z", nil, "demo@1.0")
+	pipCrossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"idna", "3.7"}}}, "demo@1.0", "idna@3.7")
+
+	_, _, err = f.svc.QueueAdd(AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"idna", "3.8"}}})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "idna is already in the project; an update moves it") {
+		t.Fatalf("err = %v, want idna refused as held by the earlier add", err)
+	}
+
+	f.uv.set = []runner.Resolved{{Name: "certifi", Version: "2024.2.2"}, {Name: "demo", Version: "1.0"}, {Name: "idna", Version: "3.7"}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"certifi", "2024.2.2"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r PipResult
+	if err := json.Unmarshal(info.PipResult, &r); err != nil || r.Add == nil {
+		t.Fatalf("pip-result.json holds no add: %s", info.PipResult)
+	}
+	if len(r.Add.Packages) != 1 || r.Add.Packages[0].Name != "certifi" || r.Add.Packages[0].Published != oldDate || r.Add.Unchanged != 2 {
+		t.Fatalf("add = %+v, want certifi brought and demo and idna unchanged", r.Add)
+	}
+	calls := f.uv.Calls()
+	if len(calls) != 1 || !strings.Contains(string(calls[0].Requirements), "idna==3.7") || !strings.Contains(string(calls[0].Requirements), "certifi==2024.2.2") {
+		t.Fatalf("uv requirements = %q, want the earlier add's idna and certifi", calls)
+	}
+}

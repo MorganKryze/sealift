@@ -91,6 +91,7 @@ type pipFile struct {
 // with that status.
 type fakeIndex struct {
 	files            []pipFile
+	pages            map[string][]pipFile // the files of other projects, by name
 	provenanceStatus int
 	hits             atomic.Int32
 	holdProvenance   bool
@@ -101,9 +102,13 @@ type fakeIndex struct {
 func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.hits.Add(1)
 	switch {
-	case r.URL.Path == "/simple/demo/":
+	case r.URL.Path == "/simple/demo/" || f.pages[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")] != nil:
+		files := f.files
+		if r.URL.Path != "/simple/demo/" {
+			files = f.pages[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")]
+		}
 		var entries []string
-		for _, file := range f.files {
+		for _, file := range files {
 			e := fmt.Sprintf(`{"filename":%q,"url":"/files/%s","hashes":{"sha256":"%s"},"upload-time":%q`, file.name, file.name, strings.Repeat("a", 64), file.upload)
 			switch {
 			case file.key != "":
