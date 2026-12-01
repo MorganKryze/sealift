@@ -2212,3 +2212,76 @@ func TestSetReadsNothingAsHeldFromAnExportManifestPastTheBound(t *testing.T) {
 		t.Errorf("resolved = %v, want nothing read from a manifest past %d bytes", set.Resolved, archive.MaxManifestSize)
 	}
 }
+
+func TestAddSignsNothingATakenProbeHoldsThatTheProjectHeld(t *testing.T) {
+	f, p := reactShop(t)
+	// react 19's probe holds loose-envify 1.4.0, which the project's
+	// react 18 already pulled in.
+	f.pnpm.trees["react@19.0.0"] = []string{"loose-envify@1.4.0", "scheduler@0.25.0"}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}}, Moves: []Pin{{"react", "19.0.0"}}})
+	r := resultOf(t, info)
+	req := request(map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}}, jumpReason("zod needs react 19.", "react"))
+	want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "scheduler", Version: "0.25.0", Via: "react"}}
+	if got := ReviewOf(r, req, nil).Added; !reflect.DeepEqual(got, want) {
+		t.Errorf("added = %+v, want %+v: loose-envify is the project's", got, want)
+	}
+}
+
+func TestAddSignsANamedPackageLeftOutUnderATakenProbeThatHoldsIt(t *testing.T) {
+	f, p := reactShop(t)
+	f.pnpm.trees["zod@3.23.8"] = []string{"stdlib@1.0.0"}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}, {"stdlib", "1.0.0"}}})
+	r := resultOf(t, info)
+	added := ReviewOf(r, request(map[string][]string{"zod": {"3.23.8"}}), nil).Added
+	if want := (archive.ReviewAdded{Name: "stdlib", Version: "1.0.0", Via: "zod"}); !slices.Contains(added, want) {
+		t.Errorf("added = %+v, want %+v", added, want)
+	}
+}
+
+func TestAddExportShipsANamedPackageLeftOutThatATakenProbeHolds(t *testing.T) {
+	exp, exportDir := addExport(t, map[string][]string{"zod": {"3.23.8"}})
+	probe := filepath.Join(exp.Analysis.Dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml")
+	held, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, probe))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chalk, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, filepath.Join(exp.Analysis.Dir, "candidates", "chalk@5.3.0", "pnpm-lock.yaml")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := chalk[slices.IndexFunc(chalk, func(p npm.LockPackage) bool { return p.Name == "chalk" })]
+	writeLockfile(t, probe, append(held, named)...)
+	exp.Analysis.Result.Add.Packages[1].Vias = []string{"chalk", "zod"}
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v, want zod's probe shipped whole", err)
+	}
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil || !slices.Contains(m.Review.Added, archive.ReviewAdded{Name: "chalk", Version: "5.3.0", Via: "zod"}) {
+		t.Errorf("review = %+v, want chalk signed under zod", m.Review)
+	}
+}
+
+func TestAddExportShipsATakenProbeThatHoldsAPackageTheProjectHeld(t *testing.T) {
+	exp, exportDir := addExport(t, map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}})
+	moved, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, filepath.Join(exp.Analysis.Dir, "candidates", "react@19.0.0", "pnpm-lock.yaml")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := moved[slices.IndexFunc(moved, func(p npm.LockPackage) bool { return p.Name == "loose-envify" })]
+	writeLockfile(t, filepath.Join(exp.Analysis.Dir, "project", "pnpm-lock.yaml"), loose)
+	a := exp.Analysis.Result.Add
+	a.Packages = slices.DeleteFunc(a.Packages, func(p AddedPackage) bool { return p.Name == "loose-envify" })
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v, want the held loose-envify shipped unsigned", err)
+	}
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil || slices.ContainsFunc(m.Review.Added, func(a archive.ReviewAdded) bool { return a.Name == "loose-envify" }) {
+		t.Errorf("review = %+v, want loose-envify, the project's, unsigned", m.Review)
+	}
+}
