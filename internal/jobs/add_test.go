@@ -592,6 +592,35 @@ func TestUpdateWarnsOfACrossingADamagedAddLeftOutOfTheSet(t *testing.T) {
 	})
 }
 
+func TestUpdateWarnsOfACrossingWhoseExportManifestIsDamaged(t *testing.T) {
+	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
+	unseal(t, p)
+	seal(t, p, "20260402T110000Z", "20260402T100000Z", zod()...)
+	if err := os.WriteFile(filepath.Join(p.Dir, "exports", "20260402T110000Z", "manifest.json"), []byte(`{"analysisId":"20260402T100000Z","createdAt":"2026-04-02T11:00:00Z","packages":[{"name":"zod","version":"3.23.8"}],"review":{"added":"zod"}}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Dir, "exports", "20260402T110000Z", "status.json"), []byte(`{"state":"done","analysisId":"20260402T100000Z"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v, want the damaged crossing skipped", err)
+	}
+	if _, ok := set.Versions["zod"]; ok {
+		t.Errorf("versions = %v, want zod left out", set.Versions)
+	}
+	info := updateOf(t, f, p)
+	var r Result
+	if err := json.Unmarshal(info.Result, &r); err != nil {
+		t.Fatalf("result of %s (%+v): %v", info.State, info.Failure, err)
+	}
+	if !slices.Contains(r.Warnings, want) {
+		t.Fatalf("warnings = %q, want %q", r.Warnings, want)
+	}
+}
+
 // updateOf queues an update of p and waits for it to end.
 func updateOf(t *testing.T, f *treeFixture, p store.Project) store.AnalysisInfo {
 	t.Helper()

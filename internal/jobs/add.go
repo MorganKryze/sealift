@@ -223,9 +223,14 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 		adds = append(adds, add)
 		addIDs = append(addIDs, infos[i].ID)
 	}
-	sealed, err := s.sealed(p, addIDs)
+	sealed, damaged, err := s.sealed(p, addIDs)
 	if err != nil {
 		return Set{}, err
+	}
+	for i := range infos {
+		if damaged[infos[i].ID] {
+			set.Damaged = append(set.Damaged, infos[i].CreatedAt)
+		}
 	}
 	for i := len(adds) - 1; i >= 0; i-- {
 		for _, pin := range slices.Concat(adds[i].Packages, adds[i].Moves) {
@@ -265,14 +270,17 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 // at Review adds nothing to the set, even when another package's tree
 // ships it. An export with no review counts every package it ships. An
 // add never exported adds nothing.
-func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]bool, error) {
-	sealed := map[string]map[string]bool{}
+// An add whose latest done export cannot be read lands in damaged and
+// adds nothing.
+func (s *Service) sealed(p store.Project, ids []string) (sealed map[string]map[string]bool, damaged map[string]bool, err error) {
+	sealed = map[string]map[string]bool{}
+	damaged = map[string]bool{}
 	if len(ids) == 0 {
-		return sealed, nil
+		return sealed, damaged, nil
 	}
 	exports, err := s.store.Exports(p.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, e := range exports {
 		if e.State != store.Done || !slices.Contains(ids, e.AnalysisID) || sealed[e.AnalysisID] != nil {
@@ -280,7 +288,10 @@ func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]b
 		}
 		f, err := s.store.ExportFile(p.ID, e.ID, "manifest.json")
 		if err != nil {
-			return nil, err
+			slog.Warn("jobs: skip an add whose export manifest.json is unreadable", "project", p.ID, "export", e.ID, "error", err)
+			sealed[e.AnalysisID] = map[string]bool{}
+			damaged[e.AnalysisID] = true
+			continue
 		}
 		var m struct {
 			Packages []struct{ Name, Version string } `json:"packages"`
@@ -293,7 +304,12 @@ func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]b
 		err = json.NewDecoder(f).Decode(&m)
 		f.Close()
 		if err != nil {
-			return nil, fmt.Errorf("jobs: read manifest.json of export %s: %w", e.ID, err)
+			// One damaged crossing must not lock the project out of
+			// adds and updates; its packages leave the set.
+			slog.Warn("jobs: skip an add whose export manifest.json is damaged", "project", p.ID, "export", e.ID, "error", err)
+			sealed[e.AnalysisID] = map[string]bool{}
+			damaged[e.AnalysisID] = true
+			continue
 		}
 		var pins []Pin
 		if m.Review == nil {
@@ -325,7 +341,7 @@ func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]b
 		}
 		sealed[e.AnalysisID] = pkgs
 	}
-	return sealed, nil
+	return sealed, damaged, nil
 }
 
 // warnings names each add the set left out for its damaged record, for
