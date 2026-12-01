@@ -188,6 +188,33 @@ func crossing(t *testing.T, p store.Project, id string, add *Add, keys ...string
 			t.Fatal(err)
 		}
 	}
+	if add != nil {
+		seal(t, p, id, id, slices.Concat(add.Packages, add.Moves)...)
+	}
+}
+
+// seal writes a done export id of p's analysis that carries pins.
+func seal(t *testing.T, p store.Project, id, analysisID string, pins ...Pin) {
+	t.Helper()
+	dir := filepath.Join(p.Dir, "exports", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if pins == nil {
+		pins = []Pin{}
+	}
+	raw, _ := json.Marshal(map[string]any{"analysisId": analysisID, "createdAt": time.Now().UTC(), "packages": pins})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o664); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unseal removes every export of p.
+func unseal(t *testing.T, p store.Project) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(p.Dir, "exports")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // reactShop is a registry and a project on react 18 with react-dom: the
@@ -403,6 +430,53 @@ func TestSetOfAnUpdateAfterAnAddKeepsTheAddedPackages(t *testing.T) {
 	}
 }
 
+func TestSetLeavesOutAnAddNeverSealed(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}})
+	unseal(t, p)
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if _, ok := set.Versions["zod"]; ok || set.Versions["react"] != "18.3.1" {
+		t.Fatalf("versions = %v, want the project's file alone", set.Versions)
+	}
+}
+
+func TestSetTakesWhatTheLatestDoneExportOfAnAddSealed(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"zod", "3.23.8"}, {"chalk", "5.3.0"}}})
+	unseal(t, p)
+	seal(t, p, "20260402T110000Z", "20260402T100000Z", Pin{"zod", "3.23.8"}, Pin{"chalk", "5.3.0"})
+	seal(t, p, "20260402T120000Z", "20260402T100000Z", Pin{"chalk", "5.3.0"})
+	failed := filepath.Join(p.Dir, "exports", "20260402T130000Z")
+	if err := os.MkdirAll(failed, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(failed, "status.json"), []byte(`{"state":"failed","analysisId":"20260402T100000Z"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if _, ok := set.Versions["zod"]; ok || set.Versions["chalk"] != "5.3.0" {
+		t.Fatalf("versions = %v, want chalk alone: zod was left out of the latest export", set.Versions)
+	}
+}
+
+func TestAddAllowsAPackageAnEarlierAddNeverSealed(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
+	seal(t, p, "20260402T100000Z", "20260402T100000Z")
+	ended := f.ended()
+	_, info, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if err != nil {
+		t.Fatalf("QueueAdd: %v", err)
+	}
+	f.wait(t, ended, p.ID, info.ID)
+}
+
 // updateOf queues an update of p and waits for it to end.
 func updateOf(t *testing.T, f *treeFixture, p store.Project) store.AnalysisInfo {
 	t.Helper()
@@ -442,6 +516,7 @@ func TestUpdateOfAnAddOnlyProjectResolvesItsAddedPackages(t *testing.T) {
 	f, _ := reactShop(t)
 	p, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
 	resultOf(t, info)
+	seal(t, p, info.ID, info.ID, zod()...)
 	if update := updateOf(t, f, p); update.State != store.Done {
 		t.Fatalf("update = %s (%+v), want done from the add's zod", update.State, update.Failure)
 	}
@@ -1023,6 +1098,9 @@ func pipCrossing(t *testing.T, p store.Project, id string, add *Add, pkgs ...str
 			t.Fatal(err)
 		}
 	}
+	if add != nil {
+		seal(t, p, id, id, slices.Concat(add.Packages, add.Moves)...)
+	}
 }
 
 func TestAddAnalysesAPipAddWithTheEarlierAddsAndWhatItBrings(t *testing.T) {
@@ -1193,7 +1271,8 @@ func TestSetAppliesTheAddsOldestFirst(t *testing.T) {
 
 func TestSetOfTheNextAddReadsTheLockfileAnAddWrote(t *testing.T) {
 	f, p := reactShop(t)
-	queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	seal(t, p, info.ID, info.ID, zod()...)
 	set, err := f.svc.projectSet(p)
 	if err != nil {
 		t.Fatalf("projectSet: %v", err)

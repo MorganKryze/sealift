@@ -191,6 +191,7 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 	}
 	var latest *store.AnalysisInfo
 	var adds []Add
+	var addIDs []string
 	for i := range infos {
 		if infos[i].State != store.Done {
 			continue
@@ -210,10 +211,17 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			continue
 		}
 		adds = append(adds, add)
+		addIDs = append(addIDs, infos[i].ID)
+	}
+	sealed, err := s.sealed(p, addIDs)
+	if err != nil {
+		return Set{}, err
 	}
 	for i := len(adds) - 1; i >= 0; i-- {
 		for _, pin := range slices.Concat(adds[i].Packages, adds[i].Moves) {
-			set.Versions[set.key(pin.Name)] = pin.Version
+			if sealed[addIDs[i]][set.key(pin.Name)+"@"+pin.Version] {
+				set.Versions[set.key(pin.Name)] = pin.Version
+			}
 		}
 	}
 	if latest != nil && withResolved {
@@ -226,6 +234,47 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 		set.Resolved = resolved
 	}
 	return set, nil
+}
+
+// sealed maps each of the analyses ids of p to the name@version its
+// latest done export carries: what crossed, so a package left out at
+// Review, or an add never exported, adds nothing to the set.
+func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]bool, error) {
+	sealed := map[string]map[string]bool{}
+	if len(ids) == 0 {
+		return sealed, nil
+	}
+	exports, err := s.store.Exports(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range exports {
+		if e.State != store.Done || !slices.Contains(ids, e.AnalysisID) || sealed[e.AnalysisID] != nil {
+			continue
+		}
+		f, err := s.store.ExportFile(p.ID, e.ID, "manifest.json")
+		if err != nil {
+			return nil, err
+		}
+		var m struct {
+			Packages []struct{ Name, Version string } `json:"packages"`
+		}
+		err = json.NewDecoder(f).Decode(&m)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("jobs: read manifest.json of export %s: %w", e.ID, err)
+		}
+		pkgs := map[string]bool{}
+		for _, pkg := range m.Packages {
+			name := pkg.Name
+			if p.Ecosystem == store.Pip {
+				name = pip.Normalize(name)
+			}
+			pkgs[name+"@"+pkg.Version] = true
+		}
+		sealed[e.AnalysisID] = pkgs
+	}
+	return sealed, nil
 }
 
 // key is a package's name as the set keys it: normalized for pip.
