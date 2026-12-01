@@ -11,6 +11,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/jobs"
 )
 
 // checkAddAnalysis stores a done npm add of a and b, which share a hidden
@@ -97,5 +100,39 @@ func TestReviewCheckWordsTheExportsRefusalAsItsCause(t *testing.T) {
 	}
 	if status := postJSON(t, fmt.Sprintf("%s/api/projects/%s/analyses/20990101T000000Z/review-check", srv.URL, id), req, &problem); status != http.StatusNotFound {
 		t.Errorf("unknown analysis status = %d, want 404", status)
+	}
+}
+
+func TestReviewCheckWordsAConflictOfTheExportAsItsCause(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	status := filepath.Join(h.Store.Root(), "projects", id, "analyses", "20260917T101502Z", "status.json")
+	if err := os.WriteFile(status, []byte(`{"state":"running"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"a": {"1.0.0"}}}
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusConflict {
+		t.Fatalf("export status = %d, want 409", code)
+	}
+	var check ReviewCheck
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if check.Ready || !slices.Equal(check.Refusals, []string{*problem.Detail}) || len(check.Needs) != 0 {
+		t.Errorf("check = %+v, want the export's %q as its one refusal", check, *problem.Detail)
+	}
+}
+
+func TestReviewCheckFlagsTheSignedMovesThatJumpAMajor(t *testing.T) {
+	check := jobs.ReviewCheck{Review: archive.Review{
+		Jumps:   []archive.ReviewJump{{Packages: []archive.ReviewMove{{Name: "react", From: "18.3.1", To: "19.0.0"}}}},
+		Updates: []archive.ReviewUpdate{{Name: "qs", From: "6.0.0", To: "6.0.1"}},
+	}}
+	got := reviewCheckToAPI(check, true).Signed.Moves
+	want := []SignedMove{{Name: "react", From: "18.3.1", To: "19.0.0", Jump: true}, {Name: "qs", From: "6.0.0", To: "6.0.1"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %+v, want %+v", got, want)
 	}
 }
