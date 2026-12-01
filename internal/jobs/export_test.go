@@ -2254,3 +2254,50 @@ func TestExportRefusesToShipANewPackageItsReviewDoesNotSign(t *testing.T) {
 		t.Errorf("writeManifest = %v, want css-box-model@1.2.1 refused: shipped, new and unsigned", err)
 	}
 }
+
+func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
+	h := newTestHarness(t)
+	dir := filepath.Join(t.TempDir(), "analyses", "20261201T080000Z")
+	pkg := func(name, version string) npm.LockPackage {
+		return npm.LockPackage{Name: name, Version: version, Integrity: sriOf([]byte(name + version))}
+	}
+	// zod's probe holds the react move it peers on, which the selection
+	// leaves out; only the combined resolve places stray, signed via zod.
+	writeLockfile(t, filepath.Join(dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("react", "19.0.0"))
+	writeLockfile(t, filepath.Join(dir, "combined", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("stray", "1.0.0"))
+	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), pkg("react", "18.3.1"))
+	for name, body := range map[string]string{
+		"project.trivy.json": `{"SchemaVersion": 2, "Results": []}`,
+		"candidates.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-REACT", "PkgName": "react", "InstalledVersion": "19.0.0", "Severity": "HIGH", "Title": "react bug"},
+    {"VulnerabilityID": "CVE-STRAY", "PkgName": "stray", "InstalledVersion": "1.0.0", "Severity": "LOW", "Title": "stray bug"}
+  ]}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exportDir := filepath.Join(t.TempDir(), "exports", "20261201T090000Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, dir, exportDir, false)
+	exp.Analysis.Result = Result{
+		Dependencies: []DependencyResult{
+			{Name: "zod", Candidates: []Candidate{{Version: "3.23.8"}}},
+			{Name: "react", Current: "18.3.1", Candidates: []Candidate{{Version: "19.0.0"}}},
+		},
+		Add: &AddResult{Packages: []AddedPackage{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}},
+	}
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	if err := exp.writeFindingsCSV(); err != nil {
+		t.Fatalf("writeFindingsCSV: %v", err)
+	}
+	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
+	if !strings.Contains(got, "zod,,3.23.8,stray,1.0.0,CVE-STRAY,low,introduced") {
+		t.Errorf("findings.csv lacks stray's CVE on zod:\n%s", got)
+	}
+	if strings.Contains(got, "CVE-REACT") {
+		t.Errorf("findings.csv lists the left-out move's CVE:\n%s", got)
+	}
+}

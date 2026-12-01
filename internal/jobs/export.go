@@ -907,12 +907,18 @@ func (e *Export) writeFindingsCSV() error {
 	// have no candidate lockfile: each compares with what the project
 	// held, its own lockfile and scan, none for an add with no project.
 	var held, combined []string
-	if e.Analysis.Result.Add != nil {
+	var drop func(npm.LockPackage) bool
+	signedVia := map[string]string{}
+	if a := e.Analysis.Result.Add; a != nil {
 		if held, findings, err = e.heldFindings(platform, findings); err != nil {
 			return err
 		}
 		if combined, err = e.combinedKeys(platform); err != nil {
 			return err
+		}
+		drop = leftOut(e.Analysis.Result, e.Request.Selection)
+		for _, p := range addedOf(a, e.Request.Selection) {
+			signedVia[p.Name+"@"+p.Version] = p.Via
 		}
 	}
 	ix := rank.NewIndex(findings)
@@ -926,17 +932,24 @@ func (e *Export) writeFindingsCSV() error {
 		current := currentVersionOf(e.Analysis.Result, name)
 		var currentKeys []string
 		if e.Analysis.Result.Add == nil {
-			currentKeys, err = e.lockfileKeys(platform, name, current)
+			currentKeys, err = e.lockfileKeys(platform, name, current, nil)
 			if err != nil {
 				return err
 			}
 		}
 		for _, version := range versions {
-			selectedKeys, err := e.lockfileKeys(platform, name, version)
+			selectedKeys, err := e.lockfileKeys(platform, name, version, drop)
 			if err != nil {
 				return err
 			}
 			if e.Analysis.Result.Add != nil {
+				// What ships with name: its probe as the package list
+				// filters it, and the combined keys signed via name.
+				for _, key := range combined {
+					if via, ok := signedVia[key]; ok && via == name && !slices.Contains(selectedKeys, key) {
+						selectedKeys = append(selectedKeys, key)
+					}
+				}
 				currentKeys = heldIn(held, combined, selectedKeys, name, current)
 			}
 			deps = append(deps, report.DependencyResolution{
@@ -1046,10 +1059,15 @@ func (e *Export) heldFindings(platform npm.Platform, findings []rank.Finding) ([
 	return keys, findings, nil
 }
 
-func (e *Export) lockfileKeys(platform npm.Platform, name, version string) ([]string, error) {
+// lockfileKeys reads the platform's keys of a candidate's lockfile,
+// without each package drop reports.
+func (e *Export) lockfileKeys(platform npm.Platform, name, version string, drop func(npm.LockPackage) bool) ([]string, error) {
 	pkgs, err := e.readLockfile(e.candidateLockfilePath(name, version))
 	if err != nil {
 		return nil, err
+	}
+	if drop != nil {
+		pkgs = slices.DeleteFunc(pkgs, drop)
 	}
 	keys := make([]string, 0, len(pkgs))
 	for _, p := range platform.Filter(pkgs) {
