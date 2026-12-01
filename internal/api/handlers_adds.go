@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -31,7 +33,20 @@ func (h *Handlers) QueueAdd(_ context.Context, req QueueAddRequestObject) (Queue
 	if err != nil {
 		return QueueAdddefaultApplicationProblemPlusJSONResponse(autoProblem("queue an add", err)), nil
 	}
-	return QueueAdd201JSONResponse{Project: projectToAPI(project, []store.AnalysisInfo{info}, nil), Analysis: analysisToAPI(info)}, nil
+	analyses, exports := []store.AnalysisInfo{info}, []store.ExportInfo(nil)
+	if in.ProjectID != "" {
+		// The add is queued: a read that fails here answers it alone.
+		earlier, aerr := h.Store.Analyses(project.ID)
+		done, eerr := h.Store.Exports(project.ID)
+		if err := errors.Join(aerr, eerr); err != nil {
+			slog.Warn("api: read the crossings of a project an add joins", "project", project.ID, "error", err)
+		} else {
+			// A job that already ended is listed with its queued answer.
+			earlier = slices.DeleteFunc(earlier, func(a store.AnalysisInfo) bool { return a.ID == info.ID })
+			analyses, exports = append(analyses, earlier...), done
+		}
+	}
+	return QueueAdd201JSONResponse{Project: projectToAPI(project, analyses, exports), Analysis: analysisToAPI(info)}, nil
 }
 
 func pinsOf(pins []Pin) []jobs.Pin {

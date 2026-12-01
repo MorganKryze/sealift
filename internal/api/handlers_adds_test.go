@@ -69,3 +69,32 @@ func TestQueueAddKeepsTheContractsVersion1(t *testing.T) {
 		t.Error("api/openapi.yaml has no POST /adds")
 	}
 }
+
+func TestQueueAddToAProjectAnswersItsEarlierCrossingsAndExports(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(p.Dir, "analyses", "20260401T100000Z"), filepath.Join(p.Dir, "exports", "20260401T110000Z")} {
+		if err := os.MkdirAll(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"done","analysisId":"20260401T100000Z"}`), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, body := postAdd(t, srv, `{"ecosystem":"npm","project":"`+p.ID+`","packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d (%v), want 201", status, body)
+	}
+	project, _ := body["project"].(map[string]any)
+	analyses, _ := project["analyses"].([]any)
+	exports, _ := project["exports"].([]any)
+	if len(analyses) != 2 || len(exports) != 1 {
+		t.Fatalf("project = %v, want the add and the earlier crossing, and the export", project)
+	}
+	if first, _ := analyses[0].(map[string]any); first["state"] != "queued" {
+		t.Errorf("first analysis = %v, want the queued add", first)
+	}
+}
