@@ -1001,3 +1001,46 @@ func TestLookupResolvesNoTreeWhenOneToolIsNotReady(t *testing.T) {
 		})
 	}
 }
+
+func TestSetLeavesOutAnAddThatDidNotFinish(t *testing.T) {
+	f, p := reactShop(t)
+	for id, state := range map[string]string{"20260402T100000Z": "failed", "20260403T100000Z": "interrupted"} {
+		crossing(t, p, id, &Add{Packages: []Pin{{Name: "zod", Version: "3.23.8"}}}, "zod@3.23.8")
+		status := filepath.Join(p.Dir, "analyses", id, "status.json")
+		if err := os.WriteFile(status, []byte(`{"state":"`+state+`"}`), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if _, held := set.Versions["zod"]; held || set.Resolved["zod@3.23.8"] || !set.Resolved["lodash@4.17.21"] {
+		t.Fatalf("set = %v, %v; want the done crossing's alone", set.Versions, set.Resolved)
+	}
+}
+
+func TestSetAppliesTheAddsOldestFirst(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{Name: "zod", Version: "3.22.0"}}}, "zod@3.22.0")
+	crossing(t, p, "20260403T100000Z", &Add{Packages: []Pin{{Name: "chalk", Version: "5.3.0"}}, Moves: []Pin{{Name: "zod", Version: "3.23.8"}}}, "zod@3.23.8", "chalk@5.3.0")
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if set.Versions["zod"] != "3.23.8" || set.Versions["chalk"] != "5.3.0" {
+		t.Fatalf("versions = %v, want the later add's zod 3.23.8", set.Versions)
+	}
+}
+
+func TestSetOfTheNextAddReadsTheLockfileAnAddWrote(t *testing.T) {
+	f, p := reactShop(t)
+	queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if !set.Resolved["zod@3.23.8"] || !set.Resolved["lodash@4.17.21"] || set.Versions["zod"] != "3.23.8" {
+		t.Fatalf("set = %v, %v; want the add's resolved set", set.Versions, set.Resolved)
+	}
+}
