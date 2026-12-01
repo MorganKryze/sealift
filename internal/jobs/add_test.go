@@ -477,6 +477,47 @@ func TestAddAllowsAPackageAnEarlierAddNeverSealed(t *testing.T) {
 	f.wait(t, ended, p.ID, info.ID)
 }
 
+func TestUpdateWarnsOfACrossingADamagedAddLeftOutOfTheSet(t *testing.T) {
+	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	t.Run("npm", func(t *testing.T) {
+		f, p := reactShop(t)
+		crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
+		if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "add.json"), []byte("{"), 0o664); err != nil {
+			t.Fatal(err)
+		}
+		info := updateOf(t, f, p)
+		var r Result
+		if err := json.Unmarshal(info.Result, &r); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(r.Warnings, want) {
+			t.Fatalf("warnings = %q, want %q", r.Warnings, want)
+		}
+	})
+	t.Run("pip", func(t *testing.T) {
+		index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: oldDate}}}
+		f := newTreeFixture(t, nil, index)
+		f.ready(t)
+		p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("demo==1.0\n")}}, store.DefaultPipTarget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipCrossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"idna", "3.7"}}}, "demo@1.0", "idna@3.7")
+		if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "add.json"), []byte("{"), 0o664); err != nil {
+			t.Fatal(err)
+		}
+		f.uv.set = []runner.Resolved{{Name: "demo", Version: "1.0"}}
+		info := updateOf(t, f, p)
+		var r PipResult
+		if err := json.Unmarshal(info.PipResult, &r); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(r.Warnings, want) {
+			t.Fatalf("warnings = %q (%s, %+v), want %q", r.Warnings, info.State, info.Failure, want)
+		}
+	})
+}
+
 // updateOf queues an update of p and waits for it to end.
 func updateOf(t *testing.T, f *treeFixture, p store.Project) store.AnalysisInfo {
 	t.Helper()

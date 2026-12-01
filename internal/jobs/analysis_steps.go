@@ -35,6 +35,9 @@ func (r *run) stepValidate() (npm.Manifest, error) {
 				return serr
 			}
 			m.Dependencies = withVersions(m, set.Versions).Dependencies
+			for _, w := range set.warnings() {
+				r.warn(w)
+			}
 		}
 		problems := m.Validate()
 		if r.a.Add != nil {

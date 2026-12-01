@@ -119,6 +119,8 @@ type Set struct {
 	Versions  map[string]string
 	Resolved  map[string]bool
 	Of        time.Time
+	// Damaged holds when each add left out for a damaged add.json ran.
+	Damaged []time.Time
 
 	target    store.Target
 	pipTarget store.PipTarget
@@ -208,6 +210,7 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			// One damaged crossing must not lock the project out of
 			// adds and updates; its packages leave the set.
 			slog.Warn("jobs: skip a damaged add.json", "project", p.ID, "analysis", infos[i].ID, "error", err)
+			set.Damaged = append(set.Damaged, infos[i].CreatedAt)
 			continue
 		}
 		adds = append(adds, add)
@@ -275,6 +278,16 @@ func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]b
 		sealed[e.AnalysisID] = pkgs
 	}
 	return sealed, nil
+}
+
+// warnings names each add the set left out for its damaged record, for
+// the review of an update that starts from the set.
+func (set Set) warnings() []string {
+	out := []string{}
+	for _, at := range set.Damaged {
+		out = append(out, fmt.Sprintf("The add of %s is left out of the project's set: its record is damaged.", at.UTC().Format("2006-01-02 15:04 UTC")))
+	}
+	return out
 }
 
 // key is a package's name as the set keys it: normalized for pip.
@@ -1225,6 +1238,9 @@ func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
 		return nil, err
 	}
 	r.before = set
+	if r.a.Add == nil {
+		r.warnings = append(r.warnings, set.warnings()...)
+	}
 	files := make([]pip.File, len(stored))
 	for i, f := range stored {
 		files[i] = pip.File{Name: f.Name, Data: f.Data}
