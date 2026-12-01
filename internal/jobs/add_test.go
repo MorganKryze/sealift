@@ -698,3 +698,32 @@ func TestAddFailsWhenTheRegistryGivesNoMetadataForAPin(t *testing.T) {
 		t.Fatalf("state %s, failure %+v; want %q", info.State, info.Failure, want)
 	}
 }
+
+func TestAddRefusesAPinOrAMoveTheAgeRuleDoesNotAccept(t *testing.T) {
+	f, p := reactShop(t)
+	for _, req := range []struct {
+		add  AddRequest
+		want string
+	}{
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"drei", "9.2.0"}, {"three", "0.160.0"}}}, "drei@9.2.0 is too new for this instance: published 2026-05-30, and the instance takes releases at least 14 days old"},
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"react", "19.1.0"}}}, "react@19.1.0 is too new for this instance"},
+	} {
+		_, info := queueAdd(t, f, req.add)
+		if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, req.want) {
+			t.Errorf("state %s, failure %+v; want %q", info.State, info.Failure, req.want)
+		}
+	}
+
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: youngDate}}}
+	pf := newTreeFixture(t, nil, index)
+	pf.ready(t)
+	pf.uv.set = []runner.Resolved{{Name: "demo", Version: "1.0"}}
+	_, info := queueAdd(t, pf, AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
+	want := "demo 1.0 is too new for this instance: published 2026-05-30, and the instance takes releases at least 14 days old"
+	if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, want) {
+		t.Fatalf("pip: state %s, failure %+v; want %q", info.State, info.Failure, want)
+	}
+	if calls := pf.uv.Calls(); len(calls) != 0 {
+		t.Errorf("uv ran %d times, want none for a refused pin", len(calls))
+	}
+}

@@ -254,11 +254,48 @@ func (s *Service) resolvedSet(p store.Project, info store.AnalysisInfo) (map[str
 
 // ageCut is the newest publish time the age rule accepts now.
 func (s *Service) ageCut() time.Time {
-	now := time.Now
-	if s.now != nil {
-		now = s.now
+	return cutOf(s.now, s.store.Settings().MinReleaseAgeDays)
+}
+
+// cutOf is the newest publish time the age rule of days accepts at now,
+// the system clock when now is nil.
+func cutOf(now func() time.Time, days int) time.Time {
+	if now == nil {
+		now = time.Now
 	}
-	return now().UTC().Add(-time.Duration(s.store.Settings().MinReleaseAgeDays) * 24 * time.Hour)
+	return now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+}
+
+// tooNew refuses an add's pin the age rule of days does not accept. An
+// exact pin is exempt from the resolver's age rule, so the add holds its
+// pins to it here, as Check does.
+func tooNew(pin string, published time.Time, days int) error {
+	return fmt.Errorf("%s is too new for this instance: published %s, and the instance takes releases at least %d days old", pin, published.UTC().Format(time.DateOnly), days)
+}
+
+// checkAddAges refuses a pip add whose pin the age rule does not accept,
+// dated as a lookup dates it: by its first wheel, before the cut.
+func (r *pipRun) checkAddAges() error {
+	if r.a.Add == nil {
+		return nil
+	}
+	days := r.a.Settings.MinReleaseAgeDays
+	cut := cutOf(r.a.now, days)
+	for _, pin := range r.a.Add.Packages {
+		files, err := r.a.Index.Files(r.ctx, pin.Name, pin.Version)
+		if err != nil {
+			r.log(pin.Name + ": " + err.Error())
+			return fmt.Errorf("%s %s: the index gave no files for this version, so its release date was not checked", pin.Name, pin.Version)
+		}
+		published, ok := firstUpload(slices.DeleteFunc(files, func(f pip.IndexFile) bool { return !isWheel(f) }))
+		if !ok {
+			return fmt.Errorf("%s %s: the index dates no wheel of this version, so the age rule cannot accept it", pin.Name, pin.Version)
+		}
+		if !published.Before(cut) {
+			return tooNew(pin.Name+" "+pin.Version, published, days)
+		}
+	}
+	return nil
 }
 
 // resolveTree resolves pin against set with the target's pnpm or uv,
@@ -782,12 +819,12 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	settings := s.store.Settings()
 	var job Job = &Analysis{
 		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg,
-		Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add,
+		Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{
 			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index,
-			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add,
+			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 		}
 	}
 	if _, err := s.queue.SubmitWith(job, func(queueID string) {
@@ -842,6 +879,13 @@ func (r *run) runAdd(stored npm.Manifest) error {
 					r.log(pin.Name + ": " + d.warning)
 				}
 				return fmt.Errorf("%s@%s: the registry gave no metadata for this version, so its release date and peers were not checked", pin.Name, pin.Version)
+			}
+			published, ok := d.packument.Published(pin.Version)
+			if !ok {
+				return fmt.Errorf("%s@%s: the registry gives no release date for this version, so the age rule cannot accept it", pin.Name, pin.Version)
+			}
+			if published.After(cutOf(r.a.now, r.a.Settings.MinReleaseAgeDays)) {
+				return tooNew(pin.Name+"@"+pin.Version, published, r.a.Settings.MinReleaseAgeDays)
 			}
 			d.newer, d.warning = nil, ""
 			deps = append(deps, d)
@@ -962,7 +1006,7 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 	vector := Vector(rank.VectorOf(index.Set(keysOf(pkgs))))
 	r.result.After = &vector
 
-	tb := &treeBuild{set: set, cut: time.Now().UTC().Add(-time.Duration(r.a.Settings.MinReleaseAgeDays) * 24 * time.Hour), packuments: map[string]npm.Packument{}}
+	tb := &treeBuild{set: set, cut: cutOf(r.a.now, r.a.Settings.MinReleaseAgeDays), packuments: map[string]npm.Packument{}}
 	for _, d := range deps {
 		tb.packuments[d.dep.Name] = d.packument
 	}

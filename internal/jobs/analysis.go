@@ -34,6 +34,8 @@ type Analysis struct {
 	ID       string
 	Add      *Add // the add this analysis takes; nil for an update
 
+	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
+
 	pnpmCJS string // the pnpm of Project.Target, once prepare-tools installed it
 }
 

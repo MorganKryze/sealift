@@ -33,6 +33,8 @@ type PipAnalysis struct {
 	Settings store.Settings
 	Dir, ID  string // the pending analyses/<id> directory and its id
 	Add      *Add   // the add this analysis takes; nil for an update
+
+	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 }
 
 // Kind identifies this job to the queue, as an npm analysis does.

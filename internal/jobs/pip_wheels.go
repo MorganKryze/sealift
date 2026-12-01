@@ -30,6 +30,9 @@ func platformOfPip(t store.PipTarget) pip.Platform {
 // is left to choose-wheels: it installs only when something requires it.
 func (r *pipRun) stepCheckPins() error {
 	return r.runStep("check-pins", func() error {
+		if err := r.checkAddAges(); err != nil {
+			return err
+		}
 		r.pins = r.targetPins()
 		var pkgs []runner.Resolved
 		for _, p := range r.pins {
