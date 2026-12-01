@@ -127,6 +127,9 @@ type Service struct {
 	// beforeSubmit, when set by a test, runs as QueueAdd submits its job,
 	// with the pending directory.
 	beforeSubmit func(dir string)
+	// afterFinalize, when set by a test, runs once a job's directory is
+	// committed and the job is no longer tracked, with its store id.
+	afterFinalize func(id string)
 
 	// lookups bounds the lookups that run at once (see Lookup). now, the
 	// clock of their age rule, and lookupLimit, their time bound, are set
@@ -595,6 +598,9 @@ func (s *Service) finalize(info FinalizeInfo) error {
 		delete(s.byProjectID, tj.projectID)
 	}
 	s.mu.Unlock()
+	if s.afterFinalize != nil {
+		s.afterFinalize(tj.storeID)
+	}
 	return err
 }
 

@@ -434,25 +434,40 @@ func TestLookupAnswersALookupsTreeWithinTheLookupsTime(t *testing.T) {
 // queueAdd queues req and waits for its analysis to end.
 func queueAdd(t *testing.T, f *treeFixture, req AddRequest) (store.Project, store.AnalysisInfo) {
 	t.Helper()
+	ended := f.ended()
 	p, info, err := f.svc.QueueAdd(req)
 	if err != nil {
 		t.Fatalf("QueueAdd: %v", err)
 	}
-	deadline := time.Now().Add(60 * time.Second)
+	return p, f.wait(t, ended, p.ID, info.ID)
+}
+
+// ended makes the service send the id of each job it finalizes.
+func (f *treeFixture) ended() chan string {
+	ch := make(chan string, 8)
+	f.svc.afterFinalize = func(id string) { ch <- id }
+	return ch
+}
+
+// wait reads ended until the analysis id of project ends, then reads it.
+func (f *treeFixture) wait(t *testing.T, ended chan string, projectID, id string) store.AnalysisInfo {
+	t.Helper()
+	timeout := time.After(60 * time.Second)
 	for {
-		if _, _, live := f.svc.LiveState(p.ID, "analysis", info.ID); !live {
-			break
+		select {
+		case got := <-ended:
+			if got != id {
+				continue
+			}
+			done, err := f.st.AnalysisInfo(projectID, id)
+			if err != nil {
+				t.Fatalf("AnalysisInfo: %v", err)
+			}
+			return done
+		case <-timeout:
+			t.Fatal("the analysis did not end within 60 s")
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the add's analysis did not end within 60 s")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	done, err := f.st.AnalysisInfo(p.ID, info.ID)
-	if err != nil {
-		t.Fatalf("AnalysisInfo: %v", err)
-	}
-	return p, done
 }
 
 func resultOf(t *testing.T, info store.AnalysisInfo) Result {
