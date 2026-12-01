@@ -84,6 +84,8 @@ The project is created with its first analysis queued, as for npm.
 | `DELETE /api/projects/{projectId}/analyses/{analysisId}` | Delete the analysis. |
 | `GET /api/projects/{projectId}/analyses/{analysisId}/log` | The full log, as `text/plain`. |
 | `POST /api/projects/{projectId}/analyses/{analysisId}/cancel` | Cancel the analysis, running or queued. |
+| `POST /api/adds` | Queue the analysis of packages, each named at an exact version, added alone or to a project: `{"ecosystem":"npm","project":"shop-acd256","packages":[{"name":"zod","version":"3.23.8"}]}`. With no `project`, it creates a project named after the packages. With one, the add starts from the project's latest crossing and changes none of its stored files, and an npm add's `moves` lists the project's dependencies it moves. 201 with the project and the queued analysis. 400 for a name or version that breaks the ecosystem's rules, more than 50 packages, a package the project already holds, or an ecosystem other than the project's; 404 for an unknown project; 409 while one of the project's jobs is queued or running, or when the tools are not ready. |
+| `POST /api/lookups` | Look up one package in the npm registry or the package index: `{"ecosystem":"pip","name":"rich","version":"13.9.4"}`, `version` optional, and `project` names the project the package would join. 200 with the version the instance would take and its facts. A name or version that breaks the ecosystem's rules answers 200 with the state `malformed` and the rule, before any request. A lookup runs outside the job queue and stops after 45 seconds; a source that does not answer gives `not-available`. 400 for an unknown ecosystem; 404 for an unknown project. |
 
 A done npm analysis carries `result`. Beside each dependency's `current`, `vector`, `cves`, `candidates` and `best`, it holds what the review and the reasons need:
 
@@ -170,7 +172,7 @@ An npm export that takes a version outside its dependency's line, or whose archi
 
 | Field | Content |
 | --- | --- |
-| `kind` | `major-jump` for a jump out of the line, `cve-without-fix` for CVEs that no version fixes |
+| `kind` | `major-jump` for a jump out of the line, `cve-without-fix` for CVEs that no version fixes, `peer-mismatch` for a package an add brings that does not accept the project's version of its peer |
 | `dependencies` | The dependencies the reason covers, by name, at least one. A family needs one `major-jump` reason naming its members. A `cve-without-fix` reason covers every such CVE of the dependencies it names. |
 | `text` | 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character; at most 1,200 characters before trimming. The manifest signs the trimmed text. |
 
@@ -188,7 +190,10 @@ The server checks the reasons after the selection, whatever the client sends. A 
 | `reason 1 (cve-without-fix): the reason is empty` | The text breaks the reason rule; the problem names the rule, such as `is longer than 300 characters` |
 | `reason 3 (major-jump) names a dependency the analysis does not hold` | A name the analysis does not list |
 | `reason 2 (major-jump) names no dependency` | The reason's `dependencies` is empty |
-| `reason 1 has an unknown kind` | `kind` is neither `major-jump` nor `cve-without-fix` |
+| `drei 10.0.0 does not accept react 18.3.1 as its peer and needs a reason` | An add brings a package whose peer range excludes the project's version and no `peer-mismatch` reason names the package |
+| `review.peerMismatch is refuse: drei 10.0.0 does not accept react 18.3.1` | The policy refuses peer conflicts, whatever the reasons. With no release that accepts the project's version it reads `no drei release accepts react 18.3.1`. |
+| `reason 2 (peer-mismatch) names 2 packages, and a peer-mismatch reason covers one` | A `peer-mismatch` reason names more than one package |
+| `reason 1 has an unknown kind` | `kind` is none of `major-jump`, `cve-without-fix` and `peer-mismatch` |
 
 <!-- illustrative -->
 ```json
