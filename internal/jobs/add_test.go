@@ -878,8 +878,8 @@ func TestAddAnalysesAnAddToAProjectWithTheSetBeforeAndTheAddAfter(t *testing.T) 
 	if r.Add.Unchanged != 4 || len(r.Add.Packages) != 1 || r.Add.Packages[0].Publisher.Name != "colinhacks" || len(r.Add.Packages[0].CVEs) != 1 {
 		t.Fatalf("add = %+v, want zod with its CVE and 4 packages unchanged", r.Add)
 	}
-	if !slices.Contains(r.Add.Held, "lodash@4.17.21") || slices.Contains(r.Add.Held, "zod@3.23.8") || !slices.IsSorted(r.Add.Held) {
-		t.Errorf("held = %v, want the project's packages before the add, sorted, lodash 4.17.21 among them and no zod", r.Add.Held)
+	if len(r.Add.Held) != 0 {
+		t.Errorf("held = %v, want none: no CVE of the add names a package the project held", r.Add.Held)
 	}
 }
 
@@ -1423,6 +1423,37 @@ func TestSetAppliesTwoAddsOfTheSameSecondInTheirIDOrder(t *testing.T) {
 	}
 	if !set.Resolved["chalk@5.3.0"] || set.Resolved["zod@3.23.8"] {
 		t.Errorf("resolved = %v, want the second add's lockfile", set.Resolved)
+	}
+}
+
+func TestAddKeepsInHeldOnlyTheProjectsPackagesACVEOfTheAddNames(t *testing.T) {
+	f, p := reactShop(t)
+	f.trivy.db = map[string][]fakeFinding{
+		"loose-envify@1.4.0": {{id: "CVE-2026-11", severity: "LOW"}},
+		"stdlib@1.0.0":       {{id: "CVE-2026-12", severity: "LOW"}},
+		"lodash@4.17.21":     {{id: "CVE-2021-23337", severity: "MEDIUM", fixed: "4.17.22"}},
+	}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID,
+		Packages: []Pin{{"drei", "10.0.0"}, {"three", "0.160.0"}},
+		Moves:    []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}})
+	r := resultOf(t, info)
+	if want := []string{"loose-envify@1.4.0"}; !slices.Equal(r.Add.Held, want) {
+		t.Errorf("held = %v, want %v: the one held package a CVE of drei's tree names", r.Add.Held, want)
+	}
+}
+
+func TestHeldKeysHoldsAtMostTheirBound(t *testing.T) {
+	before := map[string]bool{"react@18.3.1": true}
+	var cves []CVE
+	for i := range maxHeld + 1 {
+		key := fmt.Sprintf("p%d@1.0.0", i)
+		before[key] = true
+		cves = append(cves, CVE{ID: "CVE-2026-1", Package: key})
+	}
+	cves = append(cves, CVE{ID: "CVE-2026-2", Package: "a-new@1.0.0"})
+	got := heldKeys(before, []DependencyResult{{Name: "zod", Candidates: []Candidate{{Version: "3.23.8", CVEs: cves}}}})
+	if len(got) != maxHeld || !slices.IsSorted(got) || slices.Contains(got, "react@18.3.1") || slices.Contains(got, "a-new@1.0.0") {
+		t.Errorf("held = %d keys, sorted %v, want %d sorted keys without react or a-new", len(got), slices.IsSorted(got), maxHeld)
 	}
 }
 

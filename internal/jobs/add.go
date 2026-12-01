@@ -111,8 +111,9 @@ type AddResult struct {
 	Peers     []PeerConflict `json:"peers"`
 	Unchanged int            `json:"unchanged"`
 	// Held lists the name@version of each package the project held before
-	// the add. A reason check exempts a CVE only on one of them, so an
-	// analysis written before the list asks a reason for every CVE.
+	// the add that a CVE of the add names, at most maxHeld. A reason check
+	// exempts a CVE only on one of them, so an analysis written before the
+	// list asks a reason for every CVE.
 	Held []string `json:"held,omitempty"`
 }
 
@@ -1240,10 +1241,7 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
 	}
-	for key := range beforeKeys {
-		result.Held = append(result.Held, key)
-	}
-	slices.Sort(result.Held)
+	result.Held = heldKeys(beforeKeys, r.result.Dependencies)
 	r.result.Add = result
 	return nil
 }
@@ -1340,6 +1338,32 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	}
 	result.Packages = append(result.Packages, hidden...)
 	return result
+}
+
+// maxHeld bounds the held keys an add records in ranking.json. Past it, a
+// CVE on a held package asks a reason, as for an analysis written before
+// the list.
+const maxHeld = 10_000
+
+// heldKeys is the name@version of each package of before that a CVE of
+// the add's candidates names, sorted and at most maxHeld: the only held
+// keys the reason check reads.
+func heldKeys(before map[string]bool, deps []DependencyResult) []string {
+	named := map[string]bool{}
+	for _, d := range deps {
+		for _, c := range d.Candidates {
+			for _, cve := range c.CVEs {
+				if before[cve.Package] {
+					named[cve.Package] = true
+				}
+			}
+		}
+	}
+	out := sortedKeys(named)
+	if len(out) > maxHeld {
+		out = out[:maxHeld]
+	}
+	return out
 }
 
 // addedOf lists what an add's selection signs: each package the add names
