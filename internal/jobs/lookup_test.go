@@ -669,6 +669,24 @@ func TestLookupStopsALookupAfterItsTimeWithNotAvailable(t *testing.T) {
 	}
 }
 
+func TestLookupStopsAWaitForASlotAfterItsTimeWithNotAvailable(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {"1.0.0": {time: "2026-01-01T00:00:00Z"}}}}
+	svc, st := newLookupService(t, reg, nil)
+	holdSlots(t, svc, st)
+	svc.lookupLimit = 100 * time.Millisecond
+	start := time.Now()
+	got := lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("the lookup waited %s for a slot, want about its 100ms limit", waited)
+	}
+	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
+		t.Errorf("a lookup with no free slot = %+v, want not-available", got)
+	}
+	if n := reg.hits.Load(); n != 0 {
+		t.Errorf("the registry got %d requests, want 0", n)
+	}
+}
+
 func TestAcceptedVersionsHoldsTheAgeAndTheNamedMajor(t *testing.T) {
 	dates := map[string]time.Time{
 		"1.0.0": time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
