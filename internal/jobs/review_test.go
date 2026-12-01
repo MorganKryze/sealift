@@ -1099,6 +1099,25 @@ func TestCheckReasonsRefusesAPeerConflictUnderRefuseWhateverItsReasonWithTheFact
 	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), refuse), nil)
 }
 
+func TestCheckReasonsAsksNothingForAPeerConflictOfAVersionTheSelectionLeavesOut(t *testing.T) {
+	r := addReviewResult()
+	// Each of two versions carries its own conflict; the selection takes
+	// 12.2.0 only.
+	r.Dependencies[0].Candidates = append(r.Dependencies[0].Candidates, Candidate{Version: "12.2.0", CVEs: []CVE{}})
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-beautiful-dnd", Version: "12.2.0", Peer: "react-dom", Range: "^16.8.5 || ^17.0.0", ProjectVersion: "19.1.0"})
+	sel := map[string][]string{"react-beautiful-dnd": {"12.2.0"}}
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"react-beautiful-dnd 12.2.0 does not accept react-dom 19.1.0 as its peer and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel), refuse),
+		[]string{"review.peerMismatch is refuse: no react-beautiful-dnd release accepts react-dom 19.1.0"})
+
+	// A version with no conflict of its own asks nothing for another's.
+	r.Add.Peers = r.Add.Peers[:1]
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), nil)
+	assertProblems(t, CheckReasons(r, request(sel), refuse), nil)
+}
+
 func TestCheckReasonsRefusesAPeerReasonThatIsMissingRepeatedOrCoversNothing(t *testing.T) {
 	r := addReviewResult()
 	dnd := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
