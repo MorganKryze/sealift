@@ -261,3 +261,22 @@ func TestCountsTheCarriedItemsARowLeavesOut(t *testing.T) {
 		t.Errorf("review %s, want a capped list and the count of the rest", mustJSON(row.Review))
 	}
 }
+
+func TestAnswersACarriedPeerConflictWithItsPeer(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{{
+		Kind: "peer", Subject: "react-beautiful-dnd@13.1.1", Reason: "Runs on react 19 in our tests.",
+		Peer: &imports.CarriedPeer{Name: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0"},
+	}}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, addReview())
+	row := rowOf(t, readAudit(t, r.get(auditPath(auditFrom, auditTo), "b")), id1)
+	want := []CarriedItem{{
+		Kind: Peer, Subject: "react-beautiful-dnd@13.1.1", Reason: "Runs on react 19 in our tests.",
+		Peer: &CarriedPeer{Name: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0"},
+	}}
+	if row.Review.Carried == nil || !reflect.DeepEqual(*row.Review.Carried, want) {
+		t.Errorf("carried %s, want %s", mustJSON(row.Review.Carried), mustJSON(want))
+	}
+}

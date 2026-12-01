@@ -63,6 +63,9 @@ func auditRowOf(a imports.Audited) AuditRow {
 			if c.Moves > 0 {
 				item.Moves = &c.Moves
 			}
+			if c.Peer != nil {
+				item.Peer = &CarriedPeer{Name: c.Peer.Name, Range: c.Peer.Range, ProjectVersion: c.Peer.ProjectVersion}
+			}
 			carried = append(carried, item)
 		}
 		row.Review.Carried = &carried

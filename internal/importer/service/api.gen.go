@@ -51,6 +51,7 @@ func (e ArchiveSignature) Valid() bool {
 const (
 	Cve    CarriedItemKind = "cve"
 	Jump   CarriedItemKind = "jump"
+	Peer   CarriedItemKind = "peer"
 	Yanked CarriedItemKind = "yanked"
 )
 
@@ -60,6 +61,8 @@ func (e CarriedItemKind) Valid() bool {
 	case Cve:
 		return true
 	case Jump:
+		return true
+	case Peer:
 		return true
 	case Yanked:
 		return true
@@ -359,22 +362,32 @@ type AuditRow struct {
 	Review   AuditReview     `json:"review"`
 }
 
-// CarriedItem The CVEs of one dependency and version under one reason, a major jump, or a yanked release
+// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict
 type CarriedItem struct {
 	// Ids The CVE ids, on a cve item only
 	Ids  *[]string       `json:"ids,omitempty"`
 	Kind CarriedItemKind `json:"kind"`
 
 	// Moves The packages a jump moves, on a jump item only
-	Moves  *int   `json:"moves,omitempty"`
-	Reason string `json:"reason"`
+	Moves *int `json:"moves,omitempty"`
 
-	// Subject name@version for a CVE or a yanked release; a jump's family, else its one dependency
+	// Peer The peer, on a peer item only. Absent from every record written by sealift 0.8.0 or earlier.
+	Peer   *CarriedPeer `json:"peer,omitempty"`
+	Reason string       `json:"reason"`
+
+	// Subject name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency
 	Subject string `json:"subject"`
 }
 
 // CarriedItemKind defines model for CarriedItem.Kind.
 type CarriedItemKind string
+
+// CarriedPeer The peer of a carried peer conflict, its range and the version the project holds
+type CarriedPeer struct {
+	Name           string `json:"name"`
+	ProjectVersion string `json:"projectVersion"`
+	Range          string `json:"range"`
+}
 
 // CheckState passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
 type CheckState string
@@ -731,6 +744,15 @@ type RetryImport struct {
 	Packages *[]string `json:"packages,omitempty"`
 }
 
+// ReviewAdded A package an add brought, at the version it ships
+type ReviewAdded struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+
+	// Via The named package that brings a hidden one; absent on a package the add names
+	Via *string `json:"via,omitempty"`
+}
+
 // ReviewCVE A CVE the project keeps, with the version that fixes it or the reason given when none does
 type ReviewCVE struct {
 	Dependency string `json:"dependency"`
@@ -770,6 +792,20 @@ type ReviewMove struct {
 	To   string `json:"to"`
 }
 
+// ReviewPeer A peer conflict an add carries: the package and its version, the peer whose range leaves out the version the project holds, and the reason given for carrying it
+type ReviewPeer struct {
+	Dependency string `json:"dependency"`
+	Peer       string `json:"peer"`
+
+	// ProjectVersion The peer's version in the project
+	ProjectVersion string `json:"projectVersion"`
+
+	// Range The peer range the package asks for, at most 256 bytes
+	Range   string `json:"range"`
+	Reason  string `json:"reason"`
+	Version string `json:"version"`
+}
+
 // ReviewState kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
 type ReviewState string
 
@@ -794,9 +830,14 @@ type ReviewYanked struct {
 
 // SignedReview The lists of the signed review as the import kept it. Count vectors hold critical, high, medium, low and unknown, in that order.
 type SignedReview struct {
-	Jumps     []ReviewJump   `json:"jumps"`
-	Kept      []ReviewKept   `json:"kept"`
-	Left      []ReviewCVE    `json:"left"`
+	// Added The packages an add brought, each named one and each hidden one under the package that brings it. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier.
+	Added *[]ReviewAdded `json:"added,omitempty"`
+	Jumps []ReviewJump   `json:"jumps"`
+	Kept  []ReviewKept   `json:"kept"`
+	Left  []ReviewCVE    `json:"left"`
+
+	// Peers The peer conflicts an add carries, each with its reason. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier.
+	Peers     *[]ReviewPeer  `json:"peers,omitempty"`
 	Unchanged int            `json:"unchanged"`
 	Updates   []ReviewUpdate `json:"updates"`
 	Yanked    []ReviewYanked `json:"yanked"`

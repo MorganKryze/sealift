@@ -509,6 +509,10 @@ export interface components {
             left: components["schemas"]["ReviewCVE"][];
             unchanged: number;
             yanked: components["schemas"]["ReviewYanked"][];
+            /** @description The packages an add brought, each named one and each hidden one under the package that brings it. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier. */
+            added?: components["schemas"]["ReviewAdded"][];
+            /** @description The peer conflicts an add carries, each with its reason. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier. */
+            peers?: components["schemas"]["ReviewPeer"][];
         };
         /** @description A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity */
         ReviewUpdate: {
@@ -557,6 +561,24 @@ export interface components {
             indexReason?: string;
             reason: string;
         };
+        /** @description A package an add brought, at the version it ships */
+        ReviewAdded: {
+            name: string;
+            version: string;
+            /** @description The named package that brings a hidden one; absent on a package the add names */
+            via?: string;
+        };
+        /** @description A peer conflict an add carries: the package and its version, the peer whose range leaves out the version the project holds, and the reason given for carrying it */
+        ReviewPeer: {
+            dependency: string;
+            version: string;
+            peer: string;
+            /** @description The peer range the package asks for, at most 256 bytes */
+            range: string;
+            /** @description The peer's version in the project */
+            projectVersion: string;
+            reason: string;
+        };
         Audit: {
             /** Format: date-time */
             from: string;
@@ -602,17 +624,25 @@ export interface components {
             /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
             carriedMore?: number;
         };
-        /** @description The CVEs of one dependency and version under one reason, a major jump, or a yanked release */
+        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict */
         CarriedItem: {
             /** @enum {string} */
-            kind: "cve" | "jump" | "yanked";
-            /** @description name@version for a CVE or a yanked release; a jump's family, else its one dependency */
+            kind: "cve" | "jump" | "yanked" | "peer";
+            /** @description name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency */
             subject: string;
             /** @description The CVE ids, on a cve item only */
             ids?: string[];
             /** @description The packages a jump moves, on a jump item only */
             moves?: number;
+            /** @description The peer, on a peer item only. Absent from every record written by sealift 0.8.0 or earlier. */
+            peer?: components["schemas"]["CarriedPeer"];
             reason: string;
+        };
+        /** @description The peer of a carried peer conflict, its range and the version the project holds */
+        CarriedPeer: {
+            name: string;
+            range: string;
+            projectVersion: string;
         };
         /** @description A Problem that names the import in the way */
         ImportConflict: {

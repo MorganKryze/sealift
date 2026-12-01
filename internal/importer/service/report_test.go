@@ -975,3 +975,94 @@ func TestGivesNexusStatusOnlyAsAnHTTPStatusCode(t *testing.T) {
 		}
 	}
 }
+
+// addReview is the signed review of an add: two named packages, one
+// hidden package under the first, and a peer conflict with its reason.
+func addReview() *archive.Review {
+	return &archive.Review{
+		Project: "web-portal", CVEDatabase: "2026-11-19",
+		Added: []archive.ReviewAdded{
+			{Name: "react-beautiful-dnd", Version: "13.1.1"},
+			{Name: "zod", Version: "3.23.8"},
+			{Name: "css-box-model", Version: "1.2.1", Via: "react-beautiful-dnd"},
+		},
+		Peers: []archive.ReviewPeer{{
+			Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react",
+			Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests.",
+		}},
+	}
+}
+
+func TestAnswersThePackagesAnAddBroughtAndItsPeerConflicts(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, addReview())
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	signed := got.Review.Signed
+	if signed == nil || signed.Added == nil || signed.Peers == nil {
+		t.Fatalf("signed %s, want the added packages and the peer conflicts", mustJSON(signed))
+	}
+	wantAdded := []ReviewAdded{
+		{Name: "react-beautiful-dnd", Version: "13.1.1"},
+		{Name: "zod", Version: "3.23.8"},
+		{Name: "css-box-model", Version: "1.2.1", Via: ptr("react-beautiful-dnd")},
+	}
+	if !reflect.DeepEqual(*signed.Added, wantAdded) {
+		t.Errorf("added %s, want %s", mustJSON(*signed.Added), mustJSON(wantAdded))
+	}
+	wantPeers := []ReviewPeer{{
+		Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react",
+		Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests.",
+	}}
+	if !reflect.DeepEqual(*signed.Peers, wantPeers) {
+		t.Errorf("peers %s, want %s", mustJSON(*signed.Peers), mustJSON(wantPeers))
+	}
+}
+
+func TestAnswersAReviewWithoutTheListsWithNeitherKey(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "pdf-renderer", Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0"}}})
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	got := readReport(t, rec)
+	if got.Review.Signed == nil || len(got.Review.Signed.Updates) != 1 {
+		t.Fatalf("signed %s, want the update's review", mustJSON(got.Review.Signed))
+	}
+	for _, key := range []string{`"added"`, `"peers"`} {
+		if strings.Contains(rec.Body.String(), key) {
+			t.Errorf("an update's report answers the key %s: %s", key, rec.Body)
+		}
+	}
+}
+
+func TestCarriesNothingButTheCheckedLists(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	b, err := json.Marshal(addReview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fields no rule of the review keeps, as an Online side could have
+	// written them: an error text beside the lists and in their entries.
+	const sentinel = "SENTINEL-online-error"
+	raw := strings.Replace(string(b), `"added":[{`, `"failure":"`+sentinel+`","added":[{"error":"`+sentinel+`",`, 1)
+	raw = strings.Replace(raw, `"peers":[{`, `"peers":[{"detail":"`+sentinel+`",`, 1)
+	if strings.Count(raw, sentinel) != 3 {
+		t.Fatalf("the planted review holds the sentinel %d times, want 3: %s", strings.Count(raw, sentinel), raw)
+	}
+	r.write(t, imp.User, imp.ID, "review.json", []byte(raw))
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	got := readReport(t, rec)
+	if got.Review.Signed == nil || got.Review.Signed.Added == nil || len(*got.Review.Signed.Added) != 3 {
+		t.Fatalf("signed %s, want the three added packages", mustJSON(got.Review.Signed))
+	}
+	if strings.Contains(rec.Body.String(), sentinel) || strings.Contains(rec.Body.String(), `"project":"web-portal","cveDatabase"`) {
+		t.Errorf("the report answers a field the review's rules do not keep: %s", rec.Body)
+	}
+}

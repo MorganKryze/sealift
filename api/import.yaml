@@ -1118,6 +1118,22 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReviewYanked"
+        added:
+          type: array
+          description: >
+            The packages an add brought, each named one and each hidden one
+            under the package that brings it. Absent from an update's review
+            and from every archive sealed by sealift 0.8.0 or earlier.
+          items:
+            $ref: "#/components/schemas/ReviewAdded"
+        peers:
+          type: array
+          description: >
+            The peer conflicts an add carries, each with its reason. Absent
+            from an update's review and from every archive sealed by
+            sealift 0.8.0 or earlier.
+          items:
+            $ref: "#/components/schemas/ReviewPeer"
       required:
         - updates
         - kept
@@ -1237,6 +1253,48 @@ components:
         - dependency
         - version
         - reason
+    ReviewAdded:
+      type: object
+      description: A package an add brought, at the version it ships
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        via:
+          type: string
+          description: The named package that brings a hidden one; absent on a package the add names
+      required:
+        - name
+        - version
+    ReviewPeer:
+      type: object
+      description: >
+        A peer conflict an add carries: the package and its version, the peer
+        whose range leaves out the version the project holds, and the reason
+        given for carrying it
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        peer:
+          type: string
+        range:
+          type: string
+          description: The peer range the package asks for, at most 256 bytes
+        projectVersion:
+          type: string
+          description: The peer's version in the project
+        reason:
+          type: string
+      required:
+        - dependency
+        - version
+        - peer
+        - range
+        - projectVersion
+        - reason
     Audit:
       type: object
       properties:
@@ -1335,7 +1393,7 @@ components:
         - state
     CarriedItem:
       type: object
-      description: The CVEs of one dependency and version under one reason, a major jump, or a yanked release
+      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict
       properties:
         kind:
           type: string
@@ -1343,9 +1401,10 @@ components:
             - cve
             - jump
             - yanked
+            - peer
         subject:
           type: string
-          description: name@version for a CVE or a yanked release; a jump's family, else its one dependency
+          description: name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency
         ids:
           type: array
           description: The CVE ids, on a cve item only
@@ -1354,12 +1413,31 @@ components:
         moves:
           type: integer
           description: The packages a jump moves, on a jump item only
+        peer:
+          $ref: "#/components/schemas/CarriedPeer"
+          description: >
+            The peer, on a peer item only. Absent from every record written
+            by sealift 0.8.0 or earlier.
         reason:
           type: string
       required:
         - kind
         - subject
         - reason
+    CarriedPeer:
+      type: object
+      description: The peer of a carried peer conflict, its range and the version the project holds
+      properties:
+        name:
+          type: string
+        range:
+          type: string
+        projectVersion:
+          type: string
+      required:
+        - name
+        - range
+        - projectVersion
     ImportConflict:
       type: object
       description: A Problem that names the import in the way
