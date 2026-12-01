@@ -163,6 +163,17 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 		out.State, out.Rule = LookupMalformed, rule
 		return out, nil
 	}
+	// QueueAdd refuses a package the project holds: Check says so first,
+	// as a rule the row breaks. A set that cannot be read leaves the
+	// refusal to QueueAdd.
+	if project != nil {
+		if set, err := s.projectSet(*project); err == nil {
+			if _, held := set.Versions[set.key(req.Name)]; held {
+				out.State, out.Rule = LookupMalformed, req.Name+" is already in the project. Update moves it."
+				return out, nil
+			}
+		}
+	}
 
 	limit := s.lookupLimit
 	if limit == 0 {

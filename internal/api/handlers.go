@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
@@ -56,7 +57,22 @@ type problemBody struct {
 // jobs.ErrNotFound to 404 and everything else to 500. title names the
 // operation that failed; detail is left to err's own message.
 func problem(status int, title string, err error) problemBody {
-	return problemBody{Body: NewProblem(status, title, err.Error()), StatusCode: status}
+	return problemBody{Body: NewProblem(status, title, userText(err.Error())), StatusCode: status}
+}
+
+// userText drops the Go package prefixes an error carries ("jobs: add: "),
+// which name code, not anything the reader can act on.
+func userText(s string) string {
+	for {
+		rest, ok := strings.CutPrefix(s, "jobs: ")
+		if !ok {
+			rest, ok = strings.CutPrefix(s, "add: ")
+		}
+		if !ok {
+			return s
+		}
+		s = rest
+	}
 }
 
 // statusFor picks the HTTP status a plain error (not a validation failure,

@@ -176,12 +176,14 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
                 <span className="font-semibold text-bad">Refused</span>
                 <span className="text-muted">{` · ${plural(refusals.length, "refusal", "refusals")}`}</span>
               </p>
-              {refusals.map((r) => {
+              {refusals.map((r, i) => {
                 const names = refusedNames(r, named)
+                // A package two refusals name gets its Remove on the first of them.
+                const first = names.filter((name) => !refusals.slice(0, i).some((earlier) => refusedNames(earlier, named).includes(name)))
                 return (
                   <NeedRow key={r} name={names.join(", ")} version={names.length === 1 ? packageOf(names[0])?.version : undefined} fact={refusalWords(r)}>
                     {remove ? (
-                      names.map((name) => (
+                      first.map((name) => (
                         <Button key={name} type="button" variant="outline" onClick={() => remove(name)}>
                           <PackageX aria-hidden="true" />
                           {`Remove ${name}`}

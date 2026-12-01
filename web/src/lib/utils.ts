@@ -56,7 +56,7 @@ export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
 export function formatWhen(value: string): string {
   const date = new Date(value)
   const now = new Date()
-  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date)
   if (date.toDateString() === now.toDateString()) {
     return `today, ${time}`
   }

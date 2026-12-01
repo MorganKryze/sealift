@@ -58,13 +58,13 @@ export function ImportsList() {
       {query.isPending ? (
         <div aria-hidden className="overflow-hidden rounded-xl border border-line">
           {[0, 1, 2, 3].map((n) => (
-            <div key={n} className="grid min-h-18 grid-cols-[minmax(0,1fr)_128px_288px_16px] items-center gap-5 border-t border-line px-5 py-4 first:border-t-0">
+            <div key={n} className="grid min-h-18 grid-cols-[minmax(0,1fr)_16px] items-center gap-x-5 gap-y-3 border-t border-line px-5 py-4 first:border-t-0 sm:grid-cols-[minmax(0,1fr)_128px_288px_16px] sm:gap-5">
               <div>
                 <div className="h-3.5 w-3/5 rounded bg-line" />
                 <div className="mt-2 h-3 w-2/5 rounded bg-line" />
               </div>
-              <div className="h-6 w-24 rounded-full bg-line" />
-              <div className="h-3.5 w-2/3 rounded bg-line" />
+              <div className="h-6 w-24 rounded-full bg-line max-sm:col-span-full" />
+              <div className="h-3.5 w-2/3 rounded bg-line max-sm:col-span-full" />
               <span />
             </div>
           ))}

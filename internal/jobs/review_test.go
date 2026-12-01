@@ -1276,10 +1276,10 @@ func TestReviewOfSignsOnlyWhatTheAddedPackagesBring(t *testing.T) {
 		t.Fatalf("the selection should pass: %q", problems)
 	}
 	got := ReviewOf(r, req, nil)
-	// An added package leaves no line: it is no jump, update, kept or
-	// unchanged dependency.
-	if len(got.Jumps) > 0 || len(got.Updates) > 0 || len(got.Kept) > 0 || got.Unchanged != 0 {
-		t.Errorf("jumps = %+v, updates = %+v, kept = %+v, unchanged = %d, want none", got.Jumps, got.Updates, got.Kept, got.Unchanged)
+	// An added package leaves no line: it is no jump, update or kept
+	// dependency.
+	if len(got.Jumps) > 0 || len(got.Updates) > 0 || len(got.Kept) > 0 {
+		t.Errorf("jumps = %+v, updates = %+v, kept = %+v, want none", got.Jumps, got.Updates, got.Kept)
 	}
 	// zod's tree holds minimist 1.2.5, which the project held: the add
 	// signs none of its CVEs.
@@ -1293,6 +1293,19 @@ func TestReviewOfSignsOnlyWhatTheAddedPackagesBring(t *testing.T) {
 	}
 	if err := archive.CheckReview(got, archive.NPM); err != nil {
 		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsTheUnchangedCountTheReviewPageShows(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Unchanged = 3
+	req := request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}},
+		cveReason("Drag handles only.", "react-beautiful-dnd"),
+		peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+	// The Review page reads add.unchanged: the project's packages the add
+	// leaves as they were. The signed count is the same figure.
+	if got := ReviewOf(r, req, nil).Unchanged; got != r.Add.Unchanged {
+		t.Errorf("signed unchanged = %d, want the page's %d", got, r.Add.Unchanged)
 	}
 }
 
@@ -1312,8 +1325,8 @@ func TestReviewOfSignsAMoveWithinItsLineAsAnUpdate(t *testing.T) {
 	if !reflect.DeepEqual(got.Updates, wantUpdates) {
 		t.Errorf("updates = %+v, want %+v", got.Updates, wantUpdates)
 	}
-	if len(got.Jumps) > 0 || len(got.Peers) > 0 || got.Unchanged != 0 {
-		t.Errorf("jumps = %+v, peers = %+v, unchanged = %d, want none", got.Jumps, got.Peers, got.Unchanged)
+	if len(got.Jumps) > 0 || len(got.Peers) > 0 || got.Unchanged != r.Add.Unchanged {
+		t.Errorf("jumps = %+v, peers = %+v, unchanged = %d, want none and %d unchanged", got.Jumps, got.Peers, got.Unchanged, r.Add.Unchanged)
 	}
 }
 

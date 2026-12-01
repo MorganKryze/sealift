@@ -2,9 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/MorganKryze/sealift/internal/jobs"
 )
 
 func TestWriteProblem(t *testing.T) {
@@ -35,5 +39,17 @@ func TestWriteProblem(t *testing.T) {
 	}
 	if got.Type == nil || *got.Type != "about:blank" {
 		t.Fatalf("body type = %v, want a pointer to \"about:blank\"", got.Type)
+	}
+}
+
+func TestProblemDetailDropsThePackagePrefix(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("%w: zod is already in the project", jobs.ErrAddRequest),
+		fmt.Errorf("jobs: %w", errors.New("zod is already in the project")),
+	} {
+		got := *problem(http.StatusBadRequest, "queue an add", err).Body.Detail
+		if got != "zod is already in the project" {
+			t.Errorf("detail of %q = %q, want no package prefix", err, got)
+		}
 	}
 }

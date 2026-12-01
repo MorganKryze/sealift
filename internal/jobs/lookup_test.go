@@ -759,3 +759,14 @@ func TestLookupLeavesOutAPipReleaseWhoseEveryFileIsYankedUnlessNamed(t *testing.
 		t.Errorf("named 2.0 = %+v, want found", got)
 	}
 }
+
+func TestLookupStopsAPackageTheProjectHoldsWithAPlainSentence(t *testing.T) {
+	f, p := reactShop(t)
+	got, err := f.svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "react"})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if got.State != LookupMalformed || got.Rule != "react is already in the project. Update moves it." {
+		t.Errorf("lookup = %+v, want react stopped as held, in a sentence", got)
+	}
+}

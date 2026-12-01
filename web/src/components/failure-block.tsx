@@ -59,7 +59,7 @@ export function FailureBlock({ projectId, analysisId, heading, sub, cause, tone,
   return (
     <div>
       <h1 className="text-[28px] font-bold tracking-tight text-ink">{heading}</h1>
-      <p className="mt-1 text-[15px] text-muted">{sub}</p>
+      {sub ? <p className="mt-1 text-[15px] text-muted">{sub}</p> : null}
       {cause ? (
         <div
           role={failure ? "alert" : undefined}

@@ -25,6 +25,17 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - The Online home offers an Add card beside Update.
 - The import service keeps the signed review an import read, once per import, with each item carried with a reason and the sha256 the import measured. [Archive format](docs/dev/archive-format.md#what-the-import-service-keeps) lists what it keeps.
 
+### Fixed
+
+- A release image stamps its own version in each export's manifest and on the import report. The 0.8.0 image read `dev`. `sealift version` prints the version, and the release build checks it on both platforms before it publishes the chart.
+- The signed review of an npm add to a project counts as unchanged the project's packages the add leaves as they were, the figure Review shows. It signed 0.
+- A refused add, export or review check no longer starts its reason with `jobs: `.
+- Check in Add to a project stops a package the project already holds with `<name> is already in the project. Update moves it.`, where Analyse used to fail on it.
+- An analysis stopped by a server restart says once that your package.json or requirements files are kept.
+- Review of an add shows one Remove button for a package that two refusals name.
+- Imports and the other lists read their times on a 24 hour clock, as the report does.
+- At phone width, an import's row on Imports stacks its result and counts under its name, where they overlapped the date.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added

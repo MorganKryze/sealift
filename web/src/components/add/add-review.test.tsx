@@ -322,6 +322,18 @@ describe("AddReview", () => {
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
   })
 
+  it("offers one Remove for a package that two refusals name", async () => {
+    const server: Server = () => ({
+      refusals: [
+        "review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2023-30533, which no version fixes, and cannot cross",
+        "review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2024-22363, which no version fixes, and cannot cross",
+      ],
+    })
+    show(reviewOf(), server)
+    const band = (await screen.findByText("Refused")).closest("[data-add-refused]") as HTMLElement
+    expect(within(band).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove xlsx"])
+  })
+
   it("keeps Seal disabled with what opens it", async () => {
     show()
     await screen.findByText("Opens once xlsx has a reason.")
