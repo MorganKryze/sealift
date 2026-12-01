@@ -531,8 +531,8 @@ func TestPublisherReadsAtMostTheBoundOfAProvenanceAnswer(t *testing.T) {
 	if err == nil || attested {
 		t.Fatalf("a 50 MiB provenance read as attested %v, err %v; want a refusal", attested, err)
 	}
-	if got := read.Load(); got > maxProvenanceBytes+64<<10 {
-		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, maxProvenanceBytes)
+	if got := read.Load(); got > 1<<20+64<<10 {
+		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, 1<<20)
 	}
 }
 
@@ -547,8 +547,8 @@ func TestLicenceReadsAtMostTheBoundOfACoreMetadataAnswer(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a 50 MiB core metadata read as %q; want a refusal", licence)
 	}
-	if got := read.Load(); got > maxMetadataBytes+64<<10 {
-		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, maxMetadataBytes)
+	if got := read.Load(); got > 1<<20+64<<10 {
+		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, 1<<20)
 	}
 }
 
