@@ -20,7 +20,8 @@ export type Conflict = {
   projectVersion: string
   needed: string
   range: string
-  packages: { name: string; newest: string; accepting?: string }[]
+  /** newest is the version the row took; named marks one older than the package's newest. */
+  packages: { name: string; newest: string; accepting?: string; named?: boolean }[]
   moves: { name: string; from: string; to: string }[]
 }
 
@@ -119,7 +120,11 @@ export function conflictsOf(rows: AddRow[], held: Record<string, string> = {}): 
     for (const found of row.peers ?? row.lookup?.tree?.peers ?? []) {
       const conflict = byPeer.get(found.peer) ?? { peer: found.peer, projectVersion: found.projectVersion, needed: found.needed ?? "", range: found.range, packages: [], moves: [] }
       byPeer.set(found.peer, conflict)
-      if (!conflict.packages.some((p) => p.name === found.dependency)) conflict.packages.push({ name: found.dependency, newest: found.version, ...(found.accepting ? { accepting: found.accepting } : {}) })
+      const top = row.lookup?.majors?.[0]
+      // A name alone takes the newest; a named version may be older than it.
+      const named = row.version === found.version && row.name === found.dependency && top !== undefined && top !== found.version
+      if (!conflict.packages.some((p) => p.name === found.dependency))
+        conflict.packages.push({ name: found.dependency, newest: found.version, ...(found.accepting ? { accepting: found.accepting } : {}), ...(named ? { named } : {}) })
       for (const move of found.moves ?? []) {
         if (conflict.moves.some((m) => m.name === move.name)) continue
         conflict.moves.push({ name: move.name, from: held[move.name] ?? (move.name === found.peer ? found.projectVersion : ""), to: move.version })

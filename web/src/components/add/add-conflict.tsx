@@ -29,6 +29,8 @@ export function AddConflict({ conflict, keepProject, onChoose }: { conflict: Con
     </button>
   )
   const newest = conflict.packages.map((p) => `${p.name} ${p.newest}`)
+  // "The newest" holds only when no package was looked up at an older version.
+  const lead = conflict.packages.some((p) => p.named) ? "" : "The newest "
   return (
     <div role="group" aria-labelledby={titleId} className="tinted-warn flex items-start gap-3 px-4 py-3.5">
       <TriangleAlert aria-hidden="true" className="mt-0.5 size-4.5 flex-none text-warn" />
@@ -37,9 +39,9 @@ export function AddConflict({ conflict, keepProject, onChoose }: { conflict: Con
           Conflict with {conflict.peer} <span className="font-mono">{conflict.projectVersion}</span>
         </p>
         {conflict.needed ? (
-          <p className="mt-0.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`The newest ${andList(newest)} ${newest.length === 1 ? "needs" : "need"} ${conflict.peer} ${conflict.needed}.`}</p>
+          <p className="mt-0.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`${lead}${andList(newest)} ${newest.length === 1 ? "needs" : "need"} ${conflict.peer} ${conflict.needed}.`}</p>
         ) : (
-          <p className="mt-0.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`The newest ${andList(newest)} ${newest.length === 1 ? "asks" : "ask"} for ${conflict.peer} ${conflict.range}, which this instance does not accept yet.`}</p>
+          <p className="mt-0.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`${lead}${andList(newest)} ${newest.length === 1 ? "asks" : "ask"} for ${conflict.peer} ${conflict.range}, which this instance does not accept yet.`}</p>
         )}
         {conflict.needed ? (
           <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">

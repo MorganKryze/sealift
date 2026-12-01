@@ -134,6 +134,11 @@ describe("the peers and projects of an add", () => {
     ])
   })
 
+  it("marks a package whose conflicting version is older than its newest", () => {
+    const rows = [{ ...row("use-sync-external-store", "found", { version: "1.2.2", majors: ["1.6.0"], tree: peerTree([conflict("use-sync-external-store", "1.2.2", "1.6.0")]) }), version: "1.2.2" }]
+    expect(conflictsOf(rows)[0].packages).toEqual([{ name: "use-sync-external-store", newest: "1.2.2", accepting: "1.6.0", named: true }])
+  })
+
   it("keeps a conflict once its row is looked up again at the version that accepts the project's peer", () => {
     const again: AddRow = { ...row("@react-three/fiber", "found", { version: "8.18.0" }), peers: [conflict("@react-three/fiber", "9.4.0", "8.18.0")] }
     expect(conflictsOf([again]).map((c) => c.peer)).toEqual(["react"])

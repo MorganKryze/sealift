@@ -381,7 +381,7 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
         ) : null}
       </div>
       <p role="status" className="sr-only">
-        {announced}
+        {rows.some((row) => row.state === "looking-up") ? announced : ""}
       </p>
 
       {start.isError ? (

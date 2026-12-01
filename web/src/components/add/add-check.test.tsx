@@ -7,6 +7,7 @@ import type { Lookup } from "@/api/adds"
 import { onlineCrumbs } from "@/lib/places"
 
 import { AddCheck } from "./add-check"
+import { AddConflict } from "./add-conflict"
 
 const navigate = vi.fn()
 
@@ -291,7 +292,7 @@ describe("Add, the Check step", () => {
     expect(status).toHaveTextContent(/^Looking up 3 packages$/)
     await screen.findAllByText("colinhacks")
     await waitFor(() => expect(screen.queryAllByText("Looking up")).toHaveLength(0))
-    expect(status).toHaveTextContent(/^Looking up 3 packages$/)
+    expect(status).toHaveTextContent(/^$/)
     type("date-fns")
     expect(status).toHaveTextContent(/^Looking up 1 package$/)
   })
@@ -310,5 +311,12 @@ describe("Add, the Check step", () => {
 
   it("reads Home › Add on the add's page", () => {
     expect(onlineCrumbs("/add")).toEqual([{ label: "Home", to: "/" }, { label: "Add" }])
+  })
+  it("says The newest only of a package at its newest version", () => {
+    const conflict = { peer: "react", projectVersion: "19.1.0", needed: "18.3.1", range: "^18.0.0", moves: [] }
+    const { rerender } = render(<AddConflict conflict={{ ...conflict, packages: [{ name: "use-sync-external-store", newest: "1.2.2", named: true }] }} keepProject onChoose={vi.fn()} />)
+    expect(screen.getByText("use-sync-external-store 1.2.2 needs react 18.3.1.")).toBeInTheDocument()
+    rerender(<AddConflict conflict={{ ...conflict, packages: [{ name: "use-sync-external-store", newest: "1.6.0" }] }} keepProject onChoose={vi.fn()} />)
+    expect(screen.getByText("The newest use-sync-external-store 1.6.0 needs react 18.3.1.")).toBeInTheDocument()
   })
 })
