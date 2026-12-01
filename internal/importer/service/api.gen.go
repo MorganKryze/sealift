@@ -749,7 +749,7 @@ type ReviewAdded struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 
-	// Via The named package that brings a hidden one; absent on a package the add names
+	// Via The package the add names, or the dependency it moves, that brings a hidden one; absent on a package the add names
 	Via *string `json:"via,omitempty"`
 }
 

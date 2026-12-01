@@ -565,7 +565,7 @@ export interface components {
         ReviewAdded: {
             name: string;
             version: string;
-            /** @description The named package that brings a hidden one; absent on a package the add names */
+            /** @description The package the add names, or the dependency it moves, that brings a hidden one; absent on a package the add names */
             via?: string;
         };
         /** @description A peer conflict an add carries: the package and its version, the peer whose range leaves out the version the project holds, and the reason given for carrying it */

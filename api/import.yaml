@@ -1263,7 +1263,7 @@ components:
           type: string
         via:
           type: string
-          description: The named package that brings a hidden one; absent on a package the add names
+          description: The package the add names, or the dependency it moves, that brings a hidden one; absent on a package the add names
       required:
         - name
         - version
