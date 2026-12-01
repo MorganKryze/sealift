@@ -220,7 +220,7 @@ export interface paths {
         put?: never;
         /**
          * Queue an export with a version selection
-         * @description An npm export packs the selected versions and, with includeProject, the project tree. A pip export packs every wheel the analysis recorded: it takes an empty selection and ignores includeProject. A selection for a pip analysis answers 400. A pip analysis that lists no package, or a package with no wheel, answers 409.
+         * @description An npm export packs the selected versions and, with includeProject, the project tree. An npm add's export packs the packages the add brings and their trees, so includeProject on it answers 400. A pip export packs every wheel the analysis recorded: it takes an empty selection and ignores includeProject. A selection for a pip analysis answers 400. A pip analysis that lists no package, or a package with no wheel, answers 409.
          */
         post: operations["queueExport"];
         delete?: never;
@@ -1045,7 +1045,7 @@ export interface components {
                 [key: string]: string[];
             };
             /**
-             * @description Add the current project tree to an npm export. A pip export ignores it.
+             * @description Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
              * @default false
              */
             includeProject: boolean;

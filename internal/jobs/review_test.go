@@ -1047,18 +1047,23 @@ func TestCheckReasonsAsksNoneForAMismatchACVEWithNoFixOrAYankedReleaseTheProject
 	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "legacy-grid", Version: "2.0.0", Peer: "react", Range: "^17.0.0", ProjectVersion: "19.1.0"})
 	sel := map[string][]string{"zod": {"3.23.8"}}
 	assertProblems(t, CheckReasons(r, request(sel), askReasons()), nil)
-	// The same holds when the project tree ships beside the add.
-	req := request(sel)
-	req.IncludeProject = true
-	req.ProjectFindings = []rank.Finding{{ID: "CVE-2021-44906", Package: "minimist", Version: "1.2.5", Severity: rank.Critical}}
-	req.ProjectHolders = map[string][]string{"minimist@1.2.5": {"lodash"}}
-	assertProblems(t, CheckReasons(r, req, askReasons()), nil)
 	// A reason for what the project held covers nothing.
 	assertProblems(t, CheckReasons(r, request(sel, cveReason("Known.", "zod")), askReasons()),
 		[]string{"reason 1 (cve-without-fix) covers nothing the selection takes"})
 	// An npm add has no yanked release: a yanked reason has an unknown kind.
 	assertProblems(t, CheckReasons(r, request(sel, Reason{Kind: YankedReason, Dependencies: []string{"zod"}, Text: "Known."}), askReasons()),
 		[]string{"reason 1 has an unknown kind"})
+}
+
+func TestCheckReasonsRefusesAProjectTreeCVEWithNoFixNoDependencyPlacesBesideAnAdd(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"zod": {"3.23.8"}})
+	req.IncludeProject = true
+	req.ProjectFindings = []rank.Finding{{ID: "CVE-2021-44906", Package: "minimist", Version: "1.2.5", Severity: rank.Critical}}
+	req.ProjectHolders = map[string][]string{"minimist@1.2.5": {"lodash"}}
+	assertProblems(t, CheckReasons(r, req, askReasons()), []string{
+		"the project tree keeps minimist 1.2.5 with CVE-2021-44906, which no version fixes, and no direct dependency's tree in the lockfile holds it, so it cannot cross",
+	})
 }
 
 func TestCheckReasonsAsksAMajorJumpReasonForTheMoves(t *testing.T) {

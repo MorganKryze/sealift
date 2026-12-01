@@ -550,7 +550,7 @@ type Export struct {
 
 // ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag.
 type ExportRequest struct {
-	// IncludeProject Add the current project tree to an npm export. A pip export ignores it.
+	// IncludeProject Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
 	IncludeProject *bool `json:"includeProject,omitempty"`
 
 	// Reasons The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000.

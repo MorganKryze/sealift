@@ -35,6 +35,11 @@ var ErrNoProjectScan = errors.New("jobs: no readable project scan")
 // leaves out the current tree: the archive would hold no package at all.
 var ErrNothingToExport = errors.New("jobs: the export selects no version and leaves out the current project, so it would pack nothing")
 
+// ErrAddProjectTree reports an add's export asked to ship the project tree.
+// An add asks reasons only for what it brings, so the project's own
+// packages would cross unchecked.
+var ErrAddProjectTree = errors.New("jobs: an add's export packs the packages the add brings and their trees, never the project tree")
+
 // ErrInvalidSelection reports a QueueExport call whose selection names one
 // or more versions the analysis did not resolve. Bad holds every
 // offending "name@version" entry: a validation failure lists every
@@ -318,6 +323,9 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 	var result Result
 	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
 		return store.ExportInfo{}, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
+	}
+	if result.Add != nil && req.IncludeProject {
+		return store.ExportInfo{}, ErrAddProjectTree
 	}
 	if bad := ValidateSelection(result, req.Selection); len(bad) > 0 {
 		return store.ExportInfo{}, &ErrInvalidSelection{Bad: bad}

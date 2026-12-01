@@ -377,9 +377,8 @@ func CheckReasons(r Result, req ExportRequest, p policy.Review) []string {
 		}
 	}
 	// A lockfile package the walk cannot place has no dependency for a
-	// reason to name: the export fails closed, whatever the policy. An
-	// add's project tree is the project's own, which its updates answer for.
-	if req.IncludeProject && r.Add == nil {
+	// reason to name: the export fails closed, whatever the policy.
+	if req.IncludeProject {
 		problems = append(problems, unplacedWithoutFix(r, req)...)
 	}
 	// A name listed twice may word one problem twice.
