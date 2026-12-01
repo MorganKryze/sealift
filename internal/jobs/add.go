@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -266,7 +267,7 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			resolved, err := s.resolvedSet(p, *crossing)
 			if err != nil {
 				// Unread, every package of the add shows as new.
-				slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "analysis", crossing.ID, "error", err)
+				slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "export", crossing.ID, "error", err)
 				resolved = map[string]bool{}
 			}
 			set.Resolved = resolved
@@ -373,27 +374,39 @@ func (set Set) key(name string) string {
 	return name
 }
 
-// resolvedSet reads the name@version of every package info resolved: an
-// npm add's combined lockfile or an npm update's project lockfile.
-func (s *Service) resolvedSet(p store.Project, info store.AnalysisInfo) (map[string]bool, error) {
+// resolvedSet reads the name@version of every package the project holds
+// after export e: what its analysis resolved for the project before it,
+// plus each package e shipped. An npm add's combined lockfile also holds
+// what its selection left out, which never crossed.
+func (s *Service) resolvedSet(p store.Project, e store.ExportInfo) (map[string]bool, error) {
 	resolved := map[string]bool{}
-	lock := filepath.Join("project", "pnpm-lock.yaml")
-	if info.Add != nil {
-		lock = filepath.Join("combined", "pnpm-lock.yaml")
+	raw, err := store.ReadRegularFile(filepath.Join(p.Dir, "analyses", e.AnalysisID, "project", "pnpm-lock.yaml"), maxSetLock)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, fmt.Errorf("jobs: read the lockfile of %s: %w", e.AnalysisID, err)
+	default:
+		pkgs, err := npm.ParseLockfile(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("jobs: parse the lockfile of %s: %w", e.AnalysisID, err)
+		}
+		for _, pkg := range pkgs {
+			resolved[pkg.Key()] = true
+		}
 	}
-	raw, err := store.ReadRegularFile(filepath.Join(p.Dir, "analyses", info.ID, lock), maxSetLock)
-	if errors.Is(err, os.ErrNotExist) {
-		return resolved, nil
-	}
+	f, err := s.store.ExportFile(p.ID, e.ID, "manifest.json")
 	if err != nil {
-		return nil, fmt.Errorf("jobs: read the lockfile of %s: %w", info.ID, err)
+		return nil, fmt.Errorf("jobs: read the manifest of export %s: %w", e.ID, err)
 	}
-	pkgs, err := npm.ParseLockfile(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("jobs: parse the lockfile of %s: %w", info.ID, err)
+	defer f.Close()
+	var m struct {
+		Packages []struct{ Name, Version string } `json:"packages"`
 	}
-	for _, pkg := range pkgs {
-		resolved[pkg.Key()] = true
+	if err := json.NewDecoder(io.LimitReader(f, archive.MaxManifestSize+1)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("jobs: decode the manifest of export %s: %w", e.ID, err)
+	}
+	for _, pkg := range m.Packages {
+		resolved[pkg.Name+"@"+pkg.Version] = true
 	}
 	return resolved, nil
 }
@@ -1486,9 +1499,9 @@ func addSelectionProblem(r Result, sel map[string][]string) error {
 	return nil
 }
 
-// latestSealed is the done analysis of p, among infos, with the newest
-// done export, or nil when p never crossed.
-func (s *Service) latestSealed(p store.Project, infos []store.AnalysisInfo) (*store.AnalysisInfo, error) {
+// latestSealed is the newest done export of p whose analysis, among
+// infos, is done, or nil when p never crossed.
+func (s *Service) latestSealed(p store.Project, infos []store.AnalysisInfo) (*store.ExportInfo, error) {
 	exports, err := s.store.Exports(p.ID)
 	if err != nil {
 		return nil, err
@@ -1508,5 +1521,5 @@ func (s *Service) latestSealed(p store.Project, infos []store.AnalysisInfo) (*st
 	if newest == nil {
 		return nil, nil
 	}
-	return done[newest.AnalysisID], nil
+	return newest, nil
 }

@@ -504,6 +504,28 @@ func TestSetReadsWhatAnNpmProjectHoldsFromItsLatestSealedCrossing(t *testing.T) 
 	}
 }
 
+func TestSetReadsWhatAnNpmAddShippedNotItsWholeCombinedResolve(t *testing.T) {
+	f, p := reactShop(t)
+	id := "20260402T100000Z"
+	crossing(t, p, id, &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}}, "lodash@4.17.21", "react@19.0.0", "scheduler@0.25.0", "zod@3.23.8")
+	project := filepath.Join(p.Dir, "analyses", id, "project", "pnpm-lock.yaml")
+	if err := os.MkdirAll(filepath.Dir(project), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte(lockfileOf([]string{"lodash@4.17.21", "react@18.3.1"})), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	// The export left the react move out: it shipped zod alone.
+	seal(t, p, id, id, zod()...)
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if set.Resolved["react@19.0.0"] || set.Resolved["scheduler@0.25.0"] || !set.Resolved["zod@3.23.8"] || !set.Resolved["lodash@4.17.21"] {
+		t.Errorf("resolved = %v, want what the project held and what the export shipped, without the move it left out", set.Resolved)
+	}
+}
+
 func TestSetOfAnUpdateAfterAnAddKeepsTheAddedPackages(t *testing.T) {
 	f, p := reactShop(t)
 	crossing(t, p, "20260402T100000Z", &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}}, "zod@3.23.8")
@@ -1694,7 +1716,11 @@ func TestSetSkipsADamagedAddOrLockfileOfAnEarlierCrossing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "add.json"), []byte("{"), 0o664); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260403T100000Z", "combined", "pnpm-lock.yaml"), []byte("packages: ["), 0o664); err != nil {
+	damaged := filepath.Join(p.Dir, "analyses", "20260403T100000Z", "project", "pnpm-lock.yaml")
+	if err := os.MkdirAll(filepath.Dir(damaged), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(damaged, []byte("packages: ["), 0o664); err != nil {
 		t.Fatal(err)
 	}
 	set, err := f.svc.projectSet(p)
