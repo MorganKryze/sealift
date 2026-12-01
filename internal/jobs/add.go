@@ -149,7 +149,7 @@ func (s *Service) addPipTarget() store.PipTarget {
 // projectSet is the set of p's latest crossing, which an add to p and an
 // update of p start from: its stored files, with the packages and moves
 // of each done add, oldest first; and the packages its latest done
-// analysis resolved. Replace files makes a new project, so its set starts
+// analysis resolved (npm) or its latest sealed crossing holds (pip). Replace files makes a new project, so its set starts
 // from the new files. Reading it changes no stored file.
 func (s *Service) projectSet(p store.Project) (Set, error) {
 	return s.readSet(p, true)
@@ -234,7 +234,20 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 			}
 		}
 	}
-	if latest != nil && withResolved {
+	if p.Ecosystem == store.Pip && withResolved {
+		// What an unexported add resolved never crossed: pip's held
+		// keys come from the latest sealed crossing only.
+		resolved := map[string]bool{}
+		crossing, sealedPkgs, err := previousCrossing(s.store, p, time.Now().Add(time.Hour))
+		if err != nil {
+			slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "error", err)
+		} else if crossing != nil {
+			for _, r := range sealedPkgs {
+				resolved[r.Name+"@"+r.Version] = true
+			}
+		}
+		set.Resolved = resolved
+	} else if latest != nil && withResolved {
 		resolved, err := s.resolvedSet(p, *latest)
 		if err != nil {
 			// Unread, every package of the add shows as new.
@@ -334,25 +347,9 @@ func (set Set) key(name string) string {
 }
 
 // resolvedSet reads the name@version of every package info resolved: an
-// npm add's combined lockfile, an npm update's project lockfile, a pip
-// analysis's result.
+// npm add's combined lockfile or an npm update's project lockfile.
 func (s *Service) resolvedSet(p store.Project, info store.AnalysisInfo) (map[string]bool, error) {
 	resolved := map[string]bool{}
-	if p.Ecosystem == store.Pip {
-		if info.PipResult == nil {
-			return resolved, nil
-		}
-		var result struct {
-			Packages []struct{ Name, Version string } `json:"packages"`
-		}
-		if err := json.Unmarshal(info.PipResult, &result); err != nil {
-			return nil, fmt.Errorf("jobs: read pip-result.json of %s: %w", info.ID, err)
-		}
-		for _, pkg := range result.Packages {
-			resolved[pip.Normalize(pkg.Name)+"@"+pkg.Version] = true
-		}
-		return resolved, nil
-	}
 	lock := filepath.Join("project", "pnpm-lock.yaml")
 	if info.Add != nil {
 		lock = filepath.Join("combined", "pnpm-lock.yaml")

@@ -200,6 +200,61 @@ func crossing(t *testing.T, p store.Project, id string, add *Add, keys ...string
 	}
 	if add != nil {
 		seal(t, p, id, id, slices.Concat(add.Packages, add.Moves)...)
+		return
+	}
+	seal(t, p, id, id)
+}
+
+func TestPipAddAsksAReasonForAMoveAnEarlierUnexportedAddMade(t *testing.T) {
+	wheel := func(name string) []pipFile { return []pipFile{{name: name + "-py3-none-any.whl", upload: oldDate}} }
+	index := &fakeIndex{files: wheel("requests-2.32.3"), pages: map[string][]pipFile{
+		"httpx": wheel("httpx-0.28.1"), "rich": wheel("rich-13.9.4"), "urllib3": append(wheel("urllib3-1.26.0"), wheel("urllib3-2.2.0")...),
+	}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("requests==2.32.3\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	pipCrossing(t, p, "20260401T100000Z", nil, "requests@2.32.3", "urllib3@1.26.0")
+	f.trivy.db = map[string][]fakeFinding{"urllib3@2.2.0": {{id: "CVE-2099-0042", severity: "CRITICAL"}}}
+	f.uv.set = []runner.Resolved{{Name: "httpx", Version: "0.28.1"}, {Name: "requests", Version: "2.32.3"}, {Name: "urllib3", Version: "2.2.0"}}
+	if _, first := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"httpx", "0.28.1"}}}); first.State != store.Done {
+		t.Fatalf("first add state = %s (%+v), want done", first.State, first.Failure)
+	}
+	// The first add is never exported: its move to urllib3 2.2.0 never
+	// crossed, so the next add brings it.
+	f.uv.set = []runner.Resolved{{Name: "requests", Version: "2.32.3"}, {Name: "rich", Version: "13.9.4"}, {Name: "urllib3", Version: "2.2.0"}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"rich", "13.9.4"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r PipResult
+	if err := json.Unmarshal(info.PipResult, &r); err != nil || r.Add == nil {
+		t.Fatalf("pip-result.json holds no add: %s", info.PipResult)
+	}
+	if got := CheckPipReasons(r, nil); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "urllib3 2.2.0 keeps CVE-2099-0042") }) {
+		t.Errorf("problems = %q, want urllib3 2.2.0's CVE to ask a reason: no export carried it", got)
+	}
+	review := PipReviewOf(r, nil)
+	if want := []archive.ReviewAdded{{Name: "rich", Version: "13.9.4"}, {Name: "urllib3", Version: "2.2.0", Via: "rich"}}; !reflect.DeepEqual(review.Added, want) {
+		t.Errorf("added = %+v, want %+v", review.Added, want)
+	}
+}
+
+func TestPipAddCountsAPackageHeldWhenOnlyTheSealedCrossingResolvedIt(t *testing.T) {
+	r := &pipRun{a: &PipAnalysis{Add: &Add{Packages: []Pin{{"rich", "13.9.4"}}}}, before: Set{Ecosystem: store.Pip, Versions: map[string]string{}, Resolved: map[string]bool{"idna@3.10": true}}}
+	got := r.addResult([]PipPackage{{Name: "idna", Version: "3.10"}, {Name: "rich", Version: "13.9.4"}})
+	if got.Unchanged != 1 || !slices.Equal(got.Held, []string{"idna@3.10"}) {
+		t.Errorf("add = %+v, want idna 3.10 held", got)
+	}
+}
+
+func TestPipAddCountsAPackageHeldWhenOnlyTheProjectPinsIt(t *testing.T) {
+	r := &pipRun{a: &PipAnalysis{Add: &Add{Packages: []Pin{{"rich", "13.9.4"}}}}, before: Set{Ecosystem: store.Pip, Versions: map[string]string{"idna": "3.10"}, Resolved: map[string]bool{}}}
+	got := r.addResult([]PipPackage{{Name: "idna", Version: "3.10"}, {Name: "rich", Version: "13.9.4"}})
+	if got.Unchanged != 1 || !slices.Equal(got.Held, []string{"idna@3.10"}) {
+		t.Errorf("add = %+v, want idna 3.10 held", got)
 	}
 }
 
