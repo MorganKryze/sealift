@@ -536,6 +536,42 @@ func TestPublisherReadsAtMostTheBoundOfAProvenanceAnswer(t *testing.T) {
 	}
 }
 
+func TestLicenceReadsAtMostTheBoundOfACoreMetadataAnswer(t *testing.T) {
+	var read atomic.Int64
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}},
+			Body: &spacesBody{left: 50 << 20, read: &read}, Request: r}, nil
+	})}
+	c := &Client{Index: "https://pypi.example/simple", HTTP: hc}
+	licence, err := c.Licence(context.Background(), IndexFile{Filename: "demo.whl", URL: "https://pypi.example/files/demo.whl", Metadata: true})
+	if err == nil {
+		t.Fatalf("a 50 MiB core metadata read as %q; want a refusal", licence)
+	}
+	if got := read.Load(); got > maxMetadataBytes+64<<10 {
+		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, maxMetadataBytes)
+	}
+}
+
+func TestLicenceRefusesARedirectToPlainHTTPOffLoopback(t *testing.T) {
+	var hits atomic.Int32
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "pypi.example" {
+			hits.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("Metadata-Version: 2.1\nLicense: MIT\n\n")), Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://files.example/demo.whl.metadata"}},
+			Body: http.NoBody, Request: r}, nil
+	})}
+	c := &Client{Index: "https://pypi.example/simple", HTTP: hc}
+	licence, err := c.Licence(context.Background(), IndexFile{Filename: "demo.whl", URL: "https://pypi.example/files/demo.whl", Metadata: true})
+	if err == nil || !strings.Contains(err.Error(), "is not https, or http on a loopback host") {
+		t.Errorf("a redirect to plain http off loopback = %q, %v; want a refusal naming the rule", licence, err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the plain http host got %d requests, want 0", hits.Load())
+	}
+}
+
 func TestCompareVersionsFollowsPEP440(t *testing.T) {
 	ordered := []string{"0.9", "1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1.dev1", "1.0.post1", "1.0.1", "1.10", "2!0.1"}
 	for i := range ordered {
