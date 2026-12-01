@@ -555,6 +555,12 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 			})
 		}
 	}
+	if r.Add != nil {
+		// The asks of an add are the packages it brings: the unchanged
+		// count is the project's packages the add leaves as they were,
+		// the figure Review shows.
+		review.Unchanged = r.Add.Unchanged
+	}
 	return review
 }
 
