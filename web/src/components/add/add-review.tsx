@@ -373,7 +373,7 @@ function NeedRow({ name, version, sub, fact, children }: { name: string; version
         </p>
         {sub ? <p className="text-xs text-muted [overflow-wrap:anywhere]">{sub}</p> : null}
       </div>
-      <div className="min-w-0 flex-1 text-[13px] text-ink [overflow-wrap:anywhere]">{fact}</div>
+      <div className="min-w-0 flex-1 basis-48 text-[13px] text-ink [overflow-wrap:anywhere]">{fact}</div>
       <div className="flex flex-wrap items-center gap-2">{children}</div>
     </div>
   )
