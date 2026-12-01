@@ -61,6 +61,8 @@ export function PolicySection({ policy, ephemeral, idleMinutes }: PolicySectionP
     ["Major jump", rule(policy.review.majorJump)],
     ["CVE without fix", rule(policy.review.cveWithoutFix)],
     ["Yanked release", rule(policy.review.yanked)],
+    // An instance older than adds has no peer rule to show.
+    ...(policy.review.peerMismatch ? [["Peer conflict", rule(policy.review.peerMismatch)] as [string, ReactNode]] : []),
     [
       "Projects",
       ephemeral ? (
