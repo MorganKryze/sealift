@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -123,7 +124,9 @@ func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, 
 
 // Releases lists every release of a project the index publishes, newest
 // first, each with its files. A file whose name gives no version of the
-// project is left out.
+// project is left out. A file the page describes badly, such as an old
+// sdist with an md5 hash only, is logged and left out: its release stays
+// listed, with no files when none other is usable.
 func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
 	if !ValidName(name) {
 		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
@@ -140,16 +143,17 @@ func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
 		if !ok {
 			continue
 		}
-		f, err := readFile(pageURL, e)
-		if err != nil {
-			return nil, err
-		}
 		key, _ := canonicalVersion(version)
 		i, seen := byVersion[key]
 		if !seen {
 			i = len(out)
 			byVersion[key] = i
 			out = append(out, Release{Version: version})
+		}
+		f, err := readFile(pageURL, e)
+		if err != nil {
+			slog.Warn("pip: file left out", "project", norm, "err", err)
+			continue
 		}
 		out[i].Files = append(out[i].Files, f)
 	}

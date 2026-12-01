@@ -589,3 +589,26 @@ func TestCompareVersionsFollowsPEP440(t *testing.T) {
 		t.Errorf("Major = %q %q %q", Major("2!3.1"), Major("03.1"), Major("x"))
 	}
 }
+
+func TestReleasesSkipsAMalformedFileAndKeepsTheOthers(t *testing.T) {
+	srv, _ := releasesPage(t,
+		`{"filename":"demo-0.9.tar.gz","url":"../../files/demo-0.9.tar.gz","hashes":{"md5":"0123"}}`,
+		`{"filename":"demo-0.8.tar.gz","url":"","hashes":{"sha256":"`+sha+`"}}`,
+		`{"filename":"demo-0.7.tar.gz","url":"ftp://host/demo-0.7.tar.gz","hashes":{"sha256":"`+sha+`"}}`,
+		`{"filename":"demo-0.6.tar.gz","url":"https://u:p@host/demo-0.6.tar.gz","hashes":{"sha256":"`+sha+`"}}`,
+		fileEntry("demo-1.0-py3-none-any.whl", `,"upload-time":"2026-01-02T03:04:05Z"`),
+		fileEntry("demo-0.9-py3-none-any.whl", ``),
+	)
+	c := &Client{Index: srv.URL + "/simple"}
+	got, err := c.Releases(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("Releases: %v, want the malformed files skipped", err)
+	}
+	var versions []string
+	for _, r := range got {
+		versions = append(versions, fmt.Sprintf("%s:%d", r.Version, len(r.Files)))
+	}
+	if want := "1.0:1 0.9:1 0.8:0 0.7:0 0.6:0"; strings.Join(versions, " ") != want {
+		t.Fatalf("releases = %v, want %q", versions, want)
+	}
+}
