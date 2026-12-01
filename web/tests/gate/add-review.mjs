@@ -112,12 +112,26 @@ const doneAdd = (result, alone = false) => ({
 
 const answer = (project) => (page) =>
   page.route((url) => url.pathname === `/api/projects/${ID}`, (route) => (route.request().method() === "GET" ? route.fulfill({ json: project }) : route.fallback()))
-const refuse = (page) =>
-  page.route((url) => url.pathname === "/api/instance", async (route) => {
-    const response = await route.fetch()
-    const instance = await response.json()
-    return route.fulfill({ response, json: { ...instance, policy: { ...instance.policy, review: { ...instance.policy.review, cveWithoutFix: "refuse" } } } })
+// The review-check route as the export answers it: the needs and refusals given, each need covered once a
+// reason names it, and the packages the request keeps signed under the via the add records.
+const check = (add, { needs = [], refusals = [] } = {}) => (page) =>
+  page.route((url) => url.pathname === `/api/projects/${ID}/analyses/${ANALYSIS}/review-check`, (route) => {
+    const req = route.request().postDataJSON()
+    const kept = (name) => Object.keys(req.selection ?? {}).length === 0 || name in req.selection
+    const given = (n) => (req.reasons ?? []).some((r) => r.kind === n.kind && r.dependencies.join() === n.dependencies.join())
+    const asked = needs.filter((n) => kept(n.dependencies[0])).map((n) => ({ ...n, covered: given(n) }))
+    const refused = refusals.filter((r) => kept(r.name)).map((r) => r.words)
+    const added = add.packages.filter((p) => kept(p.via ?? p.name)).map(({ name, version, via }) => ({ name, version, ...(via ? { via } : {}) }))
+    const peers = add.peers.filter((p) => kept(p.dependency))
+    return route.fulfill({ json: { ready: refused.length === 0 && asked.every((n) => n.covered), needs: asked, refusals: refused, reasonProblems: [], signed: { added, moves: [], peers } } })
   })
+const XLSX_NEED = { kind: "cve-without-fix", dependencies: ["xlsx"], version: "0.18.5", cves: ["CVE-2023-30533", "CVE-2024-22363"] }
+const XLSX_REFUSAL = { name: "xlsx", words: "review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2023-30533 and CVE-2024-22363, which no version fixes, and cannot cross" }
+const WORST_NEEDS = [
+  { kind: "peer-mismatch", dependencies: ["react-quill"], version: "2.0.0", peer: "react", peerVersion: "19.2.0" },
+  { kind: "cve-without-fix", dependencies: ["react-quill"], version: "2.0.0", cves: ["GHSA-4943-9vgg-gr5r"] },
+]
+
 const both = (...steps) => async (page) => {
   for (const step of steps) await step(page)
 }
@@ -148,13 +162,14 @@ const failedAdd = projectOf({
 const log = (page) => page.route((url) => url.pathname.endsWith(`/analyses/${ANALYSIS}/log`), (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "" }))
 
 const button = (name) => ({ role: "button", name })
-const xlsx = answer(projectOf({ name: "web-portal", analysis: doneAdd(XLSX_ADD) }))
-const worst = answer(projectOf({ analysis: doneAdd(WORST) }))
+const xlsx = both(answer(projectOf({ name: "web-portal", analysis: doneAdd(XLSX_ADD) })), check(XLSX_ADD.add, { needs: [XLSX_NEED] }))
+const xlsxRefused = both(answer(projectOf({ name: "web-portal", analysis: doneAdd(XLSX_ADD) })), check(XLSX_ADD.add, { refusals: [XLSX_REFUSAL] }))
+const worst = both(answer(projectOf({ analysis: doneAdd(WORST) })), check(WORST.add, { needs: WORST_NEEDS }))
 
 export const states = [
   { path: PATH, name: "an add with a reason missing", before: xlsx, ready: "Opens once xlsx has a reason." },
   { path: PATH, name: "an add with Decide open on xlsx", before: xlsx, click: [button("Decide xlsx")], ready: "sheetjs" },
-  { path: PATH, name: "an add refused by the instance", before: both(xlsx, refuse), ready: "No xlsx release on npm fixes these two." },
+  { path: PATH, name: "an add refused by the instance", before: xlsxRefused, ready: "Opens once xlsx is out of the add." },
   {
     path: PATH,
     name: "an add with 40 hidden and a peer conflict",
@@ -174,6 +189,6 @@ export const states = [
     },
     ready: "@react-pdf/part-27",
   },
-  { path: PATH, name: "an Add only in pip ready to seal", before: answer(pipReady), ready: "Ready to seal" },
+  { path: PATH, name: "an Add only in pip ready to seal", before: both(answer(pipReady), check(PIP_ADD.add)), ready: "Ready to seal" },
   { path: PATH, name: "a failed add's Analyse", before: both(answer(failedAdd), log), ready: "Back to Check" },
 ]
