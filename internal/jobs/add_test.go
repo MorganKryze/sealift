@@ -689,3 +689,12 @@ func TestQueueAddRefusesAMoveOfAPackageTheProjectDoesNotHold(t *testing.T) {
 		t.Errorf("projects = %d, want the shop alone", len(projects))
 	}
 }
+
+func TestAddFailsWhenTheRegistryGivesNoMetadataForAPin(t *testing.T) {
+	f, p := reactShop(t)
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"ghost", "1.0.0"}}})
+	want := "ghost@1.0.0: the registry gave no metadata for this version, so its release date and peers were not checked"
+	if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, want) {
+		t.Fatalf("state %s, failure %+v; want %q", info.State, info.Failure, want)
+	}
+}

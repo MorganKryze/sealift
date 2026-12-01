@@ -832,15 +832,25 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	after := withVersions(before, afterVersions)
 
 	var deps []depInfo
-	_ = r.runStep("list-candidates", func() error {
+	if err := r.runStep("list-candidates", func() error {
 		for i, pin := range pins {
 			d := r.listOneCandidate(npm.Dependency{Name: pin.Name, Version: pin.Version})
+			// Peers and the release date come from this version's metadata:
+			// without it, the add would read as having no peer conflict.
+			if _, ok := d.packument.Versions[pin.Version]; !ok {
+				if d.warning != "" {
+					r.log(pin.Name + ": " + d.warning)
+				}
+				return fmt.Errorf("%s@%s: the registry gave no metadata for this version, so its release date and peers were not checked", pin.Name, pin.Version)
+			}
 			d.newer, d.warning = nil, ""
 			deps = append(deps, d)
 			r.progress("list-candidates", i+1, len(pins))
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
 	outcomes, err := r.stepResolveCandidates(deps, after, rank.Index{})
 	if err != nil {
 		return err
