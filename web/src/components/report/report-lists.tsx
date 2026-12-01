@@ -323,7 +323,7 @@ function Group({ icon, count, one, many, head, rows, bodies, aside, total }: { i
         {aside ? <span className="ml-auto text-[13px] text-muted">{aside}</span> : null}
       </div>
       {listed && head ? (
-        <div className="overflow-x-auto px-4 pb-3">
+        <div className="relative overflow-x-auto px-4 pb-3">
           <table id={bodyId} className="w-full border-collapse text-sm">
             <thead>
               <tr className="border-b border-rule text-left text-xs text-muted">

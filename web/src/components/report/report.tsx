@@ -63,7 +63,7 @@ function Figures({ figures }: { figures: NonNullable<ImportReport["review"]["fig
   const th = "px-4 pt-3 pb-1 text-left align-bottom text-[13px] font-medium"
   const td = "px-4 pb-3 align-top"
   return (
-    <div className="overflow-x-auto border-t border-rule">
+    <div className="relative overflow-x-auto border-t border-rule">
       <table className="w-full min-w-0 border-collapse">
         <caption className="sr-only">Known CVEs before and after this crossing, by severity</caption>
         <thead>

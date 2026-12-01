@@ -311,7 +311,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
         </div>
       ) : null}
 
-      <div className="overflow-x-auto rounded-xl border border-rule bg-bg md:overflow-visible">
+      <div className="relative overflow-x-auto rounded-xl border border-rule bg-bg md:overflow-visible">
         <div data-known-cves className="grid min-w-max grid-cols-[1fr_repeat(4,minmax(5.5rem,auto))] border-b border-rule">
           <div className="px-5 py-4">
             <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
