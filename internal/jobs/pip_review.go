@@ -141,26 +141,34 @@ func pipCover(asks []pipAsk, reasons []Reason) (map[ReasonKind]map[string]int, [
 // yanked mark asks only for its CVEs without fix. pipRefusals applies the
 // refuse rules.
 func CheckPipReasons(r PipResult, reasons []Reason) []string {
+	return pipCheckOf(r, reasons).problems
+}
+
+// pipCheckOf is CheckPipReasons with each need and reason problem apart.
+// A reason names the package itself, never the one that brings it.
+func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	asks := pipAsksOf(r)
 	covered, reasonProblems := pipCover(asks, reasons)
-	var problems []string
+	var c ReviewCheck
 	for _, a := range asks {
 		key := pip.Normalize(a.pkg.Name)
-		missing := func(kind ReasonKind) bool {
-			_, ok := covered[kind][key]
-			return a.needs(kind) && !ok
+		ask := func(kind ReasonKind, need ReasonNeed, words func() string) {
+			if !a.needs(kind) {
+				return
+			}
+			_, need.Covered = covered[kind][key]
+			need.Kind, need.Dependencies, need.Version = kind, []string{a.pkg.Name}, a.pkg.Version
+			c.need(need, words())
 		}
-		if missing(MajorJumpReason) {
-			problems = append(problems, a.jumpWords()+" and needs a reason")
-		}
-		if missing(CVEWithoutFixReason) {
-			problems = append(problems, a.noFixWords()+", and needs a reason")
-		}
-		if missing(YankedReason) {
-			problems = append(problems, a.yankedWords()+" and needs a reason")
-		}
+		ask(MajorJumpReason, ReasonNeed{}, func() string {
+			return a.jumpWords() + " and needs a reason"
+		})
+		ask(CVEWithoutFixReason, ReasonNeed{CVEs: a.noFix}, func() string { return a.noFixWords() + ", and needs a reason" })
+		ask(YankedReason, ReasonNeed{}, func() string { return a.yankedWords() + " and needs a reason" })
 	}
-	return append(problems, reasonProblems...)
+	c.problems = append(c.problems, reasonProblems...)
+	c.ReasonProblems = reasonProblems
+	return c
 }
 
 // pipRefusals words the refusal of a set under each refuse rule, nil when

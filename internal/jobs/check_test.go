@@ -1,0 +1,249 @@
+package jobs
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/piptest"
+	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/store"
+)
+
+// checkAddResult is an npm add of a and b, which share a hidden package
+// keeping a CVE without fix, of x, which conflicts with two peers, and a
+// move of react across its major.
+func checkAddResult() Result {
+	noFix := CVE{ID: "CVE-2026-90", Severity: "HIGH", Package: "shared@2.0.0"}
+	named := func(name, version string) DependencyResult {
+		return DependencyResult{Name: name, Candidates: []Candidate{{Version: version}}}
+	}
+	return Result{
+		Dependencies: []DependencyResult{
+			named("a", "1.0.0"), named("b", "1.0.0"), named("x", "3.0.0"),
+			{Name: "react", Current: "18.3.1", Candidates: []Candidate{{Version: "19.0.0"}}},
+		},
+		Add: &AddResult{
+			Packages: []AddedPackage{
+				{Name: "a", Version: "1.0.0"}, {Name: "b", Version: "1.0.0"}, {Name: "x", Version: "3.0.0"},
+				{Name: "shared", Version: "2.0.0", Via: "a", Vias: []string{"a", "b"}, CVEs: []CVE{noFix}},
+			},
+			Moved: []AddedPackage{{Name: "react", Version: "19.0.0", Via: "react", Vias: []string{"react"}}},
+			Peers: []PeerConflict{
+				{Dependency: "x", Version: "3.0.0", Peer: "p1", Range: "^2", ProjectVersion: "1.0.0"},
+				{Dependency: "x", Version: "3.0.0", Peer: "p2", Range: "^5", ProjectVersion: "4.0.0"},
+			},
+		},
+	}
+}
+
+// doneNpmAnalysis stores r as a done analysis of a new npm project, with
+// the queue's worker held so a queued export never runs.
+func doneNpmAnalysis(t *testing.T, r Result) (*Service, store.Project, string) {
+	t.Helper()
+	svc, st := newTestService(t)
+	t.Cleanup(holdWorker(t, svc))
+	project, err := st.CreateProject("check", []byte(`{"name":"check"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := writeDoneAnalysis(t, st, project)
+	if err := st.WriteJSON(filepath.Join(project.Dir, "analyses", id, "ranking.json"), r); err != nil {
+		t.Fatal(err)
+	}
+	return svc, project, id
+}
+
+// reasonsFor gives one reason per kind and dependencies the check asks.
+func reasonsFor(needs []ReasonNeed) []Reason {
+	var out []Reason
+	for _, n := range needs {
+		r := Reason{Kind: n.Kind, Dependencies: n.Dependencies, Text: "Checked by hand."}
+		if !slices.ContainsFunc(out, func(o Reason) bool { return reflect.DeepEqual(o, r) }) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// assertCheckMatchesExport checks that the reasons the check asks are
+// exactly the ones the export requires: given all, the export queues;
+// short of any one, it refuses.
+func assertCheckMatchesExport(t *testing.T, svc *Service, projectID, analysisID string, sel map[string][]string) ReviewCheck {
+	t.Helper()
+	check, err := svc.CheckExport(projectID, analysisID, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatalf("CheckExport: %v", err)
+	}
+	if check.Ready() || len(check.Refusals) > 0 {
+		t.Fatalf("check = %+v, want reasons asked and nothing refused", check)
+	}
+	reasons := reasonsFor(check.Needs)
+	for i := range reasons {
+		short := slices.Delete(slices.Clone(reasons), i, i+1)
+		_, err := svc.QueueExport(projectID, analysisID, ExportRequest{Selection: sel, Reasons: short})
+		var invalid *ErrInvalidReasons
+		if !errors.As(err, &invalid) {
+			t.Errorf("QueueExport without %+v = %v, want the reason required", reasons[i], err)
+		}
+	}
+	full, err := svc.CheckExport(projectID, analysisID, ExportRequest{Selection: sel, Reasons: reasons})
+	if err != nil || !full.Ready() {
+		t.Fatalf("CheckExport with the reasons asked = %+v, %v, want ready", full, err)
+	}
+	if _, err := svc.QueueExport(projectID, analysisID, ExportRequest{Selection: sel, Reasons: reasons}); err != nil {
+		t.Errorf("QueueExport with the reasons the check asked = %v, want it queued", err)
+	}
+	return check
+}
+
+func TestCheckAsksTheSharedHiddenCVEUnderTheViaTheExportSignsIt(t *testing.T) {
+	r := checkAddResult()
+	svc, p, id := doneNpmAnalysis(t, r)
+	check := assertCheckMatchesExport(t, svc, p.ID, id, map[string][]string{"a": {"1.0.0"}, "b": {"1.0.0"}})
+	want := []ReasonNeed{{Kind: CVEWithoutFixReason, Dependencies: []string{"a"}, Version: "1.0.0", CVEs: []string{"CVE-2026-90"}}}
+	if !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+	hidden := archive.ReviewAdded{Name: "shared", Version: "2.0.0", Via: "a"}
+	if !slices.Contains(check.Review.Added, hidden) {
+		t.Errorf("signed = %+v, want %+v", check.Review.Added, hidden)
+	}
+
+	check = assertCheckMatchesExport(t, svc, p.ID, id, map[string][]string{"b": {"1.0.0"}})
+	want[0].Dependencies = []string{"b"}
+	if !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("with a removed, needs = %+v, want %+v", check.Needs, want)
+	}
+	hidden.Via = "b"
+	if !slices.Contains(check.Review.Added, hidden) {
+		t.Errorf("with a removed, signed = %+v, want %+v", check.Review.Added, hidden)
+	}
+}
+
+func TestCheckAsksAMajorJumpAndOnePeerReasonForTwoPeers(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, checkAddResult())
+	check := assertCheckMatchesExport(t, svc, p.ID, id, map[string][]string{"react": {"19.0.0"}, "x": {"3.0.0"}})
+	want := []ReasonNeed{
+		{Kind: PeerMismatchReason, Dependencies: []string{"x"}, Version: "3.0.0", Peer: "p1", PeerVersion: "1.0.0"},
+		{Kind: PeerMismatchReason, Dependencies: []string{"x"}, Version: "3.0.0", Peer: "p2", PeerVersion: "4.0.0"},
+		{Kind: MajorJumpReason, Dependencies: []string{"react"}, Version: "19.0.0", From: "18.3.1"},
+	}
+	if !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+	if len(check.Review.Peers) != 2 || len(check.Review.Jumps) != 1 {
+		t.Errorf("signed peers %+v and jumps %+v, want two peers and react's jump", check.Review.Peers, check.Review.Jumps)
+	}
+}
+
+func TestCheckRefusesWithTheExportsCauseUnderRefuse(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, checkAddResult())
+	svc.Review = policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.Refuse, Yanked: policy.Refuse}
+	sel := map[string][]string{"a": {"1.0.0"}, "react": {"19.0.0"}, "x": {"3.0.0"}}
+	check, err := svc.CheckExport(p.ID, id, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Ready() || len(check.Needs) != 0 || len(check.Refusals) != 4 {
+		t.Fatalf("check = %+v, want four refusals and no need", check)
+	}
+	_, err = svc.QueueExport(p.ID, id, ExportRequest{Selection: sel})
+	for _, cause := range check.Refusals {
+		if err == nil || !strings.Contains(err.Error(), cause) {
+			t.Errorf("QueueExport = %v, want it refused with %q", err, cause)
+		}
+	}
+}
+
+func TestCheckNamesAReasonThatCoversNothing(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, checkAddResult())
+	req := ExportRequest{Selection: map[string][]string{"b": {"1.0.0"}}, Reasons: []Reason{
+		cveReason("Checked.", "b"), jumpReason("Checked.", "b"),
+	}}
+	check, err := svc.CheckExport(p.ID, id, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"reason 2 (major-jump) covers nothing the selection takes"}
+	if check.Ready() || !slices.Equal(check.ReasonProblems, want) || !check.Needs[0].Covered {
+		t.Errorf("check = %+v, want b's need covered and %q", check, want)
+	}
+	if _, err := svc.QueueExport(p.ID, id, req); err == nil || !strings.Contains(err.Error(), want[0]) {
+		t.Errorf("QueueExport = %v, want %q", err, want[0])
+	}
+}
+
+func TestCheckReturnsTheExportsRefusalOfAnUnknownVersion(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, checkAddResult())
+	req := ExportRequest{Selection: map[string][]string{"a": {"9.9.9"}}}
+	_, checkErr := svc.CheckExport(p.ID, id, req)
+	_, queueErr := svc.QueueExport(p.ID, id, req)
+	var a, b *ErrInvalidSelection
+	if !errors.As(checkErr, &a) || !errors.As(queueErr, &b) || !slices.Equal(a.Bad, b.Bad) {
+		t.Errorf("CheckExport = %v, QueueExport = %v, want the same invalid selection", checkErr, queueErr)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "exports")); len(entries) != 0 {
+		t.Errorf("exports holds %d entries, want none", len(entries))
+	}
+}
+
+// checkPipAdd stores a pip add whose hidden package keeps a CVE without
+// fix on a yanked release.
+func checkPipAdd(t *testing.T) pipFixture {
+	t.Helper()
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	res := f.ref.Result
+	res.Packages = clonePipPackages(res.Packages)
+	for i := range res.Packages {
+		res.Packages[i].CVEs, res.Packages[i].Yanked, res.Packages[i].Previous = nil, nil, nil
+	}
+	res.Previous, res.Removed = nil, nil
+	hidden := &res.Packages[len(res.Packages)-1]
+	hidden.CVEs = []PipFinding{{ID: "CVE-2026-91", Severity: "HIGH"}}
+	hidden.Yanked = &PipYanked{Reason: "broken"}
+	res.Add = &AddResult{Packages: []AddedPackage{
+		{Name: res.Packages[0].Name, Version: res.Packages[0].Version},
+		{Name: hidden.Name, Version: hidden.Version, Via: res.Packages[0].Name},
+	}}
+	if err := f.st.WriteJSON(filepath.Join(f.ref.Dir, "pip-result.json"), res); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holdWorker(t, f.svc))
+	return f
+}
+
+func TestCheckAsksAPipHiddenPackagesReasonsUnderItsOwnName(t *testing.T) {
+	f := checkPipAdd(t)
+	check := assertCheckMatchesExport(t, f.svc, f.project.ID, f.ref.ID, nil)
+	var res PipResult
+	if err := f.st.ReadJSON(filepath.Join(f.ref.Dir, "pip-result.json"), &res); err != nil {
+		t.Fatal(err)
+	}
+	hidden := res.Packages[len(res.Packages)-1]
+	want := []ReasonNeed{
+		{Kind: CVEWithoutFixReason, Dependencies: []string{hidden.Name}, Version: hidden.Version, CVEs: []string{"CVE-2026-91"}},
+		{Kind: YankedReason, Dependencies: []string{hidden.Name}, Version: hidden.Version},
+	}
+	if !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+	if len(check.Review.Added) != 2 || check.Review.Added[1].Via == "" {
+		t.Errorf("signed = %+v, want the hidden package under its via", check.Review.Added)
+	}
+}
+
+func TestCheckRefusesAPipAddWithTheExportsCauseUnderRefuse(t *testing.T) {
+	f := checkPipAdd(t)
+	f.svc.Review = policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, Yanked: policy.Refuse, PeerMismatch: policy.AskReason}
+	_, checkErr := f.svc.CheckExport(f.project.ID, f.ref.ID, ExportRequest{})
+	_, queueErr := f.svc.QueueExport(f.project.ID, f.ref.ID, ExportRequest{})
+	if checkErr == nil || queueErr == nil || checkErr.Error() != queueErr.Error() || !errors.Is(checkErr, ErrPipNotExportable) {
+		t.Errorf("CheckExport = %v, QueueExport = %v, want the same refusal", checkErr, queueErr)
+	}
+}
