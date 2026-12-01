@@ -1244,3 +1244,19 @@ func TestAddNamesTheMoveThatBringsAPackageAsItsVia(t *testing.T) {
 	}
 	t.Fatalf("packages = %+v, want scheduler", r.Add.Packages)
 }
+
+func TestSetAppliesTwoAddsOfTheSameSecondInTheirIDOrder(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}}, "zod@3.23.8")
+	crossing(t, p, "20260402T100000Z-000001", &Add{Packages: []Pin{{"chalk", "5.3.0"}}, Moves: []Pin{{"react", "19.1.0"}}}, "chalk@5.3.0")
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if set.Versions["react"] != "19.1.0" || set.Versions["zod"] != "3.23.8" || set.Versions["chalk"] != "5.3.0" {
+		t.Fatalf("versions = %v, want the second add's react over the first's", set.Versions)
+	}
+	if !set.Resolved["chalk@5.3.0"] || set.Resolved["zod@3.23.8"] {
+		t.Errorf("resolved = %v, want the second add's lockfile", set.Resolved)
+	}
+}
