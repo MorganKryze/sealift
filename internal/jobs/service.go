@@ -124,6 +124,9 @@ type Service struct {
 	// afterNewDir, when set by a test, runs once a queued job has its
 	// directory and before the service tracks it.
 	afterNewDir func()
+	// beforeSubmit, when set by a test, runs as QueueAdd submits its job,
+	// with the pending directory.
+	beforeSubmit func(dir string)
 
 	// lookups bounds the lookups that run at once (see Lookup). now, the
 	// clock of their age rule, and lookupLimit, their time bound, are set

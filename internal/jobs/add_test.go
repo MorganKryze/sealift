@@ -792,3 +792,19 @@ func TestLookupReadsTheProjectsSetAfterTheRuleAndKeepsTheRegistryFactsWhenItFail
 		t.Errorf("tree = %+v, want none when the project's set cannot be read", got.Tree)
 	}
 }
+
+func TestQueueAddWritesAddJSONWholeBeforeItSubmitsTheJob(t *testing.T) {
+	f, p := reactShop(t)
+	var seen *Add
+	f.svc.beforeSubmit = func(dir string) {
+		raw, err := os.ReadFile(filepath.Join(dir, "add.json"))
+		var add Add
+		if err == nil && json.Unmarshal(raw, &add) == nil {
+			seen = &add
+		}
+	}
+	queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if seen == nil || len(seen.Packages) != 1 || seen.Packages[0] != zod()[0] {
+		t.Fatalf("add.json at the submit = %+v, want zod whole", seen)
+	}
+}

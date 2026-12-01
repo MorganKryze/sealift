@@ -835,6 +835,9 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 		}
 	}
+	if s.beforeSubmit != nil {
+		s.beforeSubmit(pending.Path())
+	}
 	if _, err := s.queue.SubmitWith(job, func(queueID string) {
 		s.track(queueID, "analysis", project.ID, "", pending)
 	}); err != nil {

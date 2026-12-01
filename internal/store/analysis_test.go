@@ -411,3 +411,31 @@ func TestWriteAddWritesAddJSONWholeBeforeTheJobStarts(t *testing.T) {
 		t.Fatalf("add.json = %s, want %s", got, add)
 	}
 }
+
+func TestWriteAddReplacesAddJSONByARename(t *testing.T) {
+	s := openTestStore(t)
+	pending, err := s.NewDir("analyses", "proj-1")
+	if err != nil {
+		t.Fatalf("NewDir: %v", err)
+	}
+	path := filepath.Join(pending.Path(), "add.json")
+	witness := filepath.Join(pending.Path(), "witness")
+	if err := os.WriteFile(path, []byte("before"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, witness); err != nil {
+		t.Fatal(err)
+	}
+	add := []byte(`{"alone":true,"packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if err := s.WriteAdd(pending.Path(), add); err != nil {
+		t.Fatalf("WriteAdd: %v", err)
+	}
+	// A write in place would change the file the witness links to; a
+	// rename gives add.json a new file and leaves the old one whole.
+	if got, _ := os.ReadFile(witness); string(got) != "before" {
+		t.Fatalf("the old add.json reads %q, want it untouched by a rename", got)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(add) {
+		t.Fatalf("add.json = %s, want %s", got, add)
+	}
+}
