@@ -473,6 +473,25 @@ func TestPublisherRefusesAProvenanceAddressOffTheIndexHost(t *testing.T) {
 	}
 }
 
+func TestPublisherRefusesARedirectOffTheIndexHost(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `{"version":1,"attestation_bundles":[{"publisher":{"repository":"evil/demo"}}]}`)
+	}))
+	defer other.Close()
+	index := httptest.NewServer(http.RedirectHandler(other.URL+"/integrity/p", http.StatusFound))
+	defer index.Close()
+	c := &Client{Index: index.URL + "/simple"}
+	repo, attested, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", Provenance: index.URL + "/integrity/p", ProvenanceKey: true})
+	if err == nil || attested || !strings.Contains(err.Error(), "the index's host") {
+		t.Errorf("a provenance redirected off the index's host = %q, attested %v, err %v; want a refusal naming the index's host", repo, attested, err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the other host got %d requests, want 0", hits.Load())
+	}
+}
+
 // spacesBody is a large answer that counts the bytes a reader takes.
 type spacesBody struct {
 	left int64
