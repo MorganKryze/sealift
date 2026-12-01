@@ -74,15 +74,15 @@ const group = (name: string) => screen.getByRole("region", { name })
 const rowNames = (region: HTMLElement) => within(region).getAllByRole("listitem").map((li) => li.querySelector("[data-row-name]")?.textContent)
 
 describe("the online home", () => {
-  it("shows one title and Update as the only path card, outlined as the lead", async () => {
+  it("shows one title and Update as a path card, outlined as the lead", async () => {
     const { container } = renderHome()
 
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Start a crossing")
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
     const cards = container.querySelectorAll("[data-path-card]")
-    expect(cards).toHaveLength(1)
+    expect(cards).toHaveLength(2)
     const update = screen.getByRole("link", { name: "Update a project" })
-    expect(update).toBe(cards[0])
+    expect(update).toBe(cards[1])
     expect(update).toHaveAttribute("href", "/update")
     expect(update).toHaveClass("border-brand")
   })
@@ -255,11 +255,22 @@ describe("the online home", () => {
     expect(waits).not.toHaveClass("tinted-bad")
   })
 
-  it("offers no Add, Hand-built, Find or Audit card", async () => {
+  it("shows the Add path card beside Update", async () => {
+    const { container } = renderHome()
+
+    await screen.findByRole("heading", { level: 1 })
+    const add = screen.getByRole("link", { name: "Add one package" })
+    expect(add).toHaveAttribute("href", "/add")
+    expect(add).not.toHaveClass("border-brand")
+    expect(add.parentElement).toBe(screen.getByRole("link", { name: "Update a project" }).parentElement)
+    expect(container.querySelectorAll("[data-path-card]")[0]).toBe(add)
+  })
+
+  it("offers no Hand-built, Find or Audit card", async () => {
     renderHome()
 
     await screen.findByRole("heading", { level: 1 })
-    expect(screen.queryByRole("link", { name: /\b(Add|Hand-built|Find|Audit)\b/ })).toBeNull()
-    expect(screen.queryByText(/\b(Add|Hand-built|Find in Nexus|Audit)\b/)).toBeNull()
+    expect(screen.queryByRole("link", { name: /\b(Hand-built|Find|Audit)\b/ })).toBeNull()
+    expect(screen.queryByText(/\b(Hand-built|Find in Nexus|Audit)\b/)).toBeNull()
   })
 })

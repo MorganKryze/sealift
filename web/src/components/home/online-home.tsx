@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
-import { CircleDashed, CircleX, Clock, ListChecks, LoaderCircle, Lock, RefreshCw, RotateCw } from "lucide-react"
+import { CircleDashed, CircleX, Clock, ListChecks, LoaderCircle, Lock, PackagePlus, RefreshCw, RotateCw } from "lucide-react"
 import { useState } from "react"
 
 import { getProject, listProjects, type ProjectSummary } from "@/api/projects"
@@ -88,7 +88,8 @@ export function OnlineHome() {
   return (
     <div className="animate-enter mx-auto w-full max-w-170 px-5 py-10">
       <h1 className="text-[28px] font-bold tracking-tight text-ink">Start a crossing</h1>
-      <div className="mt-6">
+      <div className="mt-6 grid gap-3 sm:grid-cols-2">
+        <PathCard to="/add" icon={PackagePlus} title="Add" detail="one package" />
         <PathCard to="/update" icon={RefreshCw} title="Update" detail="a project" lead />
       </div>
 
