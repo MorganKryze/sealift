@@ -1413,6 +1413,24 @@ func TestReviewOfSignsEachPeerConflictCarriedWithItsReason(t *testing.T) {
 	}
 }
 
+func TestReviewOfSignsOnePeerReasonOnEachPeerOfItsPackage(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react-dom", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0"})
+	req := bothAddedSelected()
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("one peer reason should cover both peers: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	if len(got.Peers) != 2 {
+		t.Fatalf("peers = %+v, want react and react-dom", got.Peers)
+	}
+	for _, p := range got.Peers {
+		if p.Reason != "Runs on react 19 in our tests." {
+			t.Errorf("peer %s reason = %q, want the one reason", p.Peer, p.Reason)
+		}
+	}
+}
+
 func TestReviewOfSignsNoneOfARemovedPackageAndWhatOnlyItBrings(t *testing.T) {
 	r := addReviewResult()
 	req := request(map[string][]string{"zod": {"3.23.8"}})
