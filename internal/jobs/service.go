@@ -793,11 +793,13 @@ func selectsAnyVersion(sel map[string][]string) bool {
 }
 
 // projectFindings reads the analysis's scan of the project's lockfile. A
-// missing or unreadable one is ErrNoProjectScan with its cause.
+// missing or unreadable one is ErrNoProjectScan. The cause names the file
+// alone: the page shows it, and the data path stays in the log.
 func projectFindings(analysisDir string) ([]rank.Finding, error) {
 	f, err := openRegularFile(filepath.Join(analysisDir, "project.trivy.json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoProjectScan, err)
+		slog.Warn("jobs: unreadable project scan", "dir", analysisDir, "error", err)
+		return nil, fmt.Errorf("%w: project.trivy.json is missing or unreadable", ErrNoProjectScan)
 	}
 	defer f.Close()
 	findings, err := rank.ReadTrivyJSON(f)
