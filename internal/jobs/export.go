@@ -753,7 +753,7 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 		}
 	}
 	if len(unshipped) > 0 {
-		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship", strings.Join(unshipped, ", "))
+		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship: the analysis has no combined resolve that places it; analyse the project again", strings.Join(unshipped, ", "))
 	}
 	if e.Review.CVEWithoutFix == policy.Refuse {
 		if err := e.checkShippedWithoutFix(); err != nil {

@@ -2189,3 +2189,22 @@ func TestHeldInKeepsOnlyTheHeldVersionsTheAddNoLongerHolds(t *testing.T) {
 		t.Errorf("heldIn = %q, want %q", got, want)
 	}
 }
+
+func TestExportRefusesASignedAddedPackageItDoesNotShipWithTheCauseAndRemedy(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addMoveResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.1.0"}},
+		jumpReason("We move to react 19.", "react-dom"),
+		peerReason("React follows in the next release.", "react-dom"))
+	err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "combined resolve") || !strings.Contains(err.Error(), "analyse the project again") {
+		t.Errorf("writeManifest = %v, want the missing combined resolve named with its remedy", err)
+	}
+}
