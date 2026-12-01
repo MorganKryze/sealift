@@ -1052,7 +1052,7 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package an add brings whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one added package. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. */
         Reason: {
             /** @enum {string} */
             kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch";

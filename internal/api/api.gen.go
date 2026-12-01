@@ -1027,7 +1027,7 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package an add brings whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one added package.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
 	Dependencies []string   `json:"dependencies"`
