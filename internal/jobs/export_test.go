@@ -2117,3 +2117,59 @@ func TestExportSignsTheReviewOfAnAddWithItsPeerReason(t *testing.T) {
 		t.Errorf("review = %+v, want the react-dom peer conflict with its reason", m.Review)
 	}
 }
+
+func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
+	h := newTestHarness(t)
+	dir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	widgets10 := npm.LockPackage{Name: "widgets", Version: "1.0.0", Integrity: sriOf([]byte("widgets-1.0.0"))}
+	widgets11 := npm.LockPackage{Name: "widgets", Version: "1.1.0", Integrity: sriOf(h.widgets)}
+	gadget := npm.LockPackage{Name: "@scope/gadget", Version: "2.1.0", Integrity: sriOf(h.gadget21)}
+	helper := npm.LockPackage{Name: "helper", Version: "3.0.0", Integrity: sriOf(h.helper)}
+	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), widgets10, helper)
+	writeLockfile(t, filepath.Join(dir, "candidates", "widgets@1.1.0", "pnpm-lock.yaml"), widgets11, helper)
+	writeLockfile(t, filepath.Join(dir, "candidates", "@scope", "gadget@2.1.0", "pnpm-lock.yaml"), gadget, widgets11, helper)
+	for name, body := range map[string]string{
+		"project.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-WIDGET-OLD", "PkgName": "widgets", "InstalledVersion": "1.0.0", "FixedVersion": "1.1.0", "Severity": "HIGH", "Title": "widgets bug"},
+    {"VulnerabilityID": "CVE-HELPER", "PkgName": "helper", "InstalledVersion": "3.0.0", "Severity": "LOW", "Title": "helper bug"}
+  ]}]}`,
+		"candidates.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-GADGET-NEW", "PkgName": "@scope/gadget", "InstalledVersion": "2.1.0", "Severity": "MEDIUM", "Title": "gadget new bug"},
+    {"VulnerabilityID": "CVE-HELPER", "PkgName": "helper", "InstalledVersion": "3.0.0", "Severity": "LOW", "Title": "helper bug"}
+  ]}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, dir, exportDir, false)
+	exp.Analysis.Result = Result{
+		Dependencies: []DependencyResult{
+			{Name: "@scope/gadget", Candidates: []Candidate{{Version: "2.1.0"}}},
+			{Name: "widgets", Current: "1.0.0", Candidates: []Candidate{{Version: "1.1.0"}}},
+		},
+		Add: &AddResult{Packages: []AddedPackage{{Name: "@scope/gadget", Version: "2.1.0"}}},
+	}
+	exp.Request = request(map[string][]string{"@scope/gadget": {"2.1.0"}, "widgets": {"1.1.0"}})
+	if err := exp.writeFindingsCSV(); err != nil {
+		t.Fatalf("writeFindingsCSV: %v", err)
+	}
+	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
+	for _, want := range []string{
+		"@scope/gadget,,2.1.0,@scope/gadget,2.1.0,CVE-GADGET-NEW,medium,introduced",
+		"@scope/gadget,,2.1.0,helper,3.0.0,CVE-HELPER,low,remaining",
+		"widgets,1.0.0,1.1.0,helper,3.0.0,CVE-HELPER,low,remaining",
+		"widgets,1.0.0,1.1.0,widgets,1.0.0,CVE-WIDGET-OLD,high,fixed",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("findings.csv lacks %q:\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, "helper,3.0.0,CVE-HELPER"); n != 2 {
+		t.Errorf("findings.csv holds %d helper rows, want one per dependency:\n%s", n, got)
+	}
+}

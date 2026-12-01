@@ -817,9 +817,17 @@ func (e *Export) writeFindingsCSV() error {
 	if err != nil {
 		return fmt.Errorf("jobs: parse candidates.trivy.json: %w", err)
 	}
-	ix := rank.NewIndex(findings)
-
 	platform := npm.Platform{OS: e.Project.Target.OS, CPU: e.Project.Target.CPU, Libc: e.Project.Target.Libc}
+	// An add's candidates resolve with the add, so its current versions
+	// have no candidate lockfile: each compares with what the project
+	// held, its own lockfile and scan, none for an add with no project.
+	var held []string
+	if e.Analysis.Result.Add != nil {
+		if held, findings, err = e.heldFindings(platform, findings); err != nil {
+			return err
+		}
+	}
+	ix := rank.NewIndex(findings)
 	names := sortedKeys(e.Request.Selection)
 	var deps []report.DependencyResolution
 	for _, name := range names {
@@ -828,9 +836,7 @@ func (e *Export) writeFindingsCSV() error {
 			continue
 		}
 		current := currentVersionOf(e.Analysis.Result, name)
-		// An add resolves only the versions it takes, so its current
-		// versions have no lockfile: each finding reads as the selection's.
-		var currentKeys []string
+		currentKeys := held
 		if e.Analysis.Result.Add == nil {
 			currentKeys, err = e.lockfileKeys(platform, name, current)
 			if err != nil {
@@ -858,6 +864,44 @@ func (e *Export) writeFindingsCSV() error {
 		writeErr = closeErr
 	}
 	return writeErr
+}
+
+// heldFindings reads an add's before-lockfile and its scan: the keys
+// the project held and findings with the held packages' own added, each
+// package scanned once. An add with no
+// project has neither.
+func (e *Export) heldFindings(platform npm.Platform, findings []rank.Finding) ([]string, []rank.Finding, error) {
+	path := filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, findings, nil
+	}
+	pkgs, err := e.readLockfile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := []string{}
+	for _, p := range platform.Filter(pkgs) {
+		keys = append(keys, p.Key())
+	}
+	f, err := openRegularFile(filepath.Join(e.Analysis.Dir, "project.trivy.json"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("jobs: read project.trivy.json: %w", err)
+	}
+	defer f.Close()
+	before, err := rank.ReadTrivyJSON(f)
+	if err != nil {
+		return nil, nil, fmt.Errorf("jobs: parse project.trivy.json: %w", err)
+	}
+	scanned := map[string]bool{}
+	for _, f := range findings {
+		scanned[f.Package+"@"+f.Version] = true
+	}
+	for _, f := range before {
+		if !scanned[f.Package+"@"+f.Version] {
+			findings = append(findings, f)
+		}
+	}
+	return keys, findings, nil
 }
 
 func (e *Export) lockfileKeys(platform npm.Platform, name, version string) ([]string, error) {

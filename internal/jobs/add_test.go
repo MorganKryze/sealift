@@ -1690,6 +1690,10 @@ func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.
 	}
 	analysisDir := filepath.Join(t.TempDir(), "analyses", "20261201T080000Z")
 	h.buildAnalysis(analysisDir)
+	// An add scans the project it starts from beside its lockfile.
+	if err := os.WriteFile(filepath.Join(analysisDir, "project.trivy.json"), []byte(`{"SchemaVersion": 2, "Results": []}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
 	for dep, list := range pkgs {
 		writeLockfile(t, filepath.Join(analysisDir, "candidates", dep, "pnpm-lock.yaml"), list...)
 	}
