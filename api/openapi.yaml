@@ -1234,6 +1234,13 @@ components:
           $ref: "#/components/schemas/ReviewRule"
         yanked:
           $ref: "#/components/schemas/ReviewRule"
+        peerMismatch:
+          allOf:
+            - $ref: "#/components/schemas/ReviewRule"
+          description: >
+            What an add needs when a package it brings names a peer range
+            that excludes the project's version. Absent from an instance
+            older than adds.
       required:
         - proposeOtherMajors
         - majorJump
@@ -1991,9 +1998,11 @@ components:
     Reason:
       type: object
       description: >
-        Why a selection takes a jump, keeps a CVE that no version fixes, or
-        carries a yanked release. `yanked` is for a pip export only: an npm
-        export refuses it.
+        Why a selection takes a jump, keeps a CVE that no version fixes,
+        carries a yanked release, or keeps a package an add brings whose
+        peer range excludes the project's version. `yanked` is for a pip
+        export only: an npm export refuses it. `peer-mismatch` is for an
+        npm add only and names one added package.
       properties:
         kind:
           type: string
@@ -2001,6 +2010,7 @@ components:
             - major-jump
             - cve-without-fix
             - yanked
+            - peer-mismatch
         dependencies:
           type: array
           minItems: 1

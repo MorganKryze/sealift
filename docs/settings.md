@@ -158,7 +158,7 @@ The key lives in the volume. Delete the volume, or `private/signing-key.pem`, an
 
 ## Review rules
 
-Four rules decide what an export needs before it crosses. The deployment sets them under `review` in the policy file that `SEALIFT_POLICY` names, and no control on the Instance page changes them:
+Five rules decide what an export needs before it crosses. The deployment sets them under `review` in the policy file that `SEALIFT_POLICY` names, and no control on the Instance page changes them:
 
 ```yaml
 review:
@@ -166,6 +166,7 @@ review:
   majorJump: reason
   cveWithoutFix: reason
   yanked: reason
+  peerMismatch: reason
 ```
 
 | Key | Values | Default | What it changes |
@@ -174,8 +175,9 @@ review:
 | `review.majorJump` | `reason`, `refuse` | `reason` | An export that takes a version outside its line needs a reason, or is refused whatever reason it holds. For pip, a jump is a package whose major changed since the previous crossing |
 | `review.cveWithoutFix` | `reason`, `refuse` | `reason` | An export whose archive holds a version with a CVE that no version fixes needs a reason, or is refused |
 | `review.yanked` | `reason`, `refuse` | `reason` | A pip export that carries a release its index yanked needs a reason for it, or is refused whatever reason it holds. An npm export has no yanked release. An analysis written by sealift 0.7.0 named its yanked releases in its warnings only, so its export asks no such reason and this rule never refuses it. Run a new analysis to apply the rule |
+| `review.peerMismatch` | `reason`, `refuse` | `reason` | An add that keeps a package whose peer range excludes the project's version needs a reason for that package, or is refused whatever reason it holds. The refusal states the fact, such as `no react-beautiful-dnd release accepts react 19.1.0`, and the add crosses once that package is left out. An add asks reasons only for what it brings: a conflict or a CVE without fix that the project held before asks none |
 
-A key the file leaves out keeps its default. Any other value stops sealift at start with the key and the values it takes, such as `review.majorJump must be one of reason, refuse`. The rules apply to every analysis and export after the start. An analysis keeps the proposals it made under the rule of its time: a new analysis applies a changed `review.proposeOtherMajors`. `GET /api/instance` reports the four rules under `policy.review`. [How sealift chooses](how-sealift-chooses.md#reasons) explains the line and the reasons.
+A key the file leaves out keeps its default. Any other value stops sealift at start with the key and the values it takes, such as `review.majorJump must be one of reason, refuse`. The rules apply to every analysis and export after the start. An analysis keeps the proposals it made under the rule of its time: a new analysis applies a changed `review.proposeOtherMajors`. `GET /api/instance` reports the five rules under `policy.review`; an instance older than adds has no `peerMismatch` there. [How sealift chooses](how-sealift-chooses.md#reasons) explains the line and the reasons.
 
 ## From the API
 

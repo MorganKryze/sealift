@@ -717,6 +717,8 @@ export interface components {
             majorJump: components["schemas"]["ReviewRule"];
             cveWithoutFix: components["schemas"]["ReviewRule"];
             yanked: components["schemas"]["ReviewRule"];
+            /** @description What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds. */
+            peerMismatch?: components["schemas"]["ReviewRule"];
         };
         /**
          * @description reason lets the selection cross with a reason written for it; refuse stops it.
@@ -1050,10 +1052,10 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, or carries a yanked release. `yanked` is for a pip export only: an npm export refuses it. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package an add brings whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one added package. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked";
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch";
             /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */

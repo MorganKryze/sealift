@@ -14,10 +14,12 @@ import (
 // ReasonKind names what a reason answers for.
 type ReasonKind string
 
-// The two kinds of reason a selection may need.
+// The kinds of reason an npm selection may need. A peer-mismatch reason
+// names one package an add brings.
 const (
 	MajorJumpReason     ReasonKind = "major-jump"
 	CVEWithoutFixReason ReasonKind = "cve-without-fix"
+	PeerMismatchReason  ReasonKind = "peer-mismatch"
 )
 
 // Reason is why a selection takes its dependencies out of their line, or
@@ -48,6 +50,7 @@ type asked struct {
 	keptCVEs []CVE
 	held     []held // the versions of this entry the archive holds
 	leftOut  bool   // the archive holds no version of this entry: the project keeps the current one
+	peers    []PeerConflict
 }
 
 // held is one version the archive holds, with its CVEs.
@@ -102,6 +105,59 @@ func askedOf(r Result, req ExportRequest) []asked {
 			a.kept, a.keptCVEs = d.Current, d.CVEs
 		}
 		out = append(out, a)
+	}
+	return out
+}
+
+// addAsked is what an add's selection asks a reason for: only what the add
+// brings. A selected package's CVEs count when they sit on a package new
+// to the project, a selected move counts as a jump when it leaves its
+// line, and each conflict a selected version carries asks its reason. The
+// project's own packages, conflicts and CVEs are left to its updates.
+func addAsked(r Result, req ExportRequest) []asked {
+	brought := map[string]bool{}
+	for _, p := range r.Add.Packages {
+		brought[p.Name+"@"+p.Version] = true
+	}
+	for _, d := range r.Dependencies {
+		for _, v := range req.Selection[d.Name] {
+			if v != d.Current {
+				brought[d.Name+"@"+v] = true
+			}
+		}
+	}
+	var out []asked
+	for _, d := range r.Dependencies {
+		a := asked{dep: d}
+		for _, v := range req.Selection[d.Name] {
+			c, ok := findCandidate(d.Candidates, v)
+			if v == d.Current || !ok || slices.ContainsFunc(a.held, func(h held) bool { return h.version == v }) {
+				continue
+			}
+			// An added package has no current version, so it leaves no line.
+			if d.Current != "" && !rank.SameLine(d.Current, v) {
+				a.jumps = append(a.jumps, v)
+			}
+			h := held{version: v}
+			for _, cve := range c.CVEs {
+				if !brought[cve.Package] {
+					continue
+				}
+				h.cves = append(h.cves, cve)
+				if withoutFix(cve) && !slices.Contains(h.noFix, cve.ID) {
+					h.noFix = append(h.noFix, cve.ID)
+				}
+			}
+			a.held = append(a.held, h)
+			for _, p := range r.Add.Peers {
+				if p.Dependency == d.Name && p.Version == v {
+					a.peers = append(a.peers, p)
+				}
+			}
+		}
+		if len(a.held) > 0 {
+			out = append(out, a)
+		}
 	}
 	return out
 }
@@ -224,12 +280,13 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 	}
 	// A name listed under two dependency kinds has two entries: it needs
 	// what either of them needs.
-	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}}
+	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}}
 	for _, a := range asks {
 		needs[MajorJumpReason][a.dep.Name] = needs[MajorJumpReason][a.dep.Name] || len(a.jumps) > 0
 		needs[CVEWithoutFixReason][a.dep.Name] = needs[CVEWithoutFixReason][a.dep.Name] || a.noFix()
+		needs[PeerMismatchReason][a.dep.Name] = needs[PeerMismatchReason][a.dep.Name] || len(a.peers) > 0
 	}
-	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}}
+	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}}
 	var problems []string
 	for i, reason := range reasons {
 		if needs[reason.Kind] == nil {
@@ -244,6 +301,10 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 		}
 		if len(reason.Dependencies) == 0 {
 			problems = append(problems, at+" names no dependency")
+			continue
+		}
+		if n := len(reason.Dependencies); reason.Kind == PeerMismatchReason && n > 1 {
+			problems = append(problems, fmt.Sprintf("%s names %d packages, and a peer-mismatch reason covers one", at, n))
 			continue
 		}
 		// An unknown name is caller text: the problem leaves it out.
@@ -265,16 +326,20 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 	return covered, problems
 }
 
-// CheckReasons returns one worded problem for each jump or CVE without fix
-// the request carries with no reason or against the policy, and for each
-// reason that is unreadable or covers nothing. Every selected version counts
-// for a jump. For CVEs, each version the archive holds counts on its own:
-// the selected ones, and the current one when the project tree ships. A
-// dependency the archive leaves out keeps its current version in the
-// project: its CVEs ask a reason, and the policy never refuses them.
-// Empty when the export may go.
+// CheckReasons returns one worded problem for each jump, CVE without fix
+// or peer conflict the request carries with no reason or against the
+// policy, and for each reason that is unreadable or covers nothing. Every
+// selected version counts for a jump. For CVEs, each version the archive
+// holds counts on its own: the selected ones, and the current one when the
+// project tree ships. A dependency the archive leaves out keeps its current
+// version in the project: its CVEs ask a reason, and the policy never
+// refuses them. An add asks only for what it brings (addAsked). Empty when
+// the export may go.
 func CheckReasons(r Result, req ExportRequest, p policy.Review) []string {
 	asks := askedOf(r, req)
+	if r.Add != nil {
+		asks = addAsked(r, req)
+	}
 	covered, reasonProblems := cover(r, asks, req.Reasons)
 	var problems []string
 	for _, a := range asks {
@@ -301,14 +366,33 @@ func CheckReasons(r Result, req ExportRequest, p policy.Review) []string {
 				problems = append(problems, keeps+", and needs a reason")
 			}
 		}
+		_, ok = covered[PeerMismatchReason][d.Name]
+		for _, c := range a.peers {
+			switch {
+			case p.PeerMismatch == policy.Refuse:
+				problems = append(problems, "review.peerMismatch is refuse: "+peerFact(c))
+			case !ok:
+				problems = append(problems, fmt.Sprintf("%s %s does not accept %s %s as its peer and needs a reason", c.Dependency, c.Version, c.Peer, c.ProjectVersion))
+			}
+		}
 	}
 	// A lockfile package the walk cannot place has no dependency for a
-	// reason to name: the export fails closed, whatever the policy.
-	if req.IncludeProject {
+	// reason to name: the export fails closed, whatever the policy. An
+	// add's project tree is the project's own, which its updates answer for.
+	if req.IncludeProject && r.Add == nil {
 		problems = append(problems, unplacedWithoutFix(r, req)...)
 	}
 	// A name listed twice may word one problem twice.
 	return append(slices.Compact(problems), reasonProblems...)
+}
+
+// peerFact words a peer conflict as the refusal states it: no release of
+// the package accepts the project's version, or the version taken does not.
+func peerFact(c PeerConflict) string {
+	if c.Accepting == "" {
+		return fmt.Sprintf("no %s release accepts %s %s", c.Dependency, c.Peer, c.ProjectVersion)
+	}
+	return fmt.Sprintf("%s %s does not accept %s %s", c.Dependency, c.Version, c.Peer, c.ProjectVersion)
 }
 
 // lineWords names the line a current version belongs to.

@@ -210,6 +210,7 @@ func (e PreparingItemState) Valid() bool {
 const (
 	CveWithoutFix ReasonKind = "cve-without-fix"
 	MajorJump     ReasonKind = "major-jump"
+	PeerMismatch  ReasonKind = "peer-mismatch"
 	Yanked        ReasonKind = "yanked"
 )
 
@@ -219,6 +220,8 @@ func (e ReasonKind) Valid() bool {
 	case CveWithoutFix:
 		return true
 	case MajorJump:
+		return true
+	case PeerMismatch:
 		return true
 	case Yanked:
 		return true
@@ -1024,7 +1027,7 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, or carries a yanked release. `yanked` is for a pip export only: an npm export refuses it.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package an add brings whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one added package.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
 	Dependencies []string   `json:"dependencies"`
@@ -1044,6 +1047,9 @@ type ReviewPolicy struct {
 
 	// MajorJump reason lets the selection cross with a reason written for it; refuse stops it.
 	MajorJump ReviewRule `json:"majorJump"`
+
+	// PeerMismatch What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds.
+	PeerMismatch *ReviewRule `json:"peerMismatch,omitempty"`
 
 	// ProposeOtherMajors Whether an analysis proposes versions outside the current line.
 	ProposeOtherMajors bool `json:"proposeOtherMajors"`

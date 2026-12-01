@@ -42,8 +42,8 @@ type Policy struct {
 	Defaulted []string
 }
 
-// Rule is what a selection that carries a major jump, a CVE without fix or
-// a yanked release needs to cross.
+// Rule is what a selection that carries a major jump, a CVE without fix, a
+// yanked release or a peer conflict needs to cross.
 type Rule string
 
 const (
@@ -63,12 +63,16 @@ type Review struct {
 	// Yanked is what a pip export that carries a yanked release needs; an
 	// npm set has none.
 	Yanked Rule
+	// PeerMismatch is what an add needs when a package it brings names a
+	// peer range that excludes the project's version.
+	PeerMismatch Rule
 }
 
 // DefaultReview proposes inside the current line only and asks a reason
-// for a major jump, a CVE without fix and a yanked release.
+// for a major jump, a CVE without fix, a yanked release and a peer
+// conflict.
 func DefaultReview() Review {
-	return Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason}
+	return Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}
 }
 
 // StoredError reports a value the settings of an older release hold, which
@@ -97,6 +101,7 @@ type rawReview struct {
 	MajorJump     yaml.Node `yaml:"majorJump"`
 	CVEWithoutFix yaml.Node `yaml:"cveWithoutFix"`
 	Yanked        yaml.Node `yaml:"yanked"`
+	PeerMismatch  yaml.Node `yaml:"peerMismatch"`
 }
 
 type rawTargets struct {
@@ -296,6 +301,7 @@ func (r rawReview) review() (Review, error) {
 		{"review.majorJump", r.MajorJump, &out.MajorJump},
 		{"review.cveWithoutFix", r.CVEWithoutFix, &out.CVEWithoutFix},
 		{"review.yanked", r.Yanked, &out.Yanked},
+		{"review.peerMismatch", r.PeerMismatch, &out.PeerMismatch},
 	} {
 		if f.value.Kind == 0 {
 			continue

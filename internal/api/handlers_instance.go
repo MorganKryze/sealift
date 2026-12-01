@@ -36,6 +36,7 @@ func (h *Handlers) GetInstance(ctx context.Context, _ GetInstanceRequestObject) 
 				MajorJump:          ReviewRule(h.Policy.Review.MajorJump),
 				CveWithoutFix:      ReviewRule(h.Policy.Review.CVEWithoutFix),
 				Yanked:             ReviewRule(h.Policy.Review.Yanked),
+				PeerMismatch:       ptr(ReviewRule(h.Policy.Review.PeerMismatch)),
 			},
 		},
 	}
