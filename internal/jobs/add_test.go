@@ -1211,19 +1211,54 @@ func TestPipAddSignsAndPinsAPackageTheProjectResolvedBeforeAtTheSameVersion(t *t
 	if want := []archive.ReviewAdded{{Name: "idna", Version: "3.10"}, {Name: "punycode", Version: "1.0", Via: "idna"}}; !reflect.DeepEqual(review.Added, want) {
 		t.Fatalf("added = %+v, want %+v: the add names idna, which brings punycode", review.Added, want)
 	}
+	set := sealSigned(t, f, p, info.ID, review, Pin{"idna", "3.10"}, Pin{"punycode", "1.0"}, Pin{"requests", "2.32.3"})
+	if _, hidden := set.Versions["punycode"]; hidden || set.Versions["idna"] != "3.10" {
+		t.Errorf("versions = %v, want idna 3.10 pinned by the add, and no punycode", set.Versions)
+	}
+}
+
+// sealSigned replaces p's exports with one of analysisID that ships pins
+// and signs review, and returns the project's set that reads it.
+func sealSigned(t *testing.T, f *treeFixture, p store.Project, analysisID string, review archive.Review, pins ...Pin) Set {
+	t.Helper()
 	raw, _ := json.Marshal(review)
 	var signed map[string]any
 	if err := json.Unmarshal(raw, &signed); err != nil {
 		t.Fatal(err)
 	}
 	unseal(t, p)
-	sealReviewed(t, p, "20260402T110000Z", info.ID, []Pin{{"idna", "3.10"}, {"punycode", "1.0"}, {"requests", "2.32.3"}}, signed)
+	sealReviewed(t, p, "20260402T110000Z", analysisID, pins, signed)
 	set, err := f.svc.projectSet(p)
 	if err != nil {
 		t.Fatalf("projectSet: %v", err)
 	}
-	if _, hidden := set.Versions["punycode"]; hidden || set.Versions["idna"] != "3.10" {
-		t.Errorf("versions = %v, want idna 3.10 pinned by the add, and no punycode", set.Versions)
+	return set
+}
+
+func TestNPMAddSignsAndPinsAPackageTheProjectResolvedBeforeAtTheSameVersion(t *testing.T) {
+	f, p := reactShop(t)
+	// react already brings loose-envify 1.4.0; the add names it, and its
+	// tree brings js-tokens, which the project lacks.
+	f.pnpm.trees["loose-envify@1.4.0"] = []string{"js-tokens@4.0.0"}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"loose-envify", "1.4.0"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r Result
+	if err := json.Unmarshal(info.Result, &r); err != nil || r.Add == nil {
+		t.Fatalf("result.json holds no add: %s", info.Result)
+	}
+	if r.Add.Unchanged != 3 {
+		t.Errorf("unchanged = %d, want 3: lodash, react and react-dom, since the add names loose-envify", r.Add.Unchanged)
+	}
+	review := ReviewOf(r, request(map[string][]string{"loose-envify": {"1.4.0"}}), nil)
+	want := []archive.ReviewAdded{{Name: "loose-envify", Version: "1.4.0"}, {Name: "js-tokens", Version: "4.0.0", Via: "loose-envify"}}
+	if !reflect.DeepEqual(review.Added, want) {
+		t.Fatalf("added = %+v, want %+v", review.Added, want)
+	}
+	set := sealSigned(t, f, p, info.ID, review, Pin{"js-tokens", "4.0.0"}, Pin{"loose-envify", "1.4.0"})
+	if _, hidden := set.Versions["js-tokens"]; hidden || set.Versions["loose-envify"] != "1.4.0" {
+		t.Errorf("versions = %v, want loose-envify 1.4.0 pinned by the add, and no js-tokens", set.Versions)
 	}
 }
 

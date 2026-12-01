@@ -1234,9 +1234,9 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 	slices.SortFunc(pkgs, func(a, b npm.LockPackage) int { return strings.Compare(a.Key(), b.Key()) })
 	for _, p := range pkgs {
 		switch key := p.Key(); {
+		case pinned[key]:
 		case beforeKeys[key]:
 			result.Unchanged++
-		case pinned[key]:
 		default:
 			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
