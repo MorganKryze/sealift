@@ -516,6 +516,26 @@ func TestLookupKeepsRegistryTextsPrintableAndCut(t *testing.T) {
 	if n := len([]rune(got.Licence.Expression)); n > 203 || !strings.HasPrefix(got.Licence.Expression, "MIT OR") {
 		t.Errorf("licence = %d runes %q, want at most 200 and the dots", n, got.Licence.Expression[:10])
 	}
+
+	answer, err := json.Marshal(map[string]any{"version": 1, "attestation_bundles": []any{
+		map[string]any{"publisher": map[string]string{"kind": "GitHub", "repository": "a\x1b[31mb\u202e" + strings.Repeat("r", 300)}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "octo/demo", answer: string(answer)},
+	}}
+	svc, _ = newLookupService(t, nil, index)
+	repo := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}).Publisher
+	for _, r := range repo.Name {
+		if r < 0x20 || r == 0x7f || r == '\u202e' {
+			t.Errorf("the attested repository %q keeps the control or format character %U", repo.Name[:20], r)
+		}
+	}
+	if n := len([]rune(repo.Name)); repo.State != "named" || n > 103 || !strings.HasPrefix(repo.Name, "a[31mb") {
+		t.Errorf("attested repository = %s, %d runes %.10q, want named, at most 100 and the dots", repo.State, n, repo.Name)
+	}
 }
 
 // blockingJob holds the queue until release closes.
