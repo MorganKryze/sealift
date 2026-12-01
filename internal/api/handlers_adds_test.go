@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/store"
 )
 
 func postAdd(t *testing.T, srv *httptest.Server, body string) (int, map[string]any) {
@@ -56,6 +57,18 @@ func TestQueueAddAnswers404ForAnUnknownProjectAnd400ForAnotherEcosystemWithTheCa
 	status, body = postAdd(t, srv, `{"ecosystem":"npm","packages":[{"name":"zod","version":"^3"}]}`)
 	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "An npm version is exact") {
 		t.Errorf("malformed pin: %d (%v), want 400 with the rule", status, body)
+	}
+}
+
+func TestQueueAddAnswers400ForAnNpmAddToAPipProjectWithTheCause(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreatePipProject("tool", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("idna==3.7\n")}}, store.PipTarget{Python: "3.12.4", OS: "linux", CPU: "x86_64", Glibc: "2.31", UvVer: "0.13.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := postAdd(t, srv, `{"ecosystem":"npm","project":"`+p.ID+`","packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "the project is a pip project, the add names npm") {
+		t.Errorf("npm add to a pip project: %d (%v), want 400 with the cause", status, body)
 	}
 }
 
