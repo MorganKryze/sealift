@@ -245,8 +245,11 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 }
 
 // sealed maps each of the analyses ids of p to the name@version its
-// latest done export carries: what crossed, so a package left out at
-// Review, or an add never exported, adds nothing to the set.
+// latest done export signed: the packages its review lists without a via
+// and the versions its updates and jumps move to, so a package left out
+// at Review adds nothing to the set, even when another package's tree
+// ships it. An export with no review counts every package it ships. An
+// add never exported adds nothing.
 func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]bool, error) {
 	sealed := map[string]map[string]bool{}
 	if len(ids) == 0 {
@@ -266,19 +269,44 @@ func (s *Service) sealed(p store.Project, ids []string) (map[string]map[string]b
 		}
 		var m struct {
 			Packages []struct{ Name, Version string } `json:"packages"`
+			Review   *struct {
+				Added   []archive.ReviewAdded  `json:"added"`
+				Updates []archive.ReviewUpdate `json:"updates"`
+				Jumps   []archive.ReviewJump   `json:"jumps"`
+			} `json:"review"`
 		}
 		err = json.NewDecoder(f).Decode(&m)
 		f.Close()
 		if err != nil {
 			return nil, fmt.Errorf("jobs: read manifest.json of export %s: %w", e.ID, err)
 		}
+		var pins []Pin
+		if m.Review == nil {
+			for _, pkg := range m.Packages {
+				pins = append(pins, Pin{pkg.Name, pkg.Version})
+			}
+		} else {
+			for _, a := range m.Review.Added {
+				if a.Via == "" {
+					pins = append(pins, Pin{a.Name, a.Version})
+				}
+			}
+			for _, u := range m.Review.Updates {
+				pins = append(pins, Pin{u.Name, u.To})
+			}
+			for _, j := range m.Review.Jumps {
+				for _, move := range j.Packages {
+					pins = append(pins, Pin{move.Name, move.To})
+				}
+			}
+		}
 		pkgs := map[string]bool{}
-		for _, pkg := range m.Packages {
-			name := pkg.Name
+		for _, pin := range pins {
+			name := pin.Name
 			if p.Ecosystem == store.Pip {
 				name = pip.Normalize(name)
 			}
-			pkgs[name+"@"+pkg.Version] = true
+			pkgs[name+"@"+pin.Version] = true
 		}
 		sealed[e.AnalysisID] = pkgs
 	}
