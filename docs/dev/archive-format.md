@@ -147,6 +147,8 @@ The counts in this example are made up. Each count vector holds the number of CV
 
 An add's `added` holds two kinds of entry. A named package is one the add names: it has no `via`. The add lists it even when the project already resolved it at that version through another package, since the add pins it. A hidden package is one a named package or a move pulls in: it always has a `via`, and the export never signs it as named. A package the project held at another version, which the add moves, is a hidden package too. The archive ships every package `added` holds, and the export fails before it signs one the archive lacks.
 
+An add's archive holds exactly the union of the lockfiles it packs: each taken package's own resolution, plus the packages of the combined resolve that `added` signs. Every package in it that the project did not hold before the add is signed, named, hidden with its `via`, or moved: an npm version a package's own resolution takes and the combined resolve drops is a hidden package too. The CVEs a reason is asked for, and those `left` lists, come from the scan of that same set, so a CVE on a hidden package asks its reason on its `via`. The export fails before it signs an archive that ships a package the add brings and the review does not sign. An npm analysis of an add without its combined resolve cannot say what the add ships: its export fails at the package list and names the remedy, analyse the project again.
+
 The `via` of a hidden package is set by these rules:
 
 1. npm: the first move, then the first named package, whose own resolution holds it.
