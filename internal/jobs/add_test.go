@@ -1186,6 +1186,47 @@ func TestAddAnalysesAPipAddWithTheEarlierAddsAndWhatItBrings(t *testing.T) {
 	}
 }
 
+func TestPipAddSignsAndPinsAPackageTheProjectResolvedBeforeAtTheSameVersion(t *testing.T) {
+	wheel := func(name string) []pipFile { return []pipFile{{name: name + "-py3-none-any.whl", upload: oldDate}} }
+	index := &fakeIndex{files: wheel("requests-2.32.3"), pages: map[string][]pipFile{"idna": wheel("idna-3.10"), "punycode": wheel("punycode-1.0")}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("requests==2.32.3\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	// requests already brings idna 3.10, so the add names a package the
+	// project resolves at the same version; punycode is new.
+	pipCrossing(t, p, "20260401T100000Z", nil, "idna@3.10", "requests@2.32.3")
+	f.uv.set = []runner.Resolved{{Name: "idna", Version: "3.10"}, {Name: "punycode", Version: "1.0"}, {Name: "requests", Version: "2.32.3"}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"idna", "3.10"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r PipResult
+	if err := json.Unmarshal(info.PipResult, &r); err != nil || r.Add == nil {
+		t.Fatalf("pip-result.json holds no add: %s", info.PipResult)
+	}
+	review := PipReviewOf(r, nil)
+	if want := []archive.ReviewAdded{{Name: "idna", Version: "3.10"}, {Name: "punycode", Version: "1.0", Via: "idna"}}; !reflect.DeepEqual(review.Added, want) {
+		t.Fatalf("added = %+v, want %+v: the add names idna, which brings punycode", review.Added, want)
+	}
+	raw, _ := json.Marshal(review)
+	var signed map[string]any
+	if err := json.Unmarshal(raw, &signed); err != nil {
+		t.Fatal(err)
+	}
+	unseal(t, p)
+	sealReviewed(t, p, "20260402T110000Z", info.ID, []Pin{{"idna", "3.10"}, {"punycode", "1.0"}, {"requests", "2.32.3"}}, signed)
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if _, hidden := set.Versions["punycode"]; hidden || set.Versions["idna"] != "3.10" {
+		t.Errorf("versions = %v, want idna 3.10 pinned by the add, and no punycode", set.Versions)
+	}
+}
+
 func TestTreeListsAtMost500CVEs(t *testing.T) {
 	f, p := reactShop(t)
 	findings := make([]fakeFinding, 501)

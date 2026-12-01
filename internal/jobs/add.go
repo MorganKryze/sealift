@@ -1299,9 +1299,11 @@ func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// addResult lists what a pip add brings: its packages, then each package
-// of the set its latest crossing did not hold. uv names no parent, so a
-// hidden package names the added one only when the add holds one.
+// addResult lists what a pip add brings: its packages, even one its
+// latest crossing already resolved at the same version, since the add
+// pins it, then each package of the set its latest crossing did not
+// hold. uv names no parent, so a hidden package names the added one only
+// when the add holds one.
 func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	result := &AddResult{Packages: []AddedPackage{}, Peers: []PeerConflict{}}
 	added := map[string]bool{}
@@ -1315,12 +1317,14 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	var hidden []AddedPackage
 	for _, p := range packages {
 		key := p.Name + "@" + p.Version
-		if r.before.Resolved[key] {
-			result.Unchanged++
-			continue
-		}
-		if _, held := r.before.Versions[p.Name]; held && !added[p.Name] {
-			continue
+		if !added[p.Name] {
+			if r.before.Resolved[key] {
+				result.Unchanged++
+				continue
+			}
+			if _, held := r.before.Versions[p.Name]; held {
+				continue
+			}
 		}
 		pkg := AddedPackage{Name: p.Name, Version: p.Version, Publisher: Publisher{State: notAvailable}, CVEs: []CVE{}}
 		if p.Wheel != nil && p.Wheel.UploadedAt != nil {
