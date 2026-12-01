@@ -1653,6 +1653,25 @@ func sealReviewed(t *testing.T, p store.Project, id, analysisID string, pins []P
 	}
 }
 
+func TestSetTakesAMoveInsideItsLineThatTheSignedReviewListsInUpdates(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"zod", "3.23.8"}}, Moves: []Pin{{"react", "18.3.2"}}})
+	unseal(t, p)
+	sealReviewed(t, p, "20260402T110000Z", "20260402T100000Z",
+		[]Pin{{"zod", "3.23.8"}, {"react", "18.3.2"}},
+		map[string]any{
+			"added":   []any{map[string]any{"name": "zod", "version": "3.23.8"}},
+			"updates": []any{map[string]any{"name": "react", "from": "18.3.1", "to": "18.3.2"}},
+		})
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if set.Versions["react"] != "18.3.2" || set.Versions["zod"] != "3.23.8" {
+		t.Errorf("versions = %v, want react moved to 18.3.2 and zod added", set.Versions)
+	}
+}
+
 func TestSetTakesThePackagesTheSignedReviewListsNotAPackageAnotherTreeShips(t *testing.T) {
 	f, p := reactShop(t)
 	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"zod", "3.23.8"}, {"tiny", "2.0.5"}}, Moves: []Pin{{"react", "19.0.0"}}})

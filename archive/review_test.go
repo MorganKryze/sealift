@@ -923,3 +923,24 @@ func TestReadsAReviewWithoutTheListsAsBefore(t *testing.T) {
 		t.Errorf("a review without the lists writes them: %s", data)
 	}
 }
+
+func TestKeepsAHiddenPackageWhoseViaNamesADependencyTheReviewMoves(t *testing.T) {
+	for name, keep := range map[string]string{
+		"named in updates alone": "updates",
+		"named in jumps alone":   "jumps",
+	} {
+		t.Run(name, func(t *testing.T) {
+			review := addsDoc()
+			for _, list := range []string{"updates", "jumps"} {
+				if list != keep {
+					review[list] = []any{}
+				}
+			}
+			for eco, got := range parseBoth(t, review) {
+				if got.review == nil || got.problem != "" {
+					t.Errorf("%s: the review was kept out: %q", eco, got.problem)
+				}
+			}
+		})
+	}
+}

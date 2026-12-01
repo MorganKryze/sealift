@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -396,5 +397,48 @@ func TestCheckPipReasonsAsksReasonsOnlyForWhatAPipAddBrings(t *testing.T) {
 	}
 	if got, want := CheckPipReasons(r, reasons), []string{"reason 2 (yanked) covers nothing the set needs: urllib3 needs no such reason"}; !slices.Equal(got, want) {
 		t.Errorf("problems = %q, want %q", got, want)
+	}
+}
+
+func TestPipRefusalsRefuseAPipAddWhoseSetShipsAHeldPackageTheRuleRefuses(t *testing.T) {
+	r := pipAddResult()
+	for rule, p := range map[string]policy.Review{
+		"review.cveWithoutFix": {MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, Yanked: policy.AskReason},
+		"review.yanked":        {MajorJump: policy.AskReason, CVEWithoutFix: policy.AskReason, Yanked: policy.Refuse},
+	} {
+		err := pipRefusals(r, p)
+		if err == nil || !strings.Contains(err.Error(), rule+" is refuse: ") || !strings.Contains(err.Error(), "urllib3 1.26.0") {
+			t.Errorf("%s: err = %v, want urllib3 refused: the set ships it, held or not", rule, err)
+		}
+	}
+}
+
+func TestPipReviewOfCountsAHeldPackageAsUnchangedWithItsEarlierCVEs(t *testing.T) {
+	r := pipAddResult()
+	reasons := []Reason{pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx")}
+	r.Previous = &PipPreviousCrossing{}
+	r.Packages[2].Previous = &PipPrevious{Version: "1.26.0", CVEs: []PipFinding{}}
+	without := PipReviewOf(r, reasons)
+	r.Packages[2].Previous.CVEs = []PipFinding{{ID: "CVE-2099-0001", Severity: "HIGH", FixedVersions: []string{}}}
+	got := PipReviewOf(r, reasons)
+	if got.Unchanged != 1 || without.Unchanged != 1 {
+		t.Errorf("unchanged = %d and %d, want 1: urllib3 was the project's", got.Unchanged, without.Unchanged)
+	}
+	if got.CVEs.Before[1] != without.CVEs.Before[1]+1 {
+		t.Errorf("cves.before = %v, want one high more than %v: urllib3's earlier CVE", got.CVEs.Before, without.CVEs.Before)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "urllib3") {
+		t.Errorf("review = %s, want urllib3 in no list", raw)
+	}
+}
+
+func TestPipReviewOfSignsTheAddedNameNormalized(t *testing.T) {
+	r := pipAddResult()
+	r.Add.Packages[0].Name = "HTTPX"
+	got := PipReviewOf(r, []Reason{pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx")})
+	want := []archive.ReviewAdded{{Name: "httpx", Version: "0.28.1"}, {Name: "anyio", Version: "4.7.0", Via: "httpx"}}
+	if !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want %+v", got.Added, want)
 	}
 }
