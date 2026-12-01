@@ -167,3 +167,18 @@ func TestCountsACarriedPeerConflictsPeerInsideTheRowsBytes(t *testing.T) {
 		t.Errorf("carries %d and %d more, want 60 in all", len(got), imps[0].CarriedMore)
 	}
 }
+
+// JSON escapes each <, > and & to six bytes, so the bound counts them so.
+func TestCarriedBytesCountsTheEscapedLengthOfReasonsAndPeerRanges(t *testing.T) {
+	item := func(reason, peerRange string) []Carried {
+		return []Carried{{Kind: carriedPeer, Subject: "grid@2.0.0", Reason: reason, Peer: &CarriedPeer{Name: "react", Range: peerRange, ProjectVersion: "19.1.0"}}}
+	}
+	plain := carriedBytes(item("aa", "a=18 a19"))
+	escaped := carriedBytes(item("<>", ">=18 <19"))
+	if escaped-plain != 4*5 {
+		t.Errorf("escaped item = %d bytes, plain = %d, want 20 more for four escaped characters", escaped, plain)
+	}
+	if raw, _ := json.Marshal(item("<>", ">=18 <19")); len(raw) > escaped {
+		t.Errorf("carriedBytes = %d, below the %d bytes the item marshals to", escaped, len(raw))
+	}
+}
