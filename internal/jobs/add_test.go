@@ -1900,7 +1900,10 @@ func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
 			{Name: "stray", Version: "1.0.0", Via: "zod"},
 		}, Peers: []PeerConflict{}},
 	}
-	exp.Request = request(selection, jumpReason("drei needs react 19.", "react"))
+	exp.Request = request(selection)
+	if len(selection["react"]) > 0 {
+		exp.Request = request(selection, jumpReason("drei needs react 19.", "react"))
+	}
 	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
 		t.Fatalf("CheckReasons = %q, want the add sealed", problems)
 	}
@@ -1954,6 +1957,40 @@ func TestAddExportPacksTheAddedTreesAndTheMovesAndNothingTheAddRemoved(t *testin
 	}
 	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) {
 		t.Errorf("review = %+v (%q), want zod and stray alone in added", m.Review, m.ReviewProblem)
+	}
+}
+
+func TestAddExportShipsAndSignsNoneOfAMoveTheSelectionLeavesOut(t *testing.T) {
+	exp, exportDir := addExport(t, map[string][]string{"zod": {"3.23.8"}})
+	// zod's probe holds the moved react as its peer, and what react 19
+	// brings; the add records that under react, which stays behind.
+	probe := filepath.Join(exp.Analysis.Dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml")
+	held, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, probe))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLockfile(t, probe, append(held, npm.LockPackage{Name: "react", Version: "19.0.0", Integrity: "sha512-AAAA"}, npm.LockPackage{Name: "scheduler", Version: "0.25.0", Integrity: "sha512-AAAA"})...)
+	exp.Analysis.Result.Add.Packages = append(exp.Analysis.Result.Add.Packages, AddedPackage{Name: "scheduler", Version: "0.25.0", Via: "react"})
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v, want a selection that leaves the move out sealed", err)
+	}
+	var names []string
+	for _, k := range exportArchiveKeys(readArchive(t, readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz")))) {
+		if strings.HasSuffix(k, ".tgz") {
+			names = append(names, filepath.Base(k))
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: react and what it brings stay with the move", names, want)
+	}
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) || len(m.Review.Jumps) != 0 {
+		t.Errorf("review = %+v, want zod and stray alone, no jump", m.Review)
 	}
 }
 

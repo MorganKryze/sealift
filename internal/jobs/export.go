@@ -261,6 +261,9 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 				emitFailedStep(emit, "package-list", time.Since(start), err)
 				return nil, err
 			}
+			if e.Analysis.Result.Add != nil {
+				lock = slices.DeleteFunc(lock, leftOut(e.Analysis.Result, e.Request.Selection))
+			}
 			add(lock)
 		}
 	}
@@ -797,6 +800,35 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 		return fmt.Errorf("jobs: write %s: %w", archive.SignatureFile, err)
 	}
 	return nil
+}
+
+// leftOut reports a probe's package that an add's selection leaves out:
+// one the add brings that the selection does not sign, or a moved
+// version the selection does not take. An added package's probe holds a
+// move as its peer with what the move brings; with the move left out,
+// the export ships and signs neither.
+func leftOut(r Result, selection map[string][]string) func(npm.LockPackage) bool {
+	brought, signed, moved := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, p := range r.Add.Packages {
+		brought[p.Name+"@"+p.Version] = true
+	}
+	for _, p := range addedOf(r.Add, selection) {
+		signed[p.Name+"@"+p.Version] = true
+	}
+	for _, d := range r.Dependencies {
+		if d.Current == "" {
+			continue
+		}
+		for _, c := range d.Candidates {
+			if c.Version != d.Current && !slices.Contains(selection[d.Name], c.Version) {
+				moved[d.Name+"@"+c.Version] = true
+			}
+		}
+	}
+	return func(p npm.LockPackage) bool {
+		key := p.Key()
+		return brought[key] && !signed[key] || moved[key]
+	}
 }
 
 // unsignedNew is each shipped name@version the add records as new that
