@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1161,5 +1162,32 @@ func TestSetOfTheNextAddReadsTheLockfileAnAddWrote(t *testing.T) {
 	}
 	if !set.Resolved["zod@3.23.8"] || !set.Resolved["lodash@4.17.21"] || set.Versions["zod"] != "3.23.8" {
 		t.Fatalf("set = %v, %v; want the add's resolved set", set.Versions, set.Resolved)
+	}
+}
+
+func TestQueueAddWaitsForTheProjectsLockBeforeReadingIt(t *testing.T) {
+	f, p := reactShop(t)
+	unlock := f.svc.lockProject(p.ID)
+	errs := make(chan error, 1)
+	go func() {
+		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+		errs <- err
+	}()
+	for waiting := false; !waiting; {
+		f.svc.mu.Lock()
+		waiting = f.svc.projectLocks[p.ID].holders == 2
+		f.svc.mu.Unlock()
+		runtime.Gosched()
+	}
+	// A delete that took the lock first removes the project meanwhile.
+	if err := f.st.DeleteProjectUnguarded(p.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	unlock()
+	if err := <-errs; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want store.ErrNotFound", err)
+	}
+	if _, err := os.Stat(p.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the project's directory is back: %v", err)
 	}
 }
