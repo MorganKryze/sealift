@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -2191,5 +2192,23 @@ func TestAddSignsALeftOutMovesVersionATakenProbeHoldsUnderItAndAsksItsCVE(t *tes
 		if !slices.Contains(added, want) {
 			t.Errorf("added = %+v, want %+v: a taken move comes first", added, want)
 		}
+	}
+}
+
+func TestSetReadsNothingAsHeldFromAnExportManifestPastTheBound(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()}, "lodash@4.17.21", "react@18.3.1", "zod@3.23.8")
+	path := filepath.Join(p.Dir, "exports", "20260402T100000Z", "manifest.json")
+	// Valid JSON past the bound: only the bounded read refuses it.
+	padded := append(bytes.Repeat([]byte(" "), archive.MaxManifestSize), readFile(t, path)...)
+	if err := os.WriteFile(path, padded, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v, want the oversized manifest skipped", err)
+	}
+	if set.Resolved["zod@3.23.8"] {
+		t.Errorf("resolved = %v, want nothing read from a manifest past %d bytes", set.Resolved, archive.MaxManifestSize)
 	}
 }
