@@ -351,8 +351,12 @@ describe("Report", () => {
     const region = block("Packages added")
     const table = within(region).getByRole("table")
     const rows = () => within(table).getAllByRole("row").map((r) => [...r.children].map(text).join(" "))
-    expect(rows()).toHaveLength(16)
+    // 15 packages before Show all, the via row aside: it names no package.
+    expect(rows()).toHaveLength(17)
     expect(rows().slice(0, 7)).toEqual(["Package Version", "added-00 1.0.0", "via added-00 · 3 packages", "hid-a 2.0.0", "hid-b 2.0.0", "hid-c 2.0.0", "added-01 1.0.0"])
+    // A via row heads its own row group only, never the named rows after it.
+    const group = within(table).getByRole("rowheader", { name: "via added-00 · 3 packages" }).closest("tbody")
+    expect(group && [...group.rows].map((r) => [...r.children].map(text).join(" "))).toEqual(["via added-00 · 3 packages", "hid-a 2.0.0", "hid-b 2.0.0", "hid-c 2.0.0"])
     const all = within(region).getByRole("button", { name: "Show all 23" })
     expect(all).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(all)
