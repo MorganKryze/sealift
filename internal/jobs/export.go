@@ -836,7 +836,7 @@ func (e *Export) writeFindingsCSV() error {
 			continue
 		}
 		current := currentVersionOf(e.Analysis.Result, name)
-		currentKeys := held
+		var currentKeys []string
 		if e.Analysis.Result.Add == nil {
 			currentKeys, err = e.lockfileKeys(platform, name, current)
 			if err != nil {
@@ -847,6 +847,9 @@ func (e *Export) writeFindingsCSV() error {
 			selectedKeys, err := e.lockfileKeys(platform, name, version)
 			if err != nil {
 				return err
+			}
+			if e.Analysis.Result.Add != nil {
+				currentKeys = heldIn(held, selectedKeys, name)
 			}
 			deps = append(deps, report.DependencyResolution{
 				Name: name, CurrentVersion: current, SelectedVersion: version,
@@ -864,6 +867,24 @@ func (e *Export) writeFindingsCSV() error {
 		writeErr = closeErr
 	}
 	return writeErr
+}
+
+// heldIn is what an add's selected tree compares with: the held keys of
+// the names the tree holds and of the moved dependency, which the
+// before-lockfile holds at its current version. A held package outside
+// the tree is neither fixed nor remaining there.
+func heldIn(held, selected []string, name string) []string {
+	names := map[string]bool{name: true}
+	for _, key := range selected {
+		names[key[:max(strings.LastIndex(key, "@"), 0)]] = true
+	}
+	var out []string
+	for _, key := range held {
+		if names[key[:max(strings.LastIndex(key, "@"), 0)]] {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // heldFindings reads an add's before-lockfile and its scan: the keys

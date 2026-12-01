@@ -2127,7 +2127,9 @@ func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
 	helper := npm.LockPackage{Name: "helper", Version: "3.0.0", Integrity: sriOf(h.helper)}
 	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), widgets10, helper)
 	writeLockfile(t, filepath.Join(dir, "candidates", "widgets@1.1.0", "pnpm-lock.yaml"), widgets11, helper)
-	writeLockfile(t, filepath.Join(dir, "candidates", "@scope", "gadget@2.1.0", "pnpm-lock.yaml"), gadget, widgets11, helper)
+	// The added package's probe holds it alone: the project's packages
+	// outside it are neither fixed nor remaining there.
+	writeLockfile(t, filepath.Join(dir, "candidates", "@scope", "gadget@2.1.0", "pnpm-lock.yaml"), gadget)
 	for name, body := range map[string]string{
 		"project.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
     {"VulnerabilityID": "CVE-WIDGET-OLD", "PkgName": "widgets", "InstalledVersion": "1.0.0", "FixedVersion": "1.1.0", "Severity": "HIGH", "Title": "widgets bug"},
@@ -2161,7 +2163,6 @@ func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
 	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
 	for _, want := range []string{
 		"@scope/gadget,,2.1.0,@scope/gadget,2.1.0,CVE-GADGET-NEW,medium,introduced",
-		"@scope/gadget,,2.1.0,helper,3.0.0,CVE-HELPER,low,remaining",
 		"widgets,1.0.0,1.1.0,helper,3.0.0,CVE-HELPER,low,remaining",
 		"widgets,1.0.0,1.1.0,widgets,1.0.0,CVE-WIDGET-OLD,high,fixed",
 	} {
@@ -2169,7 +2170,10 @@ func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
 			t.Errorf("findings.csv lacks %q:\n%s", want, got)
 		}
 	}
-	if n := strings.Count(got, "helper,3.0.0,CVE-HELPER"); n != 2 {
-		t.Errorf("findings.csv holds %d helper rows, want one per dependency:\n%s", n, got)
+	if n := strings.Count(got, "helper,3.0.0,CVE-HELPER"); n != 1 {
+		t.Errorf("findings.csv holds %d helper rows, want one, in the widgets tree:\n%s", n, got)
+	}
+	if n := strings.Count(got, "\n@scope/gadget,"); n != 1 {
+		t.Errorf("findings.csv holds %d gadget rows, want its own CVE only:\n%s", n, got)
 	}
 }
