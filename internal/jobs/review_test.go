@@ -1057,6 +1057,30 @@ func TestCheckReasonsAsksNoneForAMismatchACVEWithNoFixOrAYankedReleaseTheProject
 		[]string{"reason 1 has an unknown kind"})
 }
 
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnTheVersionAMoveTakesEvenWhenTheProjectHeldIt(t *testing.T) {
+	r := addReviewResult()
+	// The add moves lodash to 4.17.21, a version the project already
+	// held elsewhere in its tree; the CVE sits on the selected key itself.
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "lodash", Current: "4.17.20", Vector: Vector{}, CVEs: []CVE{},
+		Candidates: []Candidate{{Version: "4.17.21", CVEs: []CVE{
+			{ID: "CVE-2099-7777", Severity: "HIGH", Package: "lodash@4.17.21", FixedIn: ""},
+		}}},
+	})
+	r.Add.Held = append(r.Add.Held, "lodash@4.17.21")
+	sel := map[string][]string{"lodash": {"4.17.21"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), []string{
+		"lodash 4.17.21 keeps CVE-2099-7777, which no version fixes, and needs a reason",
+	})
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("Not reachable.", "lodash")), askReasons()), nil)
+
+	review := ReviewOf(r, request(sel, cveReason("Not reachable.", "lodash")), nil)
+	want := archive.ReviewCVE{Dependency: "lodash", Version: "4.17.21", ID: "CVE-2099-7777", Severity: "HIGH", Package: "lodash", Reason: "Not reachable."}
+	if !slices.Contains(review.Left, want) {
+		t.Errorf("left = %+v, want %+v signed with its reason", review.Left, want)
+	}
+}
+
 func TestCheckReasonsRefusesAProjectTreeCVEWithNoFixNoDependencyPlacesBesideAnAdd(t *testing.T) {
 	r := addReviewResult()
 	req := request(map[string][]string{"zod": {"3.23.8"}})
