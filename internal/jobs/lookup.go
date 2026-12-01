@@ -144,21 +144,19 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	if req.Ecosystem != store.NPM && req.Ecosystem != store.Pip {
 		return Lookup{}, fmt.Errorf("%w: the ecosystem must be npm or pip", ErrLookupRequest)
 	}
-	set := s.emptySet(req.Ecosystem)
+	var project *store.Project
 	if req.ProjectID != "" {
 		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
 			return Lookup{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
 		}
-		project, err := s.store.Project(req.ProjectID)
+		p, err := s.store.Project(req.ProjectID)
 		if err != nil {
 			return Lookup{}, err
 		}
-		if project.Ecosystem != req.Ecosystem {
-			return Lookup{}, fmt.Errorf("%w: the project is a %s project, the lookup names %s", ErrLookupRequest, project.Ecosystem, req.Ecosystem)
+		if p.Ecosystem != req.Ecosystem {
+			return Lookup{}, fmt.Errorf("%w: the project is a %s project, the lookup names %s", ErrLookupRequest, p.Ecosystem, req.Ecosystem)
 		}
-		if set, err = s.projectSet(project); err != nil {
-			return Lookup{}, err
-		}
+		project = &p
 	}
 	if rule := lookupRule(req); rule != "" {
 		out.Name, out.Version = cleanText(req.Name, maxLookupName), cleanText(req.Version, maxLookupVersion)
@@ -184,10 +182,11 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	} else {
 		s.lookupPip(ctx, req, cut, &out)
 	}
-	// The tree shares the lookup's slot and time: past either, the
+	// The tree, and the project's set it reads, share the lookup's slot
+	// and time: past either, or when the set cannot be read, the
 	// registry's facts stand and the tree reads not available.
 	if out.State == LookupFound {
-		tree, err := s.resolveTree(ctx, set, Pin{Name: out.Name, Version: out.Version})
+		tree, err := s.lookupTree(ctx, req.Ecosystem, project, Pin{Name: out.Name, Version: out.Version})
 		if err == nil {
 			out.Tree = &tree
 		} else if !errors.Is(err, errTreeNotReady) {
@@ -195,6 +194,23 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 		}
 	}
 	return out, nil
+}
+
+// lookupTree resolves pin's tree against project's set, or against an
+// empty one when project is nil. The set's read is not interruptible, so
+// the deadline is checked once it ends.
+func (s *Service) lookupTree(ctx context.Context, eco store.Ecosystem, project *store.Project, pin Pin) (Tree, error) {
+	set := s.emptySet(eco)
+	if project != nil {
+		var err error
+		if set, err = s.projectSet(*project); err != nil {
+			return Tree{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return Tree{}, err
+		}
+	}
+	return s.resolveTree(ctx, set, pin)
 }
 
 // lookupRule names the rule a name or a version breaks, or returns "".

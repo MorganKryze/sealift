@@ -773,3 +773,22 @@ func TestAddWithNoProjectTakesTheDeploymentsPipTarget(t *testing.T) {
 		t.Fatalf("the add's project targets %+v, want %+v", p.PipTarget, target)
 	}
 }
+
+func TestLookupReadsTheProjectsSetAfterTheRuleAndKeepsTheRegistryFactsWhenItFails(t *testing.T) {
+	f, p := reactShop(t)
+	lock := filepath.Join(p.Dir, "analyses", "20260401T100000Z", "project", "pnpm-lock.yaml")
+	if err := os.WriteFile(lock, []byte("packages: [\n\t{ not yaml"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "Bad Name"})
+	if err != nil || got.State != LookupMalformed {
+		t.Fatalf("lookup = %+v, %v; want the name's rule before the set is read", got, err)
+	}
+	got, err = f.svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "zod"})
+	if err != nil || got.State != LookupFound || got.Publisher.Name != "colinhacks" {
+		t.Fatalf("lookup = %+v, %v; want zod's registry facts", got, err)
+	}
+	if got.Tree != nil {
+		t.Errorf("tree = %+v, want none when the project's set cannot be read", got.Tree)
+	}
+}
