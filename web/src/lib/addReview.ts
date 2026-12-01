@@ -4,6 +4,7 @@ import { reasonKey, reasonProblem, type NeededReason } from "@/lib/requiredReaso
 
 export type AddedPackage = components["schemas"]["AddedPackage"]
 export type ReviewPolicy = components["schemas"]["ReviewPolicy"]
+export type PeerConflict = components["schemas"]["PeerConflict"]
 type Cve = AddedPackage["cves"][number]
 
 /** What Review shows of an add once the developer's removals are taken out. */
@@ -59,9 +60,9 @@ function bringers(result: AnalysisResult): { name: string; version: string }[] {
 /**
  * The CVEs a package brings with its version and the hidden dependencies it
  * brings: a CVE on a package the project already held is the project's and
- * stays out.
+ * stays out, unless held is true, as a refusal counts what the tree ships.
  */
-export function brought(result: AnalysisResult, name: string): Cve[] {
+export function brought(result: AnalysisResult, name: string, held = false): Cve[] {
   const own = bringers(result).find((b) => b.name === name)
   if (!own) return []
   const hidden = (result.add?.packages ?? []).filter((p) => p.via === name)
@@ -71,9 +72,19 @@ export function brought(result: AnalysisResult, name: string): Cve[] {
   const out: Cve[] = []
   for (const cve of all) {
     const key = cve.package ?? `${name}@${own.version}`
-    if (keys.has(key) && !out.some((o) => o.id === cve.id && (o.package ?? "") === (cve.package ?? ""))) out.push(cve)
+    if ((held || keys.has(key)) && !out.some((o) => o.id === cve.id && (o.package ?? "") === (cve.package ?? ""))) out.push(cve)
   }
   return out
+}
+
+/**
+ * A peer conflict's fact: the release the lookup found that accepts the
+ * project's version, or that none does.
+ */
+export function peerFact(peer: PeerConflict): string {
+  return peer.accepting
+    ? `${peer.dependency} ${peer.accepting} accepts ${peer.peer} ${peer.projectVersion}.`
+    : `No ${peer.dependency} release accepts ${peer.peer} ${peer.projectVersion}.`
 }
 
 /** The add's groups, what it asks a reason for and what the instance refuses, with the removed packages taken out. */
@@ -83,19 +94,18 @@ export function addGroups(result: AnalysisResult, removed: ReadonlySet<string>, 
   for (const peer of result.add?.peers ?? []) {
     if (removed.has(peer.dependency)) continue
     if (policy.peerMismatch === "refuse") {
-      refused.push({ name: peer.dependency, fact: `No ${peer.dependency} release accepts ${peer.projectVersion}.` })
-    } else {
-      needs.push({
-        kind: "peer-mismatch",
-        dependencies: [peer.dependency],
-        label: peer.dependency,
-        detail: `${peer.dependency} ${peer.version} asks for ${peer.peer} ${peer.range}, and the project has ${peer.projectVersion}`,
-      })
+      refused.push({ name: peer.dependency, fact: peerFact(peer) })
+      continue
     }
+    // The server keys a peer-mismatch reason by package: one covers all its peers.
+    const asks = `${peer.peer} ${peer.range}, and the project has ${peer.projectVersion}`
+    const need = needs.find((n) => n.kind === "peer-mismatch" && n.label === peer.dependency)
+    if (need) need.detail += `; ${asks}`
+    else needs.push({ kind: "peer-mismatch", dependencies: [peer.dependency], label: peer.dependency, detail: `${peer.dependency} ${peer.version} asks for ${asks}` })
   }
   for (const bringer of bringers(result)) {
     if (removed.has(bringer.name)) continue
-    const open = brought(result, bringer.name).filter(withoutFix)
+    const open = brought(result, bringer.name, policy.cveWithoutFix === "refuse").filter(withoutFix)
     if (open.length === 0) continue
     const carriers = [...new Set(open.map((cve) => nameOf(cve.package) || bringer.name))]
     const label = carriers.length === 1 ? carriers[0] : bringer.name
@@ -136,10 +146,14 @@ export function addAfter(result: AnalysisResult, removed: ReadonlySet<string>): 
   return out
 }
 
-/** What keeps Seal closed, in words, or undefined once nothing does. */
-export function sealWaitsFor(groups: AddGroups, reasons: Record<string, string>): string | undefined {
+/**
+ * What keeps Seal closed, in words, or undefined once nothing does. A pip
+ * add cannot remove a package on Review, so its refusal points to Check.
+ */
+export function sealWaitsFor(groups: AddGroups, reasons: Record<string, string>, pip = false): string | undefined {
   if (groups.added.length === 0) return "Opens once the add holds a package."
   const out = [...new Set(groups.refused.map((r) => r.name))]
+  if (out.length > 0 && pip) return `Take ${andList(out)} out at Check.`
   if (out.length > 0) return `Opens once ${andList(out)} ${out.length === 1 ? "is" : "are"} out of the add.`
   const waiting = groups.needs.filter((n) => {
     const text = reasons[reasonKey(n)] ?? ""

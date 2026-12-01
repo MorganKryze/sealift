@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCircle, Lock, Minus, PackagePlus, PackageX, Pencil, Plug } from "lucide-react"
+import { Link, useNavigate } from "@tanstack/react-router"
+import { ArrowLeft, ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCircle, Lock, Minus, PackagePlus, PackageX, Pencil, Plug } from "lucide-react"
 import { Fragment, useId, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
@@ -12,7 +12,7 @@ import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
-import { addAfter, addGroups, addSelection, brought, nameOf, sealWaitsFor, vectorOf, type AddedPackage, type ReviewPolicy } from "@/lib/addReview"
+import { addAfter, addGroups, addSelection, brought, nameOf, peerFact, sealWaitsFor, vectorOf, type AddedPackage, type ReviewPolicy } from "@/lib/addReview"
 import { reasonKey, reasonProblem, reasonsToSend, type NeededReason } from "@/lib/requiredReasons"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -73,7 +73,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const noBefore = alone || pip
   const groups = addGroups(result, removed, instance.data?.policy.review ?? ASK, pip ? "PyPI" : "npm")
   const after = addAfter(result, removed)
-  const cause = sealWaitsFor(groups, reasons.reasons)
+  const cause = sealWaitsFor(groups, reasons.reasons, pip)
   const waiting = groups.needs.filter((n) => {
     const text = reasons.reasons[reasonKey(n)] ?? ""
     return text.trim() === "" || reasonProblem(text) !== undefined
@@ -101,6 +101,8 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const remove = pip ? undefined : (name: string) => setRemoved((was) => new Set([...was, name]))
   const hidden = Object.entries(groups.hiddenBy)
   const peers = (result.add?.peers ?? []).filter((p) => groups.needs.some((n) => n.kind === "peer-mismatch" && n.label === p.dependency))
+  // One row and one reason per package, whatever the count of its peers.
+  const peerRows = [...new Set(peers.map((p) => p.dependency))].map((name) => peers.filter((p) => p.dependency === name))
   const cveNeeds = groups.needs.filter((n) => n.kind === "cve-without-fix")
   const openIds = cveNeeds.reduce((n, need) => n + new Set(brought(result, need.dependencies[0]).filter((c) => withoutFix(c) && (nameOf(c.package) || need.dependencies[0]) === need.label).map((c) => c.id)).size, 0)
   const packageOf = (name: string) => result.add?.packages.find((p) => p.name === name)
@@ -141,7 +143,14 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
                       <PackageX aria-hidden="true" />
                       {`Remove ${r.name}`}
                     </Button>
-                  ) : null}
+                  ) : (
+                    <Button asChild variant="outline">
+                      <Link to="/add" search={{ from: analysis.id, ...(alone ? {} : { project: project.id }) }}>
+                        <ArrowLeft aria-hidden="true" />
+                        Back to Check
+                      </Link>
+                    </Button>
+                  )}
                 </NeedRow>
               ))}
             </section>
@@ -154,26 +163,27 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
                   <span className="font-semibold text-ink">{plural(peers.length, "peer conflict", "peer conflicts")}</span> in the packages added
                 </span>
               </p>
-              {peers.map((p) => {
+              {peerRows.map((rows) => {
+                const p = rows[0]
                 const need = groups.needs.find((n) => n.kind === "peer-mismatch" && n.label === p.dependency)!
                 return (
                   <NeedRow
                     key={p.dependency}
                     name={p.dependency}
                     version={p.version}
-                    sub={
-                      <>
-                        {`peer ${p.peer} `}
-                        <span className="font-mono [font-variant-ligatures:none]">{p.range}</span>
-                      </>
-                    }
-                    fact={
-                      <>
+                    sub={rows.map((r, i) => (
+                      <Fragment key={r.peer}>
+                        {`${i > 0 ? ", " : ""}peer ${r.peer} `}
+                        <span className="font-mono [font-variant-ligatures:none]">{r.range}</span>
+                      </Fragment>
+                    ))}
+                    fact={rows.map((r) => (
+                      <span key={r.peer} className="block">
                         {`${project.name} has `}
-                        <span className="font-mono font-semibold [font-variant-ligatures:none]">{`${p.peer} ${p.projectVersion}`}</span>
-                        {`. No ${p.dependency} release accepts ${p.projectVersion}.`}
-                      </>
-                    }
+                        <span className="font-mono font-semibold [font-variant-ligatures:none]">{`${r.peer} ${r.projectVersion}`}</span>
+                        {`. ${peerFact(r)}`}
+                      </span>
+                    ))}
                   >
                     <ReasonChip recorded={!waiting.includes(need)} />
                     {remove ? (

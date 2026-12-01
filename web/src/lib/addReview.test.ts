@@ -58,8 +58,8 @@ describe("addGroups", () => {
     const groups = addGroups(result(), new Set(), { ...REASON, cveWithoutFix: "refuse", peerMismatch: "refuse" })
     expect(groups.needs).toEqual([])
     expect(groups.refused).toEqual([
-      { name: "react-quill", fact: "No react-quill release accepts 19.2.0." },
-      { name: "xlsx", fact: "No xlsx release on npm fixes these two." },
+      { name: "react-quill", fact: "No react-quill release accepts react 19.2.0." },
+      { name: "xlsx", fact: "No xlsx release on npm fixes these three." },
       { name: "react-quill", fact: "No quill release on npm fixes GHSA-4943-9vgg-gr5r." },
     ])
   })
@@ -72,6 +72,41 @@ describe("addGroups", () => {
     expect(groups.hiddenBy).toEqual({})
     expect(addAfter(result(), removed)).toEqual([0, 3, 1, 0, 0])
     expect(addAfter(result(), new Set(["xlsx", "react-quill"]))).toEqual([0, 1, 1, 0, 0])
+  })
+})
+
+describe("addGroups on peers and held packages", () => {
+  const twoPeers = () => {
+    const r = result()
+    r.add!.peers = [
+      { dependency: "react-quill", version: "2.0.0", peer: "react", range: "^16 || ^17 || ^18", projectVersion: "19.2.0" },
+      { dependency: "react-quill", version: "2.0.0", peer: "react-dom", range: "^16 || ^17 || ^18", projectVersion: "19.2.0", accepting: "1.3.5" },
+    ]
+    return r
+  }
+
+  it("asks one peer-mismatch reason per package for all its peers", () => {
+    const needs = addGroups(twoPeers(), new Set(), REASON).needs.filter((n) => n.kind === "peer-mismatch")
+    expect(needs.map((n) => [n.label, n.dependencies])).toEqual([["react-quill", ["react-quill"]]])
+    expect(needs[0].detail).toContain("react ^16 || ^17 || ^18")
+    expect(needs[0].detail).toContain("react-dom ^16 || ^17 || ^18")
+  })
+
+  it("names the release that accepts the project's version, and says none does only when none does", () => {
+    const refused = addGroups(twoPeers(), new Set(), { ...REASON, peerMismatch: "refuse" }).refused.filter((r) => r.name === "react-quill" && !r.fact.includes("fixes"))
+    expect(refused.map((r) => r.fact)).toEqual(["No react-quill release accepts react 19.2.0.", "react-quill 1.3.5 accepts react-dom 19.2.0."])
+  })
+
+  it("refuses on every no-fix CVE of the taken trees under refuse, held packages included", () => {
+    const refuse = addGroups(result(), new Set(["react-quill"]), { ...REASON, cveWithoutFix: "refuse" })
+    expect(refuse.refused).toEqual([{ name: "xlsx", fact: "No xlsx release on npm fixes these three." }])
+    const reason = addGroups(result(), new Set(["react-quill"]), REASON)
+    expect(reason.needs.map((n) => n.detail)).toEqual(["xlsx keeps CVE-2023-30533 and CVE-2024-22363, with no known fix"])
+  })
+
+  it("tells a pip add to take a refused package out at Check", () => {
+    const refused = addGroups(result(), new Set(["react-quill"]), { ...REASON, cveWithoutFix: "refuse" }, "PyPI")
+    expect(sealWaitsFor(refused, {}, true)).toBe("Take xlsx out at Check.")
   })
 })
 

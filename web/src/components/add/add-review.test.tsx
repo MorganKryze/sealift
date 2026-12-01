@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { ProblemError } from "@/api/client"
 import { getAnalysisLog, queueExport, type Analysis, type AnalysisResult, type Project } from "@/api/projects"
 import { getInstance } from "@/api/settings"
 import { AddReview } from "@/components/add/add-review"
@@ -159,7 +160,7 @@ describe("AddReview", () => {
 
   it("states an unresolved peer conflict first with Remove and Decide, Carry or Leave out", async () => {
     show(reviewOf({ peer: true, xlsx: false }))
-    const needs = (await screen.findByText(/No react-quill release accepts 19\.2\.0/)).closest("[data-add-needs]") as HTMLElement
+    const needs = (await screen.findByText(/No react-quill release accepts react 19\.2\.0/)).closest("[data-add-needs]") as HTMLElement
     expect(within(needs).getByText("^16 || ^17 || ^18")).toBeInTheDocument()
     expect(within(needs).getByRole("button", { name: "Remove react-quill" })).toBeInTheDocument()
     fireEvent.click(within(needs).getByRole("button", { name: "Decide react-quill" }))
@@ -246,5 +247,36 @@ describe("AddReview", () => {
     show()
     await screen.findByText("Known CVEs")
     expect(screen.queryByText(/Signals/)).not.toBeInTheDocument()
+  })
+  it("seals a package with two peer conflicts with one reason and shows a refused Seal's cause", async () => {
+    const review = reviewOf({ xlsx: false, peer: true })
+    review.result.add!.peers.push({ dependency: "react-quill", version: "2.0.0", peer: "react-dom", range: "^16 || ^17 || ^18", projectVersion: "19.2.0", accepting: "1.3.5" })
+    vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { title: "invalid export reasons", status: 400, detail: "review.peerMismatch is refuse: no react-quill release accepts react 19.2.0" } as never))
+    show(review, policy())
+    await screen.findByText(/No react-quill release accepts react 19\.2\.0\./)
+    expect(screen.getByText(/react-quill 1\.3\.5 accepts react-dom 19\.2\.0\./)).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: "Decide react-quill" })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "Decide react-quill" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Our editor pins react 19 and quill works with it" } })
+    fireEvent.click(within(panel).getByRole("button", { name: /Record/ }))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].reasons).toEqual([{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }])
+    expect(await screen.findByText("review.peerMismatch is refuse: no react-quill release accepts react 19.2.0")).toBeInTheDocument()
+  })
+
+  it("sends a refused pip package back to Check", async () => {
+    vi.mocked(getInstance).mockResolvedValue({ policy: { review: policy("refuse") } } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <AddReview project={{ ...project, ecosystem: "pip" } as Project} analysis={reviewOf().analysis} result={reviewOf().result} />
+      </QueryClientProvider>,
+    )
+    const band = (await screen.findByText("Refused")).closest("[data-add-refused]") as HTMLElement
+    expect(within(band).getByRole("link", { name: "Back to Check" })).toHaveAttribute("href", "/add?from=20261130T104200Z&project=web-portal")
+    expect(within(band).queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument()
+    expect(screen.getByText("Take xlsx out at Check.")).toBeInTheDocument()
   })
 })
