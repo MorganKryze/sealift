@@ -309,6 +309,23 @@ describe("Add, the Check step", () => {
     expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ ecosystem: "npm", packages: [{ name: "zod", version: "4.1.12" }] })
   })
 
+  it("sends the moves of the conflicts settled on the peer's version only", async () => {
+    const peer = (name: string) => ({ dependency: "react-quill", version: "2.0.0", peer: name, range: "^18.0.0", projectVersion: "19.1.0", needed: "18.3.1", moves: [{ name, version: "18.3.1" }] })
+    answer = (body) => found(body.name, { version: "2.0.0", tree: { total: 1, hidden: [], cves: [], cveDatabase: "2026-11-30T23:30:00Z", peers: [peer("react"), peer("react-dom")], missing: [] } })
+    const inner = fetchSpy.getMockImplementation()!
+    fetchSpy.mockImplementation(async (input, init) => (String(input) === "/api/projects/web" ? json({ id: "web", name: "web", ecosystem: "npm", analyses: [], exports: [] }) : inner(input, init)))
+    withClient(<AddCheck project="web" />)
+    type("react-quill")
+    fireEvent.click(await screen.findByRole("button", { name: "react-dom 18.3.1" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "react-dom 18.3.1" })).toHaveAttribute("aria-pressed", "true"))
+    expect(screen.getByRole("button", { name: "react 18.3.1" })).toHaveAttribute("aria-pressed", "false")
+    await waitFor(() => expect(screen.getByRole("button", { name: "Analyse" })).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(screen.getByRole("button", { name: "Analyse" }))
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/adds")).toBe(true))
+    const sent = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/adds")
+    expect(JSON.parse(String(sent?.[1]?.body)).moves).toEqual([{ name: "react-dom", version: "18.3.1" }])
+  })
+
   it("reads Home › Add on the add's page", () => {
     expect(onlineCrumbs("/add")).toEqual([{ label: "Home", to: "/" }, { label: "Add" }])
   })
