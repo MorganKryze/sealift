@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { Lookup } from "@/api/adds"
 
-import { addNames, blockingWords, legendTotals, licenceShown, MAX_ADD_PACKAGES, parseNames, type AddRow } from "./addRows"
+import { addNames, blockingWords, conflictsOf, legendTotals, licenceShown, MAX_ADD_PACKAGES, missingPeersOf, otherChoiceWords, parseNames, projectsByLatestCrossing, type AddRow } from "./addRows"
 
 const lookup = (name: string, extra: Partial<Lookup> = {}): Lookup => ({
   name,
@@ -95,5 +95,68 @@ describe("the rows of an add", () => {
     expect(licenceShown("(BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0)")).toEqual({ first: "BSD-3-Clause", more: 4 })
     expect(licenceShown("Apache-2.0 WITH LLVM-exception")).toEqual({ first: "Apache-2.0", more: 1 })
     expect(licenceShown("SEE LICENSE IN LICENSE.md")).toEqual({ first: "SEE LICENSE IN LICENSE.md", more: 0 })
+  })
+})
+
+describe("the peers and projects of an add", () => {
+  type Tree = NonNullable<Lookup["tree"]>
+  const peerTree = (peers: Tree["peers"], missing: Tree["missing"] = []) => ({ total: 1, hidden: [], cves: [], cveDatabase: "2026-12-01T06:12:00Z", peers, missing })
+  const conflict = (dependency: string, version: string, accepting?: string) => ({
+    dependency,
+    version,
+    peer: "react",
+    range: "^19.0.0",
+    projectVersion: "18.3.1",
+    ...(accepting ? { accepting } : {}),
+    needed: "19.2.0",
+    moves: [
+      { name: "react", version: "19.2.0" },
+      { name: "react-dom", version: "19.2.0" },
+    ],
+  })
+
+  it("groups conflicts by peer with the packages that need it", () => {
+    const rows = [
+      row("@react-three/fiber", "found", { tree: peerTree([conflict("@react-three/fiber", "9.4.0", "8.18.0")]) }),
+      row("zod", "found"),
+      row("@react-three/drei", "found", { tree: peerTree([conflict("@react-three/drei", "10.7.6", "9.122.0")]) }),
+    ]
+    const conflicts = conflictsOf(rows, { react: "18.3.1", "react-dom": "18.3.1" })
+    expect(conflicts).toHaveLength(1)
+    expect(conflicts[0]).toMatchObject({ peer: "react", projectVersion: "18.3.1", needed: "19.2.0" })
+    expect(conflicts[0].packages).toEqual([
+      { name: "@react-three/fiber", newest: "9.4.0", accepting: "8.18.0" },
+      { name: "@react-three/drei", newest: "10.7.6", accepting: "9.122.0" },
+    ])
+    expect(conflicts[0].moves).toEqual([
+      { name: "react", from: "18.3.1", to: "19.2.0" },
+      { name: "react-dom", from: "18.3.1", to: "19.2.0" },
+    ])
+  })
+
+  it("keeps a conflict once its row is looked up again at the version that accepts the project's peer", () => {
+    const again: AddRow = { ...row("@react-three/fiber", "found", { version: "8.18.0" }), peers: [conflict("@react-three/fiber", "9.4.0", "8.18.0")] }
+    expect(conflictsOf([again]).map((c) => c.peer)).toEqual(["react"])
+  })
+
+  it("names a missing peer once with every package that asks for it", () => {
+    const three = (asker: string) => ({ peer: "three", range: ">=0.159", version: "0.180.0", askedBy: [asker] })
+    const rows = [row("@react-three/fiber", "found", { tree: peerTree([], [three("@react-three/fiber")]) }), row("@react-three/drei", "found", { tree: peerTree([], [three("@react-three/drei")]) })]
+    expect(missingPeersOf(rows)).toEqual([{ peer: "three", version: "0.180.0", askedBy: ["@react-three/fiber", "@react-three/drei"] }])
+    expect(missingPeersOf([...rows, row("three", "found")])).toEqual([])
+  })
+
+  it("words only the other choice's consequence", () => {
+    const [c] = conflictsOf([row("@react-three/fiber", "found", { tree: peerTree([conflict("@react-three/fiber", "9.4.0", "8.18.0")]) })], { react: "18.3.1", "react-dom": "18.3.1" })
+    expect(otherChoiceWords(c, true)).toBe("The other choice is a major jump for react and react-dom.")
+    expect(otherChoiceWords(c, false)).toBe("The other choice takes @react-three/fiber 8.18.0.")
+    const [none] = conflictsOf([row("@react-three/fiber", "found", { tree: peerTree([conflict("@react-three/fiber", "9.4.0")]) })])
+    expect(otherChoiceWords(none, false)).toBe("The other choice keeps @react-three/fiber 9.4.0, which asks for react ^19.0.0: Review asks a reason.")
+  })
+
+  it("orders projects by latest crossing, then id", () => {
+    const summary = (id: string, createdAt?: string) => ({ id, name: id, ecosystem: "npm" as const, ...(createdAt ? { lastAnalysis: { id: "a", projectId: id, state: "done" as const, createdAt } } : {}) })
+    const ordered = projectsByLatestCrossing([summary("zeta", "2026-11-20T10:00:00Z"), summary("never"), summary("beta", "2026-11-26T10:00:00Z"), summary("alpha", "2026-11-20T10:00:00Z")])
+    expect(ordered.map((p) => p.id)).toEqual(["beta", "alpha", "zeta", "never"])
   })
 })

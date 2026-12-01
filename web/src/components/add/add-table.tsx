@@ -2,10 +2,11 @@ import { ChevronDown, CircleX, LoaderCircle, TriangleAlert, X } from "lucide-rea
 import { Fragment, useState, type ReactNode } from "react"
 
 import type { LookupCve } from "@/api/adds"
+import type { components } from "@/api/schema"
 import { SeverityMark, severityOf } from "@/components/session/review-panels"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
-import { cveCounts, legendTotals, licenceShown, type AddRow, type Ecosystem } from "@/lib/addRows"
+import { cveCounts, legendTotals, licenceShown, severityCounts, type AddRow, type Ecosystem } from "@/lib/addRows"
 import { cn } from "@/lib/utils"
 
 const SEVERITIES = ["critical", "high", "medium", "low"] as const
@@ -32,11 +33,11 @@ function fixOf(cve: LookupCve, ecosystem: Ecosystem): string {
   return cve.fixPublished === false ? `${cve.fixedIn} not on ${REGISTRY[ecosystem]}` : `Fixed in ${cve.fixedIn}`
 }
 
-type Open = "version" | "cves" | "licence"
-type Tone = "bad" | "warn" | undefined
+type Open = "version" | "cves" | "licence" | "hidden"
+export type Tone = "bad" | "warn" | undefined
 
 // A tinted row is closed on all four sides across its cells; a detail row under it shares its tint and closes it.
-function edges(tone: Tone, top: boolean, bottom: boolean): string {
+export function edges(tone: Tone, top: boolean, bottom: boolean): string {
   if (!tone) return "[&>td]:border-b [&>td]:border-rule [@media(hover:hover)_and_(pointer:fine)]:hover:[&>td]:bg-hover"
   return cn(
     tone === "bad" ? "[&>td]:bg-bad-tint [&>td]:border-bad-line" : "[&>td]:bg-warn-tint [&>td]:border-warn-line",
@@ -55,10 +56,12 @@ interface AddTableProps {
   withProject: boolean
   onRemove(key: string): void
   onVersion(key: string, version: string): void
+  /** Rows drawn after the packages, given the table's column count: the missing peers of an add to a project. */
+  after?(columns: number): ReactNode
 }
 
 /** The packages of an add, one row each, every fact in its fixed column under the legend and its totals. */
-export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion }: AddTableProps) {
+export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, after }: AddTableProps) {
   const [open, setOpen] = useState<Record<string, Open | undefined>>({})
   const totals = legendTotals(rows)
   const split = totals.cves.some((n) => n > 0)
@@ -237,7 +240,26 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion }: 
                     <span className={muted}>Not available</span>
                   )}
                 </td>
-                {withProject ? <td className={cn(cell, "text-right")}>{tree ? <span className="figure">{COUNT.format(tree.total)}</span> : <span className={muted}>Not available</span>}</td> : null}
+                {withProject ? (
+                  <td className={cn(cell, "text-right")}>
+                    {!tree ? (
+                      <span className={muted}>Not available</span>
+                    ) : tree.hidden.length > 0 ? (
+                      <button
+                        type="button"
+                        aria-expanded={shown === "hidden"}
+                        aria-label={`${plural(tree.hidden.length, "hidden dependency", "hidden dependencies")} of ${name}`}
+                        onClick={() => toggle(row.key, "hidden")}
+                        className="inline-flex min-h-8 min-w-8 items-center justify-end gap-0.5 rounded-md px-1.5 font-semibold text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+                      >
+                        <span className="figure">{COUNT.format(tree.hidden.length)}</span>
+                        <ChevronDown aria-hidden="true" className={cn("size-3.5 flex-none text-muted transition-transform duration-200 ease-out motion-reduce:transition-none", shown === "hidden" && "rotate-180")} />
+                      </button>
+                    ) : (
+                      <span className={muted}>0</span>
+                    )}
+                  </td>
+                ) : null}
                 {!tree ? (
                   <td colSpan={split ? 4 : 1} className={cn(cell, "text-right", muted)}>
                     Not available
@@ -314,6 +336,9 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion }: 
                     <span className="text-ink-2 [overflow-wrap:anywhere]">{licence.expression}</span>
                   </Detail>
                 ) : null}
+                {shown === "hidden" && tree
+                  ? tree.hidden.map((dep, i) => <HiddenRow key={`${dep.name} ${dep.version}`} dep={dep} split={split} tone={tone} last={tone !== "warn" && i === tree.hidden.length - 1} withProject={withProject} />)
+                  : null}
                 {tone === "warn" ? (
                   <Detail label="Version" columns={columns} tone={tone} last>
                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -332,9 +357,47 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion }: 
               </Fragment>
             )
           })}
+          {after?.(columns)}
         </tbody>
       </table>
     </div>
+  )
+}
+
+type Hidden = components["schemas"]["AddedPackage"]
+
+// A hidden dependency reads as an added package in the same columns, its name indented in regular weight.
+function HiddenRow({ dep, split, tone, last, withProject }: { dep: Hidden; split: boolean; tone: Tone; last: boolean; withProject: boolean }) {
+  const counts = severityCounts(dep.cves)
+  return (
+    <tr data-hidden className={edges(tone, false, last)}>
+      <td className={cn(cell, "pl-7 text-ink-2 [overflow-wrap:anywhere]")}>{dep.name}</td>
+      <td className={cn(cell, "font-mono font-semibold text-ink [overflow-wrap:anywhere]")}>{dep.version}</td>
+      <td className={cn(cell, "whitespace-nowrap")}>{dep.published ? <span className="text-ink-2">{day(dep.published)}</span> : <span className={muted}>Not available</span>}</td>
+      <td className={cn(cell, "[overflow-wrap:anywhere]")}>
+        {dep.publisher.state === "named" && dep.publisher.name ? (
+          <span className="text-ink-2">{dep.publisher.name}</span>
+        ) : dep.publisher.state === "no-attestation" ? (
+          <span className="text-ink-2">No attestation</span>
+        ) : (
+          <span className={muted}>Not available</span>
+        )}
+      </td>
+      <td className={cell} />
+      {withProject ? <td className={cell} /> : null}
+      {split ? (
+        counts.map((n, i) => (
+          <td key={SEVERITIES[i]} className={cn(cell, "text-center")}>
+            {n > 0 ? <SeverityMark severity={SEVERITIES[i]} count={n} /> : <span className={muted}>0</span>}
+          </td>
+        ))
+      ) : (
+        <td className={cn(cell, "text-right")}>
+          <span className={muted}>0</span>
+        </td>
+      )}
+      <td className={cell} />
+    </tr>
   )
 }
 
