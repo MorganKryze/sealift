@@ -157,7 +157,8 @@ type pipRun struct {
 	yanked     map[string]PipYanked       // by normalized name
 	blocking   []PipBlocking              // every package with no wheel the target can install
 	warnings   []string
-	before     Set // the set an add starts from; empty for an update
+	before     Set               // the set an add starts from; empty for an update
+	vias       map[string]string // by name@version, the first named package whose own resolution holds it
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -421,11 +422,57 @@ func (r *pipRun) stepResolve() error {
 			return err
 		}
 		r.resolved = set
+		r.resolveVias(dir, input.Constraints, exempt)
 		if err := os.MkdirAll(filepath.Join(r.a.Dir, "project"), 0o770); err != nil {
 			return err
 		}
 		return writeNew(filepath.Join(r.a.Dir, "project", "requirements.lock"), res.Lock)
 	})
+}
+
+// resolveVias resolves each package a pip add of several packages names
+// on its own, held to the set just resolved, since uv names no parent:
+// each package a named one's resolution holds takes the first such name
+// as its via. A resolution that fails is logged and leaves its packages
+// to the first named package.
+func (r *pipRun) resolveVias(dir string, constraints []pip.Pin, exempt []string) {
+	if r.a.Add == nil || len(r.a.Add.Packages) < 2 {
+		return
+	}
+	held := slices.Clone(constraints)
+	for _, p := range r.resolved {
+		key := pip.Normalize(p.Name)
+		if !slices.ContainsFunc(held, func(c pip.Pin) bool { return c.Key == key }) {
+			held = append(held, pip.Pin{Name: key, Key: key, Version: p.Version})
+		}
+	}
+	slices.SortStableFunc(held, func(a, b pip.Pin) int { return strings.Compare(a.Key, b.Key) })
+	r.vias = map[string]string{}
+	for _, named := range r.a.Add.Packages {
+		key := pip.Normalize(named.Name)
+		in := pip.Set{Requirements: []pip.Pin{{Name: key, Key: key, Version: named.Version}}, Constraints: held}
+		res, err := r.a.Uv.Compile(r.ctx, runner.CompileInput{
+			Bin:          r.uvBin,
+			Dir:          dir,
+			Requirements: in.RequirementsIn(),
+			Constraints:  in.ConstraintsTxt(),
+			Target:       r.a.Project.PipTarget,
+			Index:        r.a.Index.Index,
+			ExcludeNewer: r.releaseCut(),
+			Exempt:       exempt,
+			ExemptUntil:  r.start,
+		})
+		if err != nil {
+			r.log(fmt.Sprintf("uv: resolve %s==%s on its own: %v", named.Name, named.Version, err))
+			continue
+		}
+		for _, p := range res.Set {
+			k := pip.Normalize(p.Name) + "@" + p.Version
+			if _, ok := r.vias[k]; !ok {
+				r.vias[k] = named.Name
+			}
+		}
+	}
 }
 
 // stepScan scans the resolved set with Trivy, together with each version

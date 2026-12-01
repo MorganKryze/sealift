@@ -40,6 +40,8 @@ type fakeUv struct {
 	err     error
 	block   bool
 	started chan struct{}
+	// setOf, when set, answers each call's set in place of set.
+	setOf func(runner.CompileInput) []runner.Resolved
 }
 
 func (f *fakeUv) Compile(ctx context.Context, in runner.CompileInput) (runner.CompileResult, error) {
@@ -54,7 +56,11 @@ func (f *fakeUv) Compile(ctx context.Context, in runner.CompileInput) (runner.Co
 	if f.err != nil {
 		return runner.CompileResult{Output: f.output}, f.err
 	}
-	return runner.CompileResult{Lock: []byte(f.lock), Set: f.set, Output: f.output}, nil
+	set := f.set
+	if f.setOf != nil {
+		set = f.setOf(in)
+	}
+	return runner.CompileResult{Lock: []byte(f.lock), Set: set, Output: f.output}, nil
 }
 
 func (f *fakeUv) Calls() []runner.CompileInput {

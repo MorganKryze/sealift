@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -455,7 +454,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		review.CVEs.After = &after
 	}
 	if r.Add != nil {
-		review.Added = addedOf(r.Add, addSelection(r, req.Selection))
+		review.Added = addedOf(r.Add, req.Selection)
 	}
 	jumpAt := map[string]int{}
 	for _, a := range asks {
@@ -523,22 +522,6 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		}
 	}
 	return review
-}
-
-// addSelection is sel with each package the add names and sel leaves
-// out under its name with no version, so addedOf tells it from a hidden
-// package.
-func addSelection(r Result, sel map[string][]string) map[string][]string {
-	out := maps.Clone(sel)
-	if out == nil {
-		out = map[string][]string{}
-	}
-	for _, d := range r.Dependencies {
-		if _, ok := out[d.Name]; !ok && d.Current == "" {
-			out[d.Name] = nil
-		}
-	}
-	return out
 }
 
 // maxFixedInBytes is the import's bound on a review's text fields.

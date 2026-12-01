@@ -491,7 +491,7 @@ export interface components {
         AddedPackage: {
             name: string;
             version: string;
-            /** @description The added package that brings a hidden one; absent for a named one and when not known */
+            /** @description The package the add names, or the dependency it moves, that brings a hidden one; absent for a named one */
             via?: string;
             /** @description RFC 3339 in UTC; absent when not read */
             published?: string;

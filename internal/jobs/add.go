@@ -1231,6 +1231,12 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			}
 		}
 	}
+	// The combined resolve may place a package no probe held; no single
+	// package is known to pull it, so the first one the add names does.
+	first := ""
+	if named := slices.Concat(r.a.Add.Packages, r.a.Add.Moves); len(named) > 0 {
+		first = named[0].Name
+	}
 	slices.SortFunc(pkgs, func(a, b npm.LockPackage) int { return strings.Compare(a.Key(), b.Key()) })
 	for _, p := range pkgs {
 		switch key := p.Key(); {
@@ -1238,7 +1244,11 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 		case beforeKeys[key]:
 			result.Unchanged++
 		default:
-			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
+			by, ok := via[key]
+			if !ok {
+				by = first
+			}
+			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: by, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
 	}
 	result.Held = heldKeys(beforeKeys, r.result.Dependencies)
@@ -1302,17 +1312,17 @@ func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
 // addResult lists what a pip add brings: its packages, even one its
 // latest crossing already resolved at the same version, since the add
 // pins it, then each package of the set its latest crossing did not
-// hold. uv names no parent, so a hidden package names the added one only
-// when the add holds one.
+// hold. A hidden package names the first named package whose own
+// resolution holds it, or the first named package when none is known.
 func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	result := &AddResult{Packages: []AddedPackage{}, Peers: []PeerConflict{}}
 	added := map[string]bool{}
 	for _, pin := range r.a.Add.Packages {
 		added[pip.Normalize(pin.Name)] = true
 	}
-	via := ""
-	if len(r.a.Add.Packages) == 1 {
-		via = r.a.Add.Packages[0].Name
+	first := ""
+	if len(r.a.Add.Packages) > 0 {
+		first = r.a.Add.Packages[0].Name
 	}
 	var hidden []AddedPackage
 	for _, p := range packages {
@@ -1336,7 +1346,10 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 		if added[p.Name] {
 			result.Packages = append(result.Packages, pkg)
 		} else {
-			pkg.Via = via
+			pkg.Via = first
+			if v, ok := r.vias[key]; ok {
+				pkg.Via = v
+			}
 			hidden = append(hidden, pkg)
 		}
 	}
@@ -1371,18 +1384,20 @@ func heldKeys(before map[string]bool, deps []DependencyResult) []string {
 }
 
 // addedOf lists what an add's selection signs: each package the add names
-// at the version selected, and each hidden one whose via is still taken.
-// A package left out takes the hidden ones it brings with it. A hidden
-// package another taken package also brings still leaves with it: the add
-// records one via per package.
+// at a version the selection takes, and each hidden one whose via is
+// still taken. A package left out takes the hidden ones it brings with
+// it. A hidden package another taken package also brings still leaves
+// with it: the add records one via per package. A package with no via
+// the selection does not take, as a hidden one an analysis recorded
+// without its via, is never signed as named.
 func addedOf(add *AddResult, selection map[string][]string) []archive.ReviewAdded {
 	var out []archive.ReviewAdded
 	for _, p := range add.Packages {
-		versions, named := selection[p.Name]
-		switch {
-		case p.Via != "" && len(selection[p.Via]) == 0:
-		case p.Via == "" && named && !slices.Contains(versions, p.Version):
-		default:
+		taken := len(selection[p.Via]) > 0
+		if p.Via == "" {
+			taken = slices.Contains(selection[p.Name], p.Version)
+		}
+		if taken {
 			out = append(out, archive.ReviewAdded{Name: p.Name, Version: p.Version, Via: p.Via})
 		}
 	}

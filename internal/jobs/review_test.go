@@ -1415,6 +1415,25 @@ func TestAddedOfKeepsAHiddenPackageAMoveBringsWhileTheMoveIsTaken(t *testing.T) 
 	}
 }
 
+// An analysis may record a hidden package without its via: it is never
+// signed as a package the add names.
+func TestReviewOfNeverSignsAHiddenPackageWithoutAViaAsNamed(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Packages = append(r.Add.Packages, AddedPackage{Name: "stray", Version: "1.0.0", Publisher: Publisher{State: notAvailable}, CVEs: []CVE{}})
+	for name, sel := range map[string]map[string][]string{
+		"with zod":        {"zod": {"3.23.8"}},
+		"with zod out":    {"react-beautiful-dnd": {"13.1.1"}},
+		"with both taken": bothAddedSelected().Selection,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ReviewOf(r, request(sel, bothAddedSelected().Reasons...), nil)
+			if slices.ContainsFunc(got.Added, func(a archive.ReviewAdded) bool { return a.Name == "stray" }) {
+				t.Errorf("added = %+v, want no stray signed as named", got.Added)
+			}
+		})
+	}
+}
+
 // signedAdd writes the manifest of an add's export named project and
 // returns it as the import reads it.
 func signedAdd(t *testing.T, project string) (report.Manifest, []byte) {

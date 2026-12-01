@@ -329,7 +329,7 @@ type AddedPackage struct {
 	Publisher LookupPublisher `json:"publisher"`
 	Version   string          `json:"version"`
 
-	// Via The added package that brings a hidden one; absent for a named one and when not known
+	// Via The package the add names, or the dependency it moves, that brings a hidden one; absent for a named one
 	Via *string `json:"via,omitempty"`
 }
 

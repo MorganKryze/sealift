@@ -61,9 +61,11 @@ func packumentJSON(name string, releases ...release) string {
 
 // treePnpm resolves a probe as pnpm would, from trees: each name@version
 // the manifest names brings the packages its tree lists. With block set,
-// it waits for the cancel.
+// it waits for the cancel. A manifest that names both keys of a pair in
+// both brings the packages it lists too.
 type treePnpm struct {
 	trees map[string][]string
+	both  map[[2]string][]string
 	block bool
 
 	mu        sync.Mutex
@@ -89,6 +91,13 @@ func (f *treePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.
 		keys[name+"@"+version] = true
 		for _, k := range f.trees[name+"@"+version] {
 			keys[k] = true
+		}
+	}
+	for pair, brought := range f.both {
+		if keys[pair[0]] && keys[pair[1]] {
+			for _, k := range brought {
+				keys[k] = true
+			}
 		}
 	}
 	return runner.ResolveResult{Lockfile: []byte(lockfileOf(slices.Sorted(func(yield func(string) bool) {
@@ -1233,6 +1242,103 @@ func sealSigned(t *testing.T, f *treeFixture, p store.Project, analysisID string
 		t.Fatalf("projectSet: %v", err)
 	}
 	return set
+}
+
+func TestPipAddOfSeveralPackagesSignsEachHiddenOneWithTheNamedPackageThatPullsIt(t *testing.T) {
+	wheel := func(name string) []pipFile { return []pipFile{{name: name + "-py3-none-any.whl", upload: oldDate}} }
+	index := &fakeIndex{files: wheel("demo-1.0"), pages: map[string][]pipFile{
+		"httpx": wheel("httpx-0.28.1"), "rich": wheel("rich-13.9.4"), "anyio": wheel("anyio-4.7.0"),
+		"pygments": wheel("pygments-2.18.0"), "sniffio": wheel("sniffio-1.3.1"),
+	}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("demo==1.0\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	pipCrossing(t, p, "20260401T100000Z", nil, "demo@1.0")
+	// Each named package's own resolution: rich pulls pygments, httpx
+	// pulls anyio, and both pull sniffio.
+	own := map[string][]runner.Resolved{
+		"rich":  {{Name: "pygments", Version: "2.18.0"}, {Name: "rich", Version: "13.9.4"}, {Name: "sniffio", Version: "1.3.1"}},
+		"httpx": {{Name: "anyio", Version: "4.7.0"}, {Name: "httpx", Version: "0.28.1"}, {Name: "sniffio", Version: "1.3.1"}},
+	}
+	f.uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+		req := string(in.Requirements)
+		for name, set := range own {
+			if req == name+"=="+set[slices.IndexFunc(set, func(r runner.Resolved) bool { return r.Name == name })].Version+"\n" {
+				return set
+			}
+		}
+		return []runner.Resolved{{Name: "anyio", Version: "4.7.0"}, {Name: "demo", Version: "1.0"}, {Name: "httpx", Version: "0.28.1"}, {Name: "pygments", Version: "2.18.0"}, {Name: "rich", Version: "13.9.4"}, {Name: "sniffio", Version: "1.3.1"}}
+	}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"rich", "13.9.4"}, {"httpx", "0.28.1"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r PipResult
+	if err := json.Unmarshal(info.PipResult, &r); err != nil || r.Add == nil {
+		t.Fatalf("pip-result.json holds no add: %s", info.PipResult)
+	}
+	review := PipReviewOf(r, nil)
+	want := []archive.ReviewAdded{
+		{Name: "httpx", Version: "0.28.1"}, {Name: "rich", Version: "13.9.4"},
+		{Name: "anyio", Version: "4.7.0", Via: "httpx"}, {Name: "pygments", Version: "2.18.0", Via: "rich"}, {Name: "sniffio", Version: "1.3.1", Via: "rich"},
+	}
+	if !reflect.DeepEqual(review.Added, want) {
+		t.Fatalf("added = %+v, want %+v", review.Added, want)
+	}
+	if err := archive.CheckReview(review, archive.Pip); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+	set := sealSigned(t, f, p, info.ID, review, Pin{"anyio", "4.7.0"}, Pin{"demo", "1.0"}, Pin{"httpx", "0.28.1"}, Pin{"pygments", "2.18.0"}, Pin{"rich", "13.9.4"}, Pin{"sniffio", "1.3.1"})
+	for _, hidden := range []string{"anyio", "pygments", "sniffio"} {
+		if _, ok := set.Versions[hidden]; ok {
+			t.Errorf("versions = %v, want no %s pinned", set.Versions, hidden)
+		}
+	}
+	if set.Versions["httpx"] != "0.28.1" || set.Versions["rich"] != "13.9.4" {
+		t.Errorf("versions = %v, want httpx and rich pinned by the add", set.Versions)
+	}
+}
+
+func TestNPMAddSignsAPackageNoProbeHoldsAsHiddenUnderTheFirstNamedPackage(t *testing.T) {
+	f, p := reactShop(t)
+	// Only the combined resolve, which holds zod and tiny together,
+	// brings stray: no probe of one added package holds it.
+	f.pnpm.both = map[[2]string][]string{{"tiny@2.0.5", "zod@3.23.8"}: {"stray@1.0.0"}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}, {"tiny", "2.0.5"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r Result
+	if err := json.Unmarshal(info.Result, &r); err != nil || r.Add == nil {
+		t.Fatalf("result.json holds no add: %s", info.Result)
+	}
+	i := slices.IndexFunc(r.Add.Packages, func(a AddedPackage) bool { return a.Name == "stray" })
+	if i < 0 || r.Add.Packages[i].Via != "zod" {
+		t.Fatalf("add = %+v, want stray brought via zod, the first package the add names", r.Add.Packages)
+	}
+	for name, sel := range map[string]map[string][]string{
+		"both taken": {"zod": {"3.23.8"}, "tiny": {"2.0.5"}},
+		"zod out":    {"tiny": {"2.0.5"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			review := ReviewOf(r, request(sel), nil)
+			for _, a := range review.Added {
+				if a.Name == "stray" && a.Via == "" {
+					t.Errorf("added = %+v, want stray never signed as named", review.Added)
+				}
+				if a.Name == "stray" && len(sel["zod"]) == 0 {
+					t.Errorf("added = %+v, want stray left out with zod", review.Added)
+				}
+			}
+			set := sealSigned(t, f, p, info.ID, review, Pin{"stray", "1.0.0"}, Pin{"tiny", "2.0.5"}, Pin{"zod", "3.23.8"})
+			if _, ok := set.Versions["stray"]; ok {
+				t.Errorf("versions = %v, want no stray pinned", set.Versions)
+			}
+		})
+	}
 }
 
 func TestNPMAddSignsAndPinsAPackageTheProjectResolvedBeforeAtTheSameVersion(t *testing.T) {
