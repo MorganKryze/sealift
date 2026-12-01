@@ -14,6 +14,7 @@ import (
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/npm"
 	"github.com/MorganKryze/sealift/rank"
 )
@@ -1348,4 +1349,131 @@ func TestCheckReasonsRefusesAHeldCVEWithNoFixInASelectedTreeUnderRefuse(t *testi
 	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.AskReason}
 	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), refuse),
 		[]string{"review.cveWithoutFix is refuse: zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and cannot cross"})
+}
+
+// bothAddedSelected selects both packages addReviewResult adds, with the
+// reasons they need.
+func bothAddedSelected() ExportRequest {
+	return request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}},
+		cveReason("Drag handles only.", "react-beautiful-dnd"),
+		peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+}
+
+func TestReviewOfSignsEachPackageTheAddBringsWithTheOneThatBringsAHiddenOne(t *testing.T) {
+	r, req := addReviewResult(), bothAddedSelected()
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	want := []archive.ReviewAdded{
+		{Name: "react-beautiful-dnd", Version: "13.1.1"},
+		{Name: "zod", Version: "3.23.8"},
+		{Name: "css-box-model", Version: "1.2.1", Via: "react-beautiful-dnd"},
+	}
+	if !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want %+v", got.Added, want)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsEachPeerConflictCarriedWithItsReason(t *testing.T) {
+	got := ReviewOf(addReviewResult(), bothAddedSelected(), nil)
+	want := []archive.ReviewPeer{{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."}}
+	if !reflect.DeepEqual(got.Peers, want) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, want)
+	}
+}
+
+func TestReviewOfSignsNoneOfARemovedPackageAndWhatOnlyItBrings(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"zod": {"3.23.8"}})
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}}; !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want zod alone: react-beautiful-dnd and css-box-model left with it", got.Added)
+	}
+	if len(got.Peers) != 0 {
+		t.Errorf("peers = %+v, want none once react-beautiful-dnd is out", got.Peers)
+	}
+}
+
+func TestAddedOfKeepsAHiddenPackageAMoveBringsWhileTheMoveIsTaken(t *testing.T) {
+	add := &AddResult{Packages: []AddedPackage{
+		{Name: "zod", Version: "3.23.8"},
+		{Name: "scheduler", Version: "0.25.0", Via: "react-dom"},
+	}}
+	got := addedOf(add, map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.0.0"}})
+	if len(got) != 2 || got[1].Via != "react-dom" {
+		t.Errorf("added = %+v, want scheduler under the move", got)
+	}
+	if got := addedOf(add, map[string][]string{"zod": {"3.23.8"}}); len(got) != 1 {
+		t.Errorf("added = %+v, want zod alone once the move is out", got)
+	}
+}
+
+// signedAdd writes the manifest of an add's export named project and
+// returns it as the import reads it.
+func signedAdd(t *testing.T, project string) (report.Manifest, []byte) {
+	t.Helper()
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Project.Name = project
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = bothAddedSelected()
+	if err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+		t.Fatalf("writeManifest = %v, want the add's review signed", err)
+	}
+	data := readFile(t, filepath.Join(exportDir, "manifest.json"))
+	var m report.Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil {
+		t.Fatal("the manifest carries no review")
+	}
+	if err := archive.CheckReview(*m.Review, archive.NPM); err != nil {
+		t.Fatalf("the import would keep the signed review out: %v", err)
+	}
+	return m, data
+}
+
+func TestExportSignsTheCrossingsNameAsTheReviewsProjectForAddOnly(t *testing.T) {
+	m, _ := signedAdd(t, "react-beautiful-dnd +1")
+	if m.Review.Project != "react-beautiful-dnd +1" || len(m.Review.Added) != 3 {
+		t.Errorf("review = %+v, want the crossing's name and the three packages", m.Review)
+	}
+}
+
+func TestExportOfAnAddKeepsTheManifestsFormatVersion(t *testing.T) {
+	_, data := signedAdd(t, "zod")
+	var m struct {
+		FormatVersion int `json:"formatVersion"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil || m.FormatVersion != 2 {
+		t.Errorf("formatVersion = %d (%v), want 2 as an update's", m.FormatVersion, err)
+	}
+}
+
+func TestReviewOfWritesNoListIntoAnUpdatesReview(t *testing.T) {
+	r := Result{Dependencies: []DependencyResult{{
+		Name: "widgets", Current: "1.0.0", Best: "1.1.0", CVEs: []CVE{},
+		Candidates: []Candidate{{Version: "1.1.0", CVEs: []CVE{}}},
+	}}}
+	data, err := json.Marshal(ReviewOf(r, request(map[string][]string{"widgets": {"1.1.0"}}), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"added"`) || strings.Contains(string(data), `"peers"`) {
+		t.Errorf("an update's review = %s, want no added and no peers key", data)
+	}
 }

@@ -746,3 +746,180 @@ func TestAReviewWithoutPeersWritesNoKey(t *testing.T) {
 		}
 	}
 }
+
+// addsDoc is a review that carries an add's lists, with names and
+// versions valid in npm and pip alike.
+func addsDoc() map[string]any {
+	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+	review["added"] = []any{
+		map[string]any{"name": "react-beautiful-dnd", "version": "13.1.1"},
+		map[string]any{"name": "zod", "version": "3.23.8"},
+		map[string]any{"name": "css-box-model", "version": "1.2.1", "via": "react-beautiful-dnd"},
+		map[string]any{"name": "tiny-invariant", "version": "1.3.3", "via": "react-dom"},
+	}
+	review["peers"] = []any{
+		map[string]any{"dependency": "react-beautiful-dnd", "version": "13.1.1", "peer": "react", "range": "^16.8.5 || ^17.0.0 || ^18.0.0", "projectVersion": "19.1.0", "reason": "Runs on react 19 in our tests."},
+	}
+	return review
+}
+
+func TestKeepsTheReviewOfAManifestWhoseReviewCarriesAnAddsLists(t *testing.T) {
+	for eco, got := range parseBoth(t, addsDoc()) {
+		if got.review == nil || got.problem != "" {
+			t.Errorf("%s: the review was kept out: %q", eco, got.problem)
+		}
+	}
+}
+
+var wantAdded = []ReviewAdded{
+	{Name: "react-beautiful-dnd", Version: "13.1.1"},
+	{Name: "zod", Version: "3.23.8"},
+	{Name: "css-box-model", Version: "1.2.1", Via: "react-beautiful-dnd"},
+	{Name: "tiny-invariant", Version: "1.3.3", Via: "react-dom"},
+}
+
+func TestReadsThePackagesAnAddBringsAndItsPeerConflicts(t *testing.T) {
+	for eco, got := range parseBoth(t, addsDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		if !reflect.DeepEqual(got.review.Added, wantAdded) {
+			t.Errorf("%s: added = %+v, want %+v", eco, got.review.Added, wantAdded)
+		}
+		if !reflect.DeepEqual(got.review.Peers, wantPeers[:1]) {
+			t.Errorf("%s: peers = %+v, want %+v", eco, got.review.Peers, wantPeers[:1])
+		}
+	}
+	r := wantReview("react-dom", "18.3.1", "19.1.0")
+	r.Added, r.Peers = wantAdded, wantPeers[:1]
+	for _, eco := range []Ecosystem{NPM, Pip} {
+		if err := CheckReview(*r, eco); err != nil {
+			t.Errorf("CheckReview(%s) refused the lists the import keeps: %v", eco, err)
+		}
+	}
+}
+
+// assertKeptOut reads review through both ecosystems and wants it kept out
+// with problem, which repeats no value marked "owned".
+func assertKeptOut(t *testing.T, review map[string]any, problem string) {
+	t.Helper()
+	for eco, got := range parseBoth(t, review) {
+		if got.review != nil || got.problem != problem {
+			t.Errorf("%s: review = %+v, problem = %q, want it kept out with %q", eco, got.review, got.problem, problem)
+		}
+		if strings.Contains(got.problem, "owned") {
+			t.Errorf("%s: problem %q repeats the value", eco, got.problem)
+		}
+	}
+}
+
+func TestKeepsOutAReviewWhoseAddedListNamesAVersionTheEcosystemRefuses(t *testing.T) {
+	tests := []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem string
+	}{
+		{"an inexact version", func(r map[string]any) { entryOf(r, "added", 3)["version"] = ">=1-owned" }, "review.added[3].version is not an exact version"},
+		{"no version", func(r map[string]any) { delete(entryOf(r, "added", 3), "version") }, "review.added[3].version is missing"},
+		{"a bad package name", func(r map[string]any) { entryOf(r, "added", 1)["name"] = "../owned" }, "review.added[1].name is not a valid package name"},
+		{"no name", func(r map[string]any) { delete(entryOf(r, "added", 0), "name") }, "review.added[0].name is missing"},
+		{"a via that is no package name", func(r map[string]any) { entryOf(r, "added", 2)["via"] = "../owned" }, "review.added[2].via is not a valid package name"},
+		{"a list of the wrong type", func(r map[string]any) { r["added"] = "owned" }, "review.added has the wrong type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := addsDoc()
+			tt.edit(review)
+			assertKeptOut(t, review, tt.problem)
+		})
+	}
+}
+
+func TestKeepsOutAPeerRangeOrReasonPastItsBoundOrWithAControlCharacter(t *testing.T) {
+	review := addsDoc()
+	entryOf(review, "peers", 0)["range"] = strings.Repeat("1", maxRangeBytes)
+	for eco, got := range parseBoth(t, review) {
+		if got.review == nil {
+			t.Errorf("%s: a range of %d bytes kept the review out: %s", eco, maxRangeBytes, got.problem)
+		}
+	}
+	tests := []struct {
+		name    string
+		edit    func(peer map[string]any)
+		problem string
+	}{
+		{"a range past its bound", func(p map[string]any) { p["range"] = "owned" + strings.Repeat("1", maxRangeBytes-4) }, "review.peers[0].range is longer than 256 bytes"},
+		{"a range with a control character", func(p map[string]any) { p["range"] = "^18\x07owned" }, "review.peers[0].range holds a control or unprintable character"},
+		{"a reason past its bound", func(p map[string]any) { p["reason"] = "owned" + strings.Repeat("a", MaxReasonRunes-4) }, "review.peers[0].reason is longer than 300 characters"},
+		{"a reason with a control character", func(p map[string]any) { p["reason"] = "owned\x1b[2J" }, "review.peers[0].reason holds a control, line-separating, bidirectional or format character"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := addsDoc()
+			tt.edit(entryOf(review, "peers", 0))
+			assertKeptOut(t, review, tt.problem)
+		})
+	}
+}
+
+func TestKeepsOutAHiddenPackageWhoseViaNamesNoAddedPackage(t *testing.T) {
+	for name, via := range map[string]string{
+		"a package the add does not hold":     "lodash",
+		"a hidden package of the list":        "css-box-model",
+		"a dependency the review keeps alone": "kept-owned",
+	} {
+		t.Run(name, func(t *testing.T) {
+			review := addsDoc()
+			review["kept"] = []any{map[string]any{"name": "kept-owned", "version": "1.0.0", "jump": "2.0.0"}}
+			entryOf(review, "added", 2)["via"] = via
+			assertKeptOut(t, review, "review.added[2].via names no added package")
+		})
+	}
+}
+
+// The bound holds within the manifest's own cap, and the reader stops on it
+// before it reads a single entry: each entry here breaks a rule, so a
+// reader that checked entries first would name that entry instead.
+func TestHoldsAtMost100000EntriesInEachList(t *testing.T) {
+	for list, entry := range map[string]map[string]any{
+		"added": {"name": "a", "version": "1.0.0", "via": "b"},
+		"peers": {"dependency": "a", "version": "1.0.0", "peer": "b", "range": "1", "projectVersion": "2.0.0"},
+	} {
+		t.Run(list, func(t *testing.T) {
+			doc := manifestDoc()
+			review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+			review[list] = repeated(entry, maxReviewEntries+1)
+			doc["review"] = review
+			data := encode(t, doc)
+			if len(data) > MaxManifestSize {
+				t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
+			}
+			start := time.Now()
+			m, err := ParseManifest(data)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("reading 100,001 entries took %v, want under 10s", took)
+			}
+			if err != nil {
+				t.Fatalf("ParseManifest refused the manifest: %v", err)
+			}
+			if want := "review." + list + " holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
+				t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
+			}
+		})
+	}
+}
+
+func TestReadsAReviewWithoutTheListsAsBefore(t *testing.T) {
+	for eco, got := range parseBoth(t, reviewDoc("react-dom", "18.3.1", "19.1.0")) {
+		if want := wantReview("react-dom", "18.3.1", "19.1.0"); !reflect.DeepEqual(got.review, want) {
+			t.Errorf("%s: review = %+v (%q), want %+v", eco, got.review, got.problem, want)
+		}
+	}
+	data, err := json.Marshal(wantReview("react-dom", "18.3.1", "19.1.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"added"`) || strings.Contains(string(data), `"peers"`) {
+		t.Errorf("a review without the lists writes them: %s", data)
+	}
+}

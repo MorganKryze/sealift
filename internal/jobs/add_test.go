@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
@@ -1422,5 +1423,110 @@ func TestSetAppliesTwoAddsOfTheSameSecondInTheirIDOrder(t *testing.T) {
 	}
 	if !set.Resolved["chalk@5.3.0"] || set.Resolved["zod@3.23.8"] {
 		t.Errorf("resolved = %v, want the second add's lockfile", set.Resolved)
+	}
+}
+
+// addExportRun seals an add of zod and chalk, chalk bringing ansi-styles,
+// with react moved to 19.0.0, for selection, and returns the archive's
+// bytes and the manifest the import reads.
+func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.Manifest) {
+	t.Helper()
+	h := newTestHarness(t)
+	h.extra = map[string][]byte{}
+	pkgs := map[string][]npm.LockPackage{}
+	for _, c := range []struct{ dep, name, version string }{
+		{"zod@3.23.8", "zod", "3.23.8"}, {"chalk@5.3.0", "chalk", "5.3.0"}, {"chalk@5.3.0", "ansi-styles", "6.2.1"}, {"react@19.0.0", "react", "19.0.0"},
+	} {
+		body := makeTarball(t, tarFile{"package/package.json", fmt.Sprintf(`{"name":%q,"version":%q}`, c.name, c.version)})
+		h.extra[fmt.Sprintf("/%s/-/%s-%s.tgz", c.name, c.name, c.version)] = body
+		pkgs[c.dep] = append(pkgs[c.dep], npm.LockPackage{Name: c.name, Version: c.version, Integrity: sriOf(body)})
+	}
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20261201T080000Z")
+	h.buildAnalysis(analysisDir)
+	for dep, list := range pkgs {
+		writeLockfile(t, filepath.Join(analysisDir, "candidates", dep, "pnpm-lock.yaml"), list...)
+	}
+	candidate := func(name, current, version string) DependencyResult {
+		return DependencyResult{Name: name, Current: current, Best: version, CVEs: []CVE{}, Candidates: []Candidate{{Version: version, CVEs: []CVE{}, Key: true, Resolved: true}}}
+	}
+	react := candidate("react", "18.3.1", "19.0.0")
+	react.Jump, react.Best = "19.0.0", ""
+	exportDir := filepath.Join(t.TempDir(), "exports", "20261201T090000Z.tmp")
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Project.Name = "zod +1"
+	exp.Analysis.Result = Result{
+		Dependencies: []DependencyResult{candidate("zod", "", "3.23.8"), candidate("chalk", "", "5.3.0"), react},
+		Add: &AddResult{Packages: []AddedPackage{
+			{Name: "zod", Version: "3.23.8"}, {Name: "chalk", Version: "5.3.0"}, {Name: "ansi-styles", Version: "6.2.1", Via: "chalk"},
+		}, Peers: []PeerConflict{}},
+	}
+	exp.Request = request(selection, jumpReason("drei needs react 19.", "react"))
+	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
+		t.Fatalf("CheckReasons = %q, want the add sealed", problems)
+	}
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	data := readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz"))
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, m
+}
+
+func TestAddExportPacksTheAddedTreesAndTheMovesAndNothingTheAddRemoved(t *testing.T) {
+	data, m := addExportRun(t, map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}})
+	var names []string
+	for _, k := range exportArchiveKeys(readArchive(t, data)) {
+		if strings.HasSuffix(k, ".tgz") {
+			names = append(names, filepath.Base(k))
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"react-19.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: chalk and ansi-styles left with chalk", names, want)
+	}
+	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) {
+		t.Errorf("review = %+v (%q), want zod alone in added", m.Review, m.ReviewProblem)
+	}
+}
+
+func TestAddExportSealsTheSameAddTwiceToTheSameSHA256(t *testing.T) {
+	selection := map[string][]string{"zod": {"3.23.8"}, "chalk": {"5.3.0"}, "react": {"19.0.0"}}
+	first, m1 := addExportRun(t, selection)
+	second, m2 := addExportRun(t, selection)
+	if sha256.Sum256(first) != sha256.Sum256(second) || m1.Archive.SHA256 != m2.Archive.SHA256 {
+		t.Errorf("two seals of the same add gave %s and %s", m1.Archive.SHA256, m2.Archive.SHA256)
+	}
+	if m1.Review == nil || len(m1.Review.Added) != 3 {
+		t.Errorf("review = %+v, want the three packages the add brings", m1.Review)
+	}
+}
+
+func TestQueueExportRefusesASelectionOutsideTheAdd(t *testing.T) {
+	f, p := reactShop(t)
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID,
+		Packages: []Pin{{"drei", "10.0.0"}, {"three", "0.160.0"}},
+		Moves:    []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}})
+	for name, sel := range map[string]map[string][]string{
+		"a move's current version":         {"drei": {"10.0.0"}, "react": {"18.3.1"}},
+		"an added package's empty version": {"drei": {""}, "three": {"0.160.0"}},
+		"a package the project held":       {"drei": {"10.0.0"}, "lodash": {"4.17.21"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.svc.QueueExport(p.ID, info.ID, ExportRequest{Selection: sel})
+			var invalid *ErrInvalidSelection
+			if !errors.As(err, &invalid) || len(invalid.Bad) != 1 {
+				t.Fatalf("QueueExport = %v, want one bad entry in an invalid selection", err)
+			}
+		})
+	}
+	r := resultOf(t, info)
+	if err := addSelectionProblem(r, map[string][]string{"drei": {"10.0.0"}, "three": {"0.160.0"}, "react": {"19.0.0"}, "react-dom": {"19.0.0"}}); err != nil {
+		t.Errorf("addSelectionProblem = %v, want the add's packages and moves accepted", err)
+	}
+	if err := addSelectionProblem(r, map[string][]string{"react": {"18.3.1"}}); err == nil || !strings.Contains(err.Error(), "react@18.3.1") {
+		t.Errorf("addSelectionProblem = %v, want react@18.3.1 named", err)
 	}
 }

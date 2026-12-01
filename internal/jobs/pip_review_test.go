@@ -348,3 +348,53 @@ func TestPipReviewOfClearsBlankFixingVersions(t *testing.T) {
 		t.Errorf("left = %+v, want %+v", got.Left, want)
 	}
 }
+
+// pipAddResult is a pip add of httpx, which brings anyio, to a set that
+// held urllib3 with a CVE no version fixes, yanked on the index.
+func pipAddResult() PipResult {
+	return PipResult{
+		Target: store.DefaultPipTarget, Files: []string{"requirements.txt"}, Blocking: []PipBlocking{}, Warnings: []string{},
+		Packages: []PipPackage{
+			{Name: "anyio", Version: "4.7.0", CVEs: []PipFinding{}},
+			{Name: "httpx", Version: "0.28.1", CVEs: []PipFinding{{ID: "CVE-2099-0007", Severity: "HIGH", FixedVersions: []string{}}}},
+			{Name: "urllib3", Version: "1.26.0", CVEs: []PipFinding{{ID: "CVE-2099-0001", Severity: "HIGH", FixedVersions: []string{}}}, Yanked: &PipYanked{Reason: "broken wheel"}},
+		},
+		Add: &AddResult{
+			Packages: []AddedPackage{
+				{Name: "httpx", Version: "0.28.1"},
+				{Name: "anyio", Version: "4.7.0", Via: "HTTPX"},
+			},
+			Peers: []PeerConflict{}, Unchanged: 1,
+		},
+	}
+}
+
+func TestPipReviewOfSignsThePackagesAPipAddBrings(t *testing.T) {
+	r := pipAddResult()
+	reasons := []Reason{pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx")}
+	got := PipReviewOf(r, reasons)
+	want := []archive.ReviewAdded{{Name: "httpx", Version: "0.28.1"}, {Name: "anyio", Version: "4.7.0", Via: "httpx"}}
+	if !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want %+v", got.Added, want)
+	}
+	if err := archive.CheckReview(got, archive.Pip); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+	if got := PipReviewOf(pipReviewResult(), pipReviewReasons()); got.Added != nil {
+		t.Errorf("an update's review signs added = %+v, want none", got.Added)
+	}
+}
+
+func TestCheckPipReasonsAsksReasonsOnlyForWhatAPipAddBrings(t *testing.T) {
+	r := pipAddResult()
+	if got, want := CheckPipReasons(r, nil), []string{"httpx 0.28.1 keeps CVE-2099-0007, which no version fixes, and needs a reason"}; !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q: urllib3 was the project's before the add", got, want)
+	}
+	reasons := []Reason{
+		pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx"),
+		pipReason(YankedReason, "Pinned by the vendor.", "urllib3"),
+	}
+	if got, want := CheckPipReasons(r, reasons), []string{"reason 2 (yanked) covers nothing the set needs: urllib3 needs no such reason"}; !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+}

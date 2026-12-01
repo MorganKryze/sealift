@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -423,7 +424,8 @@ func andList(items []string) string {
 // ReviewOf is the review a manifest signs for a request whose reasons
 // CheckReasons accepts. projected is the estimate summary.md prints, nil
 // when the project scan could not be read. An add's review reads the same
-// asks as CheckReasons (addAsked) and signs each peer conflict it carries.
+// asks as CheckReasons (addAsked), and signs the packages the add brings
+// and each peer conflict it carries.
 // The review names no person: the import attaches who brought the archive
 // in.
 func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Review {
@@ -451,6 +453,9 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 	if projected != nil {
 		after := [5]int(*projected)
 		review.CVEs.After = &after
+	}
+	if r.Add != nil {
+		review.Added = addedOf(r.Add, addSelection(r, req.Selection))
 	}
 	jumpAt := map[string]int{}
 	for _, a := range asks {
@@ -518,6 +523,22 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		}
 	}
 	return review
+}
+
+// addSelection is sel with each package the add names and sel leaves
+// out under its name with no version, so addedOf tells it from a hidden
+// package.
+func addSelection(r Result, sel map[string][]string) map[string][]string {
+	out := maps.Clone(sel)
+	if out == nil {
+		out = map[string][]string{}
+	}
+	for _, d := range r.Dependencies {
+		if _, ok := out[d.Name]; !ok && d.Current == "" {
+			out[d.Name] = nil
+		}
+	}
+	return out
 }
 
 // maxFixedInBytes is the import's bound on a review's text fields.

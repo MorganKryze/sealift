@@ -28,6 +28,7 @@ const (
 	carriedCVE    = "cve"
 	carriedJump   = "jump"
 	carriedYanked = "yanked"
+	carriedPeer   = "peer"
 )
 
 // Kept is what an import kept of the signed review, at the first attempt
@@ -41,13 +42,23 @@ type Kept struct {
 }
 
 // Carried is one thing the review carries with a reason: the CVEs of one
-// dependency and version, a jump, or a yanked release.
+// dependency and version, a jump, a yanked release, or a peer conflict an
+// add carries, whose Peer names the peer.
 type Carried struct {
-	Kind    string   `json:"kind"` // cve, jump or yanked
-	Subject string   `json:"subject"`
-	IDs     []string `json:"ids,omitempty"`
-	Moves   int      `json:"moves,omitempty"`
-	Reason  string   `json:"reason"`
+	Kind    string       `json:"kind"` // cve, jump or yanked
+	Subject string       `json:"subject"`
+	IDs     []string     `json:"ids,omitempty"`
+	Moves   int          `json:"moves,omitempty"`
+	Reason  string       `json:"reason"`
+	Peer    *CarriedPeer `json:"peer,omitempty"`
+}
+
+// CarriedPeer is the peer of a carried peer conflict: its name, the range
+// the package accepts and the version the project holds outside it.
+type CarriedPeer struct {
+	Name           string `json:"name"`
+	Range          string `json:"range"`
+	ProjectVersion string `json:"projectVersion"`
 }
 
 // errKept stops Keep's update once the import keeps a review.
@@ -144,7 +155,7 @@ func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 
 // carriedOf lists what r carries with a reason, in the review's order: the
 // CVEs of each dependency and version under one reason, each jump with the
-// number of packages it moves, each yanked release.
+// number of packages it moves, each yanked release, each peer conflict.
 func carriedOf(r *archive.Review) []Carried {
 	out := []Carried{}
 	if r == nil {
@@ -177,6 +188,12 @@ func carriedOf(r *archive.Review) []Carried {
 	}
 	for _, y := range r.Yanked {
 		out = append(out, Carried{Kind: carriedYanked, Subject: y.Dependency + "@" + y.Version, Reason: y.Reason})
+	}
+	for _, p := range r.Peers {
+		out = append(out, Carried{
+			Kind: carriedPeer, Subject: p.Dependency + "@" + p.Version, Reason: p.Reason,
+			Peer: &CarriedPeer{Name: p.Peer, Range: p.Range, ProjectVersion: p.ProjectVersion},
+		})
 	}
 	return out
 }

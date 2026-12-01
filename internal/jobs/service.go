@@ -330,6 +330,11 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 	if bad := ValidateSelection(result, req.Selection); len(bad) > 0 {
 		return store.ExportInfo{}, &ErrInvalidSelection{Bad: bad}
 	}
+	if result.Add != nil {
+		if err := addSelectionProblem(result, req.Selection); err != nil {
+			return store.ExportInfo{}, err
+		}
+	}
 	if !req.IncludeProject && !selectsAnyVersion(req.Selection) {
 		return store.ExportInfo{}, ErrNothingToExport
 	}

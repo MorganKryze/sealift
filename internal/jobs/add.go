@@ -15,6 +15,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
@@ -1311,4 +1312,48 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	}
 	result.Packages = append(result.Packages, hidden...)
 	return result
+}
+
+// addedOf lists what an add's selection signs: each package the add names
+// at the version selected, and each hidden one whose via is still taken.
+// A package left out takes the hidden ones it brings with it. A hidden
+// package another taken package also brings still leaves with it: the add
+// records one via per package.
+func addedOf(add *AddResult, selection map[string][]string) []archive.ReviewAdded {
+	var out []archive.ReviewAdded
+	for _, p := range add.Packages {
+		versions, named := selection[p.Name]
+		switch {
+		case p.Via != "" && len(selection[p.Via]) == 0:
+		case p.Via == "" && named && !slices.Contains(versions, p.Version):
+		default:
+			out = append(out, archive.ReviewAdded{Name: p.Name, Version: p.Version, Via: p.Via})
+		}
+	}
+	return out
+}
+
+// addSelectionProblem refuses a selection of an add that names a package
+// the add neither brings nor moves, or a version its analysis did not
+// take: a move's current version and an added package's empty one are
+// the project's, and an add's export never packs the project.
+func addSelectionProblem(r Result, sel map[string][]string) error {
+	taken := map[string]bool{}
+	for _, d := range r.Dependencies {
+		for _, c := range d.Candidates {
+			taken[d.Name+"@"+c.Version] = true
+		}
+	}
+	var bad []string
+	for _, name := range sortedKeys(sel) {
+		for _, v := range sel[name] {
+			if !taken[name+"@"+v] {
+				bad = append(bad, name+"@"+v)
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return &ErrInvalidSelection{Bad: bad}
+	}
+	return nil
 }

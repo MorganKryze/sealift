@@ -828,9 +828,14 @@ func (e *Export) writeFindingsCSV() error {
 			continue
 		}
 		current := currentVersionOf(e.Analysis.Result, name)
-		currentKeys, err := e.lockfileKeys(platform, name, current)
-		if err != nil {
-			return err
+		// An add resolves only the versions it takes, so its current
+		// versions have no lockfile: each finding reads as the selection's.
+		var currentKeys []string
+		if e.Analysis.Result.Add == nil {
+			currentKeys, err = e.lockfileKeys(platform, name, current)
+			if err != nil {
+				return err
+			}
 		}
 		for _, version := range versions {
 			selectedKeys, err := e.lockfileKeys(platform, name, version)

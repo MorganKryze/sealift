@@ -363,3 +363,54 @@ func TestKeepsOutAReviewLargerThanItsBound(t *testing.T) {
 		t.Error("the log repeats the review's value")
 	}
 }
+
+// addReview is signedReview with an add's lists.
+func addReview() *archive.Review {
+	r := signedReview()
+	r.Added = []archive.ReviewAdded{
+		{Name: "httpx", Version: "0.28.1"},
+		{Name: "anyio", Version: "4.7.0", Via: "httpx"},
+	}
+	r.Peers = []archive.ReviewPeer{{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."}}
+	return r
+}
+
+func TestKeepsACarriedPeerConflictWithItsReason(t *testing.T) {
+	got := carriedOf(addReview())
+	want := Carried{
+		Kind: "peer", Subject: "react-beautiful-dnd@13.1.1",
+		Peer:   &CarriedPeer{Name: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0"},
+		Reason: "Runs on react 19 in our tests.",
+	}
+	if len(got) != 6 || !reflect.DeepEqual(got[5], want) {
+		t.Errorf("carried\n%+v\nwant the five items, then %+v", got, want)
+	}
+	data, err := json.Marshal(got[0])
+	if err != nil || strings.Contains(string(data), `"peer"`) {
+		t.Errorf("a carried CVE = %s (%v), want no peer key", data, err)
+	}
+}
+
+func TestKeepsAnAddsListsWithTheReviewOnce(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, addReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	n := nextAttempt(t, s, imp)
+	other := addReview()
+	other.Added = other.Added[:1]
+	if err := s.Keep("alice", imp.ID, n, other, ""); err != nil {
+		t.Fatal(err)
+	}
+	review, err := s.KeptReview("alice", imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := addReview(); review == nil || !reflect.DeepEqual(review.Added, want.Added) || !reflect.DeepEqual(review.Peers, want.Peers) {
+		t.Errorf("kept review %+v, want the first attempt's lists", review)
+	}
+	if kept := readKept(t, s, imp); len(kept.Carried) != 6 || kept.Carried[5].Kind != "peer" {
+		t.Errorf("kept %+v, want the peer conflict among six carried items", kept)
+	}
+}
