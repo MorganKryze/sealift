@@ -32,6 +32,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - A refused add, export or review check no longer starts its reason with `jobs: `.
 - Check in Add to a project stops a package the project already holds with `<name> is already in the project. Update moves it.`, where Analyse used to fail on it.
 - An analysis stopped by a server restart says once that your package.json or requirements files are kept.
+- Review of an add shows one Remove button for a package that two refusals name.
 
 ## [0.8.0] - 2026-11-27
 
