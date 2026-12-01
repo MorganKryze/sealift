@@ -1511,42 +1511,20 @@ func TestPipAddOfSeveralPackagesSignsEachHiddenOneWithTheNamedPackageThatPullsIt
 	}
 }
 
-func TestNPMAddSignsAPackageNoProbeHoldsAsHiddenUnderTheFirstNamedPackage(t *testing.T) {
+func TestNPMAddRecordsNothingOnlyTheCombinedResolvePlaces(t *testing.T) {
 	f, p := reactShop(t)
 	// Only the combined resolve, which holds zod and tiny together,
-	// brings stray: no probe of one added package holds it.
+	// brings stray: no probe of one added package holds it, and each
+	// probe is closed, so no export ships it.
 	f.pnpm.both = map[[2]string][]string{{"tiny@2.0.5", "zod@3.23.8"}: {"stray@1.0.0"}}
 	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}, {"tiny", "2.0.5"}}})
-	if info.State != store.Done {
-		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	r := resultOf(t, info)
+	if slices.ContainsFunc(r.Add.Packages, func(a AddedPackage) bool { return a.Name == "stray" }) {
+		t.Errorf("add = %+v, want stray unrecorded", r.Add.Packages)
 	}
-	var r Result
-	if err := json.Unmarshal(info.Result, &r); err != nil || r.Add == nil {
-		t.Fatalf("result.json holds no add: %s", info.Result)
-	}
-	i := slices.IndexFunc(r.Add.Packages, func(a AddedPackage) bool { return a.Name == "stray" })
-	if i < 0 || r.Add.Packages[i].Via != "zod" {
-		t.Fatalf("add = %+v, want stray brought via zod, the first package the add names", r.Add.Packages)
-	}
-	for name, sel := range map[string]map[string][]string{
-		"both taken": {"zod": {"3.23.8"}, "tiny": {"2.0.5"}},
-		"zod out":    {"tiny": {"2.0.5"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			review := ReviewOf(r, request(sel), nil)
-			for _, a := range review.Added {
-				if a.Name == "stray" && a.Via == "" {
-					t.Errorf("added = %+v, want stray never signed as named", review.Added)
-				}
-				if a.Name == "stray" && len(sel["zod"]) == 0 {
-					t.Errorf("added = %+v, want stray left out with zod", review.Added)
-				}
-			}
-			set := sealSigned(t, f, p, info.ID, review, Pin{"stray", "1.0.0"}, Pin{"tiny", "2.0.5"}, Pin{"zod", "3.23.8"})
-			if _, ok := set.Versions["stray"]; ok {
-				t.Errorf("versions = %v, want no stray pinned", set.Versions)
-			}
-		})
+	added := ReviewOf(r, request(map[string][]string{"zod": {"3.23.8"}, "tiny": {"2.0.5"}}), nil).Added
+	if slices.ContainsFunc(added, func(a archive.ReviewAdded) bool { return a.Name == "stray" }) {
+		t.Errorf("added = %+v, want stray unsigned", added)
 	}
 }
 
@@ -1922,8 +1900,9 @@ func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.
 	return data, m
 }
 
-// addExport builds an add's export: zod, and stray that only the
-// combined resolve places, via zod; chalk with ansi-styles; react's move.
+// addExport builds an add's export: zod; chalk with ansi-styles; react's
+// move with scheduler and loose-envify; and stray, which only the
+// combined resolve places, so no probe ships it.
 func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
 	t.Helper()
 	h := newTestHarness(t)
@@ -1931,7 +1910,7 @@ func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
 	pkgs := map[string][]npm.LockPackage{}
 	for _, c := range []struct{ dep, name, version string }{
 		{"zod@3.23.8", "zod", "3.23.8"}, {"chalk@5.3.0", "chalk", "5.3.0"}, {"chalk@5.3.0", "ansi-styles", "6.2.1"}, {"react@19.0.0", "react", "19.0.0"},
-		{"combined", "stray", "1.0.0"},
+		{"react@19.0.0", "scheduler", "0.25.0"}, {"react@19.0.0", "loose-envify", "1.4.0"}, {"combined", "stray", "1.0.0"},
 	} {
 		body := makeTarball(t, tarFile{"package/package.json", fmt.Sprintf(`{"name":%q,"version":%q}`, c.name, c.version)})
 		h.extra[fmt.Sprintf("/%s/-/%s-%s.tgz", c.name, c.name, c.version)] = body
@@ -1962,8 +1941,8 @@ func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
 		Dependencies: []DependencyResult{candidate("zod", "", "3.23.8"), candidate("chalk", "", "5.3.0"), react},
 		Add: &AddResult{Packages: []AddedPackage{
 			{Name: "zod", Version: "3.23.8"}, {Name: "chalk", Version: "5.3.0"}, {Name: "ansi-styles", Version: "6.2.1", Via: "chalk"},
-			{Name: "stray", Version: "1.0.0", Via: "zod"},
-		}, Peers: []PeerConflict{}},
+			{Name: "scheduler", Version: "0.25.0", Via: "react", Vias: []string{"react"}}, {Name: "loose-envify", Version: "1.4.0", Via: "react", Vias: []string{"react"}},
+		}, Moved: []AddedPackage{{Name: "react", Version: "19.0.0", Via: "react", Vias: []string{"react"}}}, Peers: []PeerConflict{}},
 	}
 	exp.Request = request(selection)
 	if len(selection["react"]) > 0 {
@@ -2017,28 +1996,40 @@ func TestAddExportPacksTheAddedTreesAndTheMovesAndNothingTheAddRemoved(t *testin
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"react-19.0.0.tgz", "stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
-		t.Errorf("archive holds %v, want %v: stray, which only the combined resolve places, with zod; chalk and ansi-styles left with chalk", names, want)
+	if want := []string{"loose-envify-1.4.0.tgz", "react-19.0.0.tgz", "scheduler-0.25.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: the taken probes alone, so neither chalk's tree nor stray, which only the combined resolve places", names, want)
 	}
-	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) {
-		t.Errorf("review = %+v (%q), want zod and stray alone in added", m.Review, m.ReviewProblem)
+	want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "scheduler", Version: "0.25.0", Via: "react"}, {Name: "loose-envify", Version: "1.4.0", Via: "react"}}
+	if m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) || len(m.Review.Jumps) != 1 {
+		t.Errorf("review = %+v (%q), want zod named, the taken move's tree under react and react itself as its jump", m.Review, m.ReviewProblem)
 	}
 }
 
-func TestAddExportShipsAndSignsNoneOfAMoveTheSelectionLeavesOut(t *testing.T) {
+func TestAddExportShipsALeftOutMovesVersionATakenProbeHoldsSignedUnderIt(t *testing.T) {
 	exp, exportDir := addExport(t, map[string][]string{"zod": {"3.23.8"}})
-	// zod's probe holds the moved react as its peer, and what react 19
-	// brings; the add records that under react, which stays behind.
+	// zod's probe holds the moved react as its peer, with scheduler; only
+	// react's own probe holds loose-envify.
 	probe := filepath.Join(exp.Analysis.Dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml")
 	held, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, probe))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeLockfile(t, probe, append(held, npm.LockPackage{Name: "react", Version: "19.0.0", Integrity: "sha512-AAAA"}, npm.LockPackage{Name: "scheduler", Version: "0.25.0", Integrity: "sha512-AAAA"})...)
-	exp.Analysis.Result.Add.Packages = append(exp.Analysis.Result.Add.Packages, AddedPackage{Name: "scheduler", Version: "0.25.0", Via: "react"})
-	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	moved, err := npm.ParseLockfile(strings.NewReader(string(readFile(t, filepath.Join(exp.Analysis.Dir, "candidates", "react@19.0.0", "pnpm-lock.yaml")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved = slices.DeleteFunc(moved, func(p npm.LockPackage) bool { return p.Name == "loose-envify" })
+	writeLockfile(t, probe, append(held, moved...)...)
+	a := exp.Analysis.Result.Add
+	a.Moved[0].Vias = []string{"react", "zod"}
+	a.Moved[0].CVEs = []CVE{{ID: "CVE-2026-51", Severity: "HIGH", Package: "react@19.0.0"}}
+	a.Packages[3].Vias = []string{"react", "zod"}
+	if got := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); !slices.Contains(got, "zod 3.23.8 keeps CVE-2026-51, which no version fixes, and needs a reason") {
+		t.Errorf("problems = %q, want react 19.0.0's CVE asked on zod", got)
+	}
+	exp.Request.Reasons = append(exp.Request.Reasons, cveReason("react 19.0.0 is the peer zod needs.", "zod"))
 	if err := exp.Run(context.Background(), noopEmit); err != nil {
-		t.Fatalf("Run: %v, want a selection that leaves the move out sealed", err)
+		t.Fatalf("Run: %v, want zod's probe shipped whole", err)
 	}
 	var names []string
 	for _, k := range exportArchiveKeys(readArchive(t, readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz")))) {
@@ -2047,15 +2038,16 @@ func TestAddExportShipsAndSignsNoneOfAMoveTheSelectionLeavesOut(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
-		t.Errorf("archive holds %v, want %v: react and what it brings stay with the move", names, want)
+	if want := []string{"react-19.0.0.tgz", "scheduler-0.25.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: zod's probe whole, loose-envify left with the move", names, want)
 	}
 	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) || len(m.Review.Jumps) != 0 {
-		t.Errorf("review = %+v, want zod and stray alone, no jump", m.Review)
+	want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "scheduler", Version: "0.25.0", Via: "zod"}, {Name: "react", Version: "19.0.0", Via: "zod"}}
+	if m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) || len(m.Review.Jumps) != 0 {
+		t.Errorf("review = %+v, want react and scheduler signed under zod, no jump", m.Review)
 	}
 }
 
@@ -2066,8 +2058,8 @@ func TestAddExportSealsTheSameAddTwiceToTheSameSHA256(t *testing.T) {
 	if sha256.Sum256(first) != sha256.Sum256(second) || m1.Archive.SHA256 != m2.Archive.SHA256 {
 		t.Errorf("two seals of the same add gave %s and %s", m1.Archive.SHA256, m2.Archive.SHA256)
 	}
-	if m1.Review == nil || len(m1.Review.Added) != 4 {
-		t.Errorf("review = %+v, want the four packages the add brings", m1.Review)
+	if m1.Review == nil || len(m1.Review.Added) != 5 {
+		t.Errorf("review = %+v, want the five packages the add brings besides the move", m1.Review)
 	}
 }
 
@@ -2153,7 +2145,7 @@ func TestAddExportShipsAPackageATakenProbeSharesWithALeftOutOne(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"ansi-styles-6.2.1.tgz", "stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+	if want := []string{"ansi-styles-6.2.1.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
 		t.Errorf("archive holds %v, want %v: zod installs offline", names, want)
 	}
 	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
@@ -2162,5 +2154,42 @@ func TestAddExportShipsAPackageATakenProbeSharesWithALeftOutOne(t *testing.T) {
 	}
 	if m.Review == nil || !slices.Contains(m.Review.Added, archive.ReviewAdded{Name: "ansi-styles", Version: "6.2.1", Via: "zod"}) {
 		t.Errorf("review = %+v, want ansi-styles signed under zod", m.Review)
+	}
+}
+
+func TestAddSignsALeftOutMovesVersionATakenProbeHoldsUnderItAndAsksItsCVE(t *testing.T) {
+	f, p := reactShop(t)
+	f.pnpm.trees["zod@3.23.8"] = []string{"react@19.0.0", "scheduler@0.25.0"}
+	f.pnpm.trees["react@19.0.0"] = []string{"scheduler@0.25.0", "js-tokens@4.0.0"}
+	f.trivy.db = map[string][]fakeFinding{
+		"react@19.0.0":     {{id: "CVE-2026-51", severity: "HIGH"}},
+		"scheduler@0.25.0": {{id: "CVE-2026-52", severity: "HIGH"}},
+	}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}}, Moves: []Pin{{"react", "19.0.0"}}})
+	r := resultOf(t, info)
+
+	req := request(map[string][]string{"zod": {"3.23.8"}})
+	added := ReviewOf(r, req, nil).Added
+	for _, want := range []archive.ReviewAdded{{Name: "react", Version: "19.0.0", Via: "zod"}, {Name: "scheduler", Version: "0.25.0", Via: "zod"}} {
+		if !slices.Contains(added, want) {
+			t.Errorf("added = %+v, want %+v", added, want)
+		}
+	}
+	if slices.ContainsFunc(added, func(a archive.ReviewAdded) bool { return a.Name == "js-tokens" }) {
+		t.Errorf("added = %+v, want js-tokens, which only the left-out move's probe holds, unsigned", added)
+	}
+	if got, want := CheckReasons(r, req, askReasons()), "zod 3.23.8 keeps CVE-2026-51 and CVE-2026-52, which no version fixes, and needs a reason"; !slices.Contains(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+
+	taken := request(map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}}, jumpReason("zod needs react 19.", "react"))
+	added = ReviewOf(r, taken, nil).Added
+	if slices.ContainsFunc(added, func(a archive.ReviewAdded) bool { return a.Name == "react" }) {
+		t.Errorf("added = %+v, want the taken move signed as its jump, not as an added package", added)
+	}
+	for _, want := range []archive.ReviewAdded{{Name: "scheduler", Version: "0.25.0", Via: "react"}, {Name: "js-tokens", Version: "4.0.0", Via: "react"}} {
+		if !slices.Contains(added, want) {
+			t.Errorf("added = %+v, want %+v: a taken move comes first", added, want)
+		}
 	}
 }

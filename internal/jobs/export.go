@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -261,25 +260,17 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 				emitFailedStep(emit, "package-list", time.Since(start), err)
 				return nil, err
 			}
-			if e.Analysis.Result.Add != nil {
-				lock = slices.DeleteFunc(lock, leftOut(e.Analysis.Result, e.Request.Selection))
-			}
 			add(lock)
 		}
 	}
-	if a := e.Analysis.Result.Add; a != nil {
-		// The combined resolve may place a package no probe holds; the
-		// review signs it, so the archive ships it.
-		lock, err := e.combinedLockfile()
-		if err != nil {
+	if e.Analysis.Result.Add != nil {
+		// Each probe is closed, so an add ships its taken probes alone;
+		// findings.csv still compares with the combined resolve, so an
+		// analysis without one stops here, before any download.
+		if _, err := e.combinedLockfile(); err != nil {
 			emitFailedStep(emit, "package-list", time.Since(start), err)
 			return nil, err
 		}
-		signed := map[string]bool{}
-		for _, p := range addedOf(a, e.Request.Selection) {
-			signed[p.Name+"@"+p.Version] = true
-		}
-		add(slices.DeleteFunc(lock, func(p npm.LockPackage) bool { return !signed[p.Key()] }))
 	}
 	if e.Request.IncludeProject {
 		lock, err := e.readLockfile(filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml"))
@@ -753,11 +744,15 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 		}
 	}
 	if len(unshipped) > 0 {
-		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship: the analysis has no combined resolve that places it; analyse the project again", strings.Join(unshipped, ", "))
+		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship: no probe the selection takes holds it; analyse the project again", strings.Join(unshipped, ", "))
 	}
 	if add := e.Analysis.Result.Add; add != nil {
-		if unsigned := unsignedNew(add, review.Added, shipped); len(unsigned) > 0 {
-			return fmt.Errorf("jobs: the archive ships %s, which the add brings and the review does not sign", strings.Join(unsigned, ", "))
+		projectKeys, err := e.projectKeys()
+		if err != nil {
+			return err
+		}
+		if unsigned := unsignedNew(projectKeys, e.Request.Selection, review.Added, shipped); len(unsigned) > 0 {
+			return fmt.Errorf("jobs: the archive ships %s, which the project did not hold and the review does not sign", strings.Join(unsigned, ", "))
 		}
 	}
 	if e.Review.CVEWithoutFix == policy.Refuse {
@@ -802,49 +797,25 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 	return nil
 }
 
-// leftOut reports a probe's package that an add's selection leaves out:
-// one the add brings that the selection does not sign, or a moved
-// version the selection does not take. An added package's probe holds a
-// move as its peer with what the move brings; with the move left out,
-// the export ships and signs neither.
-func leftOut(r Result, selection map[string][]string) func(npm.LockPackage) bool {
-	brought, signed, moved := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, p := range r.Add.Packages {
-		brought[p.Name+"@"+p.Version] = true
+// unsignedNew is each shipped name@version that is neither the
+// project's, nor a version the selection takes, nor signed: the
+// selection signs a named package or a move's jump itself.
+func unsignedNew(projectKeys []string, selection map[string][]string, signed []archive.ReviewAdded, shipped []shippedPackage) []string {
+	known := map[string]bool{}
+	for _, key := range projectKeys {
+		known[key] = true
 	}
-	for _, p := range addedOf(r.Add, selection) {
-		signed[p.Name+"@"+p.Version] = true
-	}
-	for _, d := range r.Dependencies {
-		if d.Current == "" {
-			continue
+	for name, versions := range selection {
+		for _, v := range versions {
+			known[name+"@"+v] = true
 		}
-		for _, c := range d.Candidates {
-			if c.Version != d.Current && !slices.Contains(selection[d.Name], c.Version) {
-				moved[d.Name+"@"+c.Version] = true
-			}
-		}
-	}
-	return func(p npm.LockPackage) bool {
-		key := p.Key()
-		return brought[key] && !signed[key] || moved[key]
-	}
-}
-
-// unsignedNew is each shipped name@version the add records as new that
-// signed lacks. A package the add does not record is the project's or a
-// move's, which the review signs as an update or a jump.
-func unsignedNew(add *AddResult, signed []archive.ReviewAdded, shipped []shippedPackage) []string {
-	isNew, isSigned := map[string]bool{}, map[string]bool{}
-	for _, p := range add.Packages {
-		isNew[p.Name+"@"+p.Version] = true
 	}
 	for _, a := range signed {
-		isSigned[a.Name+"@"+a.Version] = true
+		known[a.Name+"@"+a.Version] = true
 	}
 	var out []string
 	for _, s := range shipped {
-		if key := s.Name + "@" + s.Version; isNew[key] && !isSigned[key] {
+		if key := s.Name + "@" + s.Version; !known[key] {
 			out = append(out, key)
 		}
 	}
@@ -907,18 +878,12 @@ func (e *Export) writeFindingsCSV() error {
 	// have no candidate lockfile: each compares with what the project
 	// held, its own lockfile and scan, none for an add with no project.
 	var held, combined []string
-	var drop func(npm.LockPackage) bool
-	signedVia := map[string]string{}
-	if a := e.Analysis.Result.Add; a != nil {
+	if e.Analysis.Result.Add != nil {
 		if held, findings, err = e.heldFindings(platform, findings); err != nil {
 			return err
 		}
 		if combined, err = e.combinedKeys(platform); err != nil {
 			return err
-		}
-		drop = leftOut(e.Analysis.Result, e.Request.Selection)
-		for _, p := range addedOf(a, e.Request.Selection) {
-			signedVia[p.Name+"@"+p.Version] = p.Via
 		}
 	}
 	ix := rank.NewIndex(findings)
@@ -932,24 +897,17 @@ func (e *Export) writeFindingsCSV() error {
 		current := currentVersionOf(e.Analysis.Result, name)
 		var currentKeys []string
 		if e.Analysis.Result.Add == nil {
-			currentKeys, err = e.lockfileKeys(platform, name, current, nil)
+			currentKeys, err = e.lockfileKeys(platform, name, current)
 			if err != nil {
 				return err
 			}
 		}
 		for _, version := range versions {
-			selectedKeys, err := e.lockfileKeys(platform, name, version, drop)
+			selectedKeys, err := e.lockfileKeys(platform, name, version)
 			if err != nil {
 				return err
 			}
 			if e.Analysis.Result.Add != nil {
-				// What ships with name: its probe as the package list
-				// filters it, and the combined keys signed via name.
-				for _, key := range combined {
-					if via, ok := signedVia[key]; ok && via == name && !slices.Contains(selectedKeys, key) {
-						selectedKeys = append(selectedKeys, key)
-					}
-				}
 				currentKeys = heldIn(held, combined, selectedKeys, name, current)
 			}
 			deps = append(deps, report.DependencyResolution{
@@ -1021,6 +979,24 @@ func (e *Export) combinedKeys(platform npm.Platform) ([]string, error) {
 	return keys, nil
 }
 
+// projectKeys reads the keys of an add's before-lockfile, none for an
+// add with no project.
+func (e *Export) projectKeys() ([]string, error) {
+	path := filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	pkgs, err := e.readLockfile(path)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(pkgs))
+	for i, p := range pkgs {
+		keys[i] = p.Key()
+	}
+	return keys, nil
+}
+
 // heldFindings reads an add's before-lockfile and its scan: the keys
 // the project held and findings with the held packages' own added, each
 // package scanned once. An add with no
@@ -1061,13 +1037,10 @@ func (e *Export) heldFindings(platform npm.Platform, findings []rank.Finding) ([
 
 // lockfileKeys reads the platform's keys of a candidate's lockfile,
 // without each package drop reports.
-func (e *Export) lockfileKeys(platform npm.Platform, name, version string, drop func(npm.LockPackage) bool) ([]string, error) {
+func (e *Export) lockfileKeys(platform npm.Platform, name, version string) ([]string, error) {
 	pkgs, err := e.readLockfile(e.candidateLockfilePath(name, version))
 	if err != nil {
 		return nil, err
-	}
-	if drop != nil {
-		pkgs = slices.DeleteFunc(pkgs, drop)
 	}
 	keys := make([]string, 0, len(pkgs))
 	for _, p := range platform.Filter(pkgs) {

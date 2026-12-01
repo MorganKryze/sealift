@@ -2230,8 +2230,8 @@ func TestExportRefusesASignedAddedPackageItDoesNotShipWithTheCauseAndRemedy(t *t
 		jumpReason("We move to react 19.", "react-dom"),
 		peerReason("React follows in the next release.", "react-dom"))
 	err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
-	if err == nil || !strings.Contains(err.Error(), "combined resolve") || !strings.Contains(err.Error(), "analyse the project again") {
-		t.Errorf("writeManifest = %v, want the missing combined resolve named with its remedy", err)
+	if err == nil || !strings.Contains(err.Error(), "no probe the selection takes holds it") || !strings.Contains(err.Error(), "analyse the project again") {
+		t.Errorf("writeManifest = %v, want the cause named with its remedy", err)
 	}
 }
 
@@ -2255,6 +2255,24 @@ func TestExportRefusesToShipANewPackageItsReviewDoesNotSign(t *testing.T) {
 	}
 }
 
+func TestExportRefusesToShipANewPackageTheAddNeverRecorded(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	shipped := append(shippedAdded(exp), shippedPackage{LockPackage: npm.LockPackage{Name: "unrecorded", Version: "1.0.0"}})
+	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "unrecorded@1.0.0") {
+		t.Errorf("writeManifest = %v, want unrecorded@1.0.0 refused: shipped, new and unsigned", err)
+	}
+}
+
 func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
 	h := newTestHarness(t)
 	dir := filepath.Join(t.TempDir(), "analyses", "20261201T080000Z")
@@ -2262,7 +2280,8 @@ func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
 		return npm.LockPackage{Name: name, Version: version, Integrity: sriOf([]byte(name + version))}
 	}
 	// zod's probe holds the react move it peers on, which the selection
-	// leaves out; only the combined resolve places stray, signed via zod.
+	// leaves out, so react ships with zod; only the combined resolve
+	// places stray, which no probe ships.
 	writeLockfile(t, filepath.Join(dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("react", "19.0.0"))
 	writeLockfile(t, filepath.Join(dir, "combined", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("stray", "1.0.0"))
 	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), pkg("react", "18.3.1"))
@@ -2294,10 +2313,10 @@ func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
 		t.Fatalf("writeFindingsCSV: %v", err)
 	}
 	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
-	if !strings.Contains(got, "zod,,3.23.8,stray,1.0.0,CVE-STRAY,low,introduced") {
-		t.Errorf("findings.csv lacks stray's CVE on zod:\n%s", got)
+	if !strings.Contains(got, "zod,,3.23.8,react,19.0.0,CVE-REACT,high,introduced") {
+		t.Errorf("findings.csv lacks the CVE of react, which zod's probe ships:\n%s", got)
 	}
-	if strings.Contains(got, "CVE-REACT") {
-		t.Errorf("findings.csv lists the left-out move's CVE:\n%s", got)
+	if strings.Contains(got, "CVE-STRAY") {
+		t.Errorf("findings.csv lists stray, which no probe ships:\n%s", got)
 	}
 }

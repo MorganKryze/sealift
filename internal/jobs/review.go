@@ -166,14 +166,14 @@ func addAsked(r Result, req ExportRequest) []asked {
 	return out
 }
 
-// hiddenCVEs is what the scans find on the packages selection ships via
-// name that the probe's own scan, seen, missed: the combined resolve may
-// place a package the probe never held, and a package another probe
-// took first ships with name once that one is left out.
+// hiddenCVEs is what the probe scans find on the packages selection
+// signs under name that name's own probe scan, seen, missed: a package
+// another probe took first, or a left-out move's version, ships with
+// name once that one is left out.
 func hiddenCVEs(add *AddResult, selection map[string][]string, name string, seen []CVE) []CVE {
 	var out []CVE
-	for _, p := range add.Packages {
-		if via, ok := viaOf(p, selection); !ok || via != name {
+	for _, p := range signedOf(add, selection) {
+		if p.Via != name {
 			continue
 		}
 		for _, c := range p.CVEs {
