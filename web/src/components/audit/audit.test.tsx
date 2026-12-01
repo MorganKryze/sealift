@@ -191,6 +191,18 @@ describe("the audit", () => {
     expect(screen.queryByText(REASON_CVE)).toBeNull()
   })
 
+  it("shows an opened peer conflict's range and reason as text", async () => {
+    const evil = "<img src=x onerror=alert(1)><b>bold</b>"
+    const peer = { kind: "peer" as const, subject: "legacy-grid@2.0.0", reason: evil, peer: { name: "react", range: `<i>${evil}</i>`, projectVersion: "19.1.0" } }
+    answer = () => json(audit([{ ...WEB, review: { ...WEB.review, carried: [peer] } }]))
+    await open("/audit?month=2026-11")
+    fireEvent.click(await screen.findByRole("button", { name: "1 peer conflict" }))
+    const items = rowOf("web-portal").nextElementSibling as HTMLElement
+    expect(items.querySelector("img, b, i")).toBeNull()
+    expect(within(items).getByText(`peer conflict · react <i>${evil}</i>, project 19.1.0`)).toBeInTheDocument()
+    expect(within(items).getByText(evil)).toBeInTheDocument()
+  })
+
   it("ends a row's opened items with how many more the report lists", async () => {
     answer = () => json(audit([{ ...WEB, review: { ...WEB.review, carriedMore: 70 } }]))
     await open("/audit?month=2026-11")
