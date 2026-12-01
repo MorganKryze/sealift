@@ -111,7 +111,8 @@ type AddResult struct {
 	Peers     []PeerConflict `json:"peers"`
 	Unchanged int            `json:"unchanged"`
 	// Held lists the name@version of each package the project held before
-	// the add that a CVE of the add names, at most maxHeld. A reason check
+	// the add that a CVE of the add names (npm) or that the set keeps
+	// (pip), at most maxHeld. A reason check
 	// exempts a CVE only on one of them, so an analysis written before the
 	// list asks a reason for every CVE.
 	Held []string `json:"held,omitempty"`
@@ -1311,8 +1312,10 @@ func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
 
 // addResult lists what a pip add brings: its packages, even one its
 // latest crossing already resolved at the same version, since the add
-// pins it, then each package of the set its latest crossing did not
-// hold. A hidden package names the first named package whose own
+// pins it, then each package of the set the project did not hold at
+// that version, a package it moves included. Held records the
+// name@version of each one it did hold, the only ones a reason check
+// exempts. A hidden package names the first named package whose own
 // resolution holds it, or the first named package when none is known.
 func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	result := &AddResult{Packages: []AddedPackage{}, Peers: []PeerConflict{}}
@@ -1328,11 +1331,12 @@ func (r *pipRun) addResult(packages []PipPackage) *AddResult {
 	for _, p := range packages {
 		key := p.Name + "@" + p.Version
 		if !added[p.Name] {
-			if r.before.Resolved[key] {
+			pinned, ok := r.before.Versions[p.Name]
+			if r.before.Resolved[key] || ok && pip.SameVersion(pinned, p.Version) {
 				result.Unchanged++
-				continue
-			}
-			if _, held := r.before.Versions[p.Name]; held {
+				if len(result.Held) < maxHeld {
+					result.Held = append(result.Held, key)
+				}
 				continue
 			}
 		}

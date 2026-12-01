@@ -1226,6 +1226,45 @@ func TestPipAddSignsAndPinsAPackageTheProjectResolvedBeforeAtTheSameVersion(t *t
 	}
 }
 
+func TestPipAddSignsAndAsksReasonsForAPackageTheProjectHeldAtAnotherVersion(t *testing.T) {
+	wheel := func(name string) []pipFile { return []pipFile{{name: name + "-py3-none-any.whl", upload: oldDate}} }
+	index := &fakeIndex{files: wheel("requests-2.32.3"), pages: map[string][]pipFile{
+		"httpx": wheel("httpx-0.28.1"), "urllib3": append(wheel("urllib3-1.26.0"), wheel("urllib3-2.2.0")...),
+	}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("requests==2.32.3\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	pipCrossing(t, p, "20260401T100000Z", nil, "requests@2.32.3", "urllib3@1.26.0")
+	// The add's resolution moves the project's urllib3 to 2.2.0, whose
+	// CVE no version fixes.
+	f.uv.set = []runner.Resolved{{Name: "httpx", Version: "0.28.1"}, {Name: "requests", Version: "2.32.3"}, {Name: "urllib3", Version: "2.2.0"}}
+	f.trivy.db = map[string][]fakeFinding{"urllib3@2.2.0": {{id: "CVE-2099-0042", severity: "CRITICAL"}}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"httpx", "0.28.1"}}})
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r PipResult
+	if err := json.Unmarshal(info.PipResult, &r); err != nil || r.Add == nil {
+		t.Fatalf("pip-result.json holds no add: %s", info.PipResult)
+	}
+	if got := CheckPipReasons(r, nil); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "urllib3 2.2.0 keeps CVE-2099-0042") }) {
+		t.Errorf("problems = %q, want urllib3 2.2.0's CVE to ask a reason: the project held 1.26.0", got)
+	}
+	review := PipReviewOf(r, nil)
+	if want := []archive.ReviewAdded{{Name: "httpx", Version: "0.28.1"}, {Name: "urllib3", Version: "2.2.0", Via: "httpx"}}; !reflect.DeepEqual(review.Added, want) {
+		t.Errorf("added = %+v, want %+v", review.Added, want)
+	}
+	if review.Unchanged != 1 || r.Add.Unchanged != 1 {
+		t.Errorf("unchanged = %d and %d, want 1: only requests 2.32.3 was the project's", review.Unchanged, r.Add.Unchanged)
+	}
+	if want := []string{"requests@2.32.3"}; !slices.Equal(r.Add.Held, want) {
+		t.Errorf("held = %q, want %q", r.Add.Held, want)
+	}
+}
+
 // sealSigned replaces p's exports with one of analysisID that ships pins
 // and signs review, and returns the project's set that reads it.
 func sealSigned(t *testing.T, f *treeFixture, p store.Project, analysisID string, review archive.Review, pins ...Pin) Set {

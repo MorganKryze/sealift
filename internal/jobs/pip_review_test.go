@@ -365,8 +365,20 @@ func pipAddResult() PipResult {
 				{Name: "httpx", Version: "0.28.1"},
 				{Name: "anyio", Version: "4.7.0", Via: "HTTPX"},
 			},
-			Peers: []PeerConflict{}, Unchanged: 1,
+			Peers: []PeerConflict{}, Unchanged: 1, Held: []string{"urllib3@1.26.0"},
 		},
+	}
+}
+
+func TestCheckPipReasonsAsksForAPackageAPipAddNeitherBringsNorHeld(t *testing.T) {
+	r := pipAddResult()
+	r.Add.Held = []string{"urllib3@1.25.0"}
+	got := CheckPipReasons(r, nil)
+	if !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "urllib3 1.26.0 keeps CVE-2099-0001") }) {
+		t.Errorf("problems = %q, want urllib3 1.26.0's CVE to ask a reason: the project held another version", got)
+	}
+	if PipReviewOf(r, nil).Unchanged != 0 {
+		t.Errorf("unchanged counts urllib3, want only a held name@version counted")
 	}
 }
 

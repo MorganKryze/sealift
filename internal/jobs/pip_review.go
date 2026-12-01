@@ -26,17 +26,18 @@ type pipAsk struct {
 }
 
 func pipAsksOf(r PipResult) []pipAsk {
-	var brought map[string]bool
+	// Held only at a name@version the project held: a package the add
+	// moves, or one an analysis recorded no held list for, asks.
+	held := map[string]bool{}
 	if r.Add != nil {
-		brought = map[string]bool{}
-		for _, p := range r.Add.Packages {
-			brought[pip.Normalize(p.Name)+"@"+p.Version] = true
+		for _, key := range r.Add.Held {
+			held[key] = true
 		}
 	}
 	out := make([]pipAsk, 0, len(r.Packages))
 	for _, p := range r.Packages {
 		a := pipAsk{pkg: p, jump: p.Previous != nil && p.Previous.MajorJump, yanked: p.Yanked != nil}
-		a.held = brought != nil && !brought[pip.Normalize(p.Name)+"@"+p.Version]
+		a.held = held[pip.Normalize(p.Name)+"@"+p.Version]
 		for _, c := range p.CVEs {
 			if pipWithoutFix(c) && !slices.Contains(a.noFix, c.ID) {
 				a.noFix = append(a.noFix, c.ID)
