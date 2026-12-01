@@ -659,6 +659,45 @@ func TestUpdateWarnsOfACrossingWhoseExportManifestIsDamaged(t *testing.T) {
 	}
 }
 
+func TestUpdateWarnsOfACrossingWhoseExportManifestCannotBeRead(t *testing.T) {
+	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
+	dir := filepath.Join(p.Dir, "exports", "20260402T100000Z")
+	if err := os.Remove(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"done","analysisId":"20260402T100000Z"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v, want the unreadable crossing skipped", err)
+	}
+	if _, ok := set.Versions["zod"]; ok {
+		t.Errorf("versions = %v, want zod left out", set.Versions)
+	}
+	if !slices.Contains(set.warnings(), want) {
+		t.Errorf("warnings = %q, want %q", set.warnings(), want)
+	}
+}
+
+func TestSetReadsWhatAnNpmProjectHoldsFromItsLatestDoneExportOnly(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", nil, "lodash@4.17.21", "react@18.3.1")
+	crossing(t, p, "20260403T100000Z", &Add{Packages: zod()}, "lodash@4.17.21", "react@18.3.1", "zod@3.23.8")
+	if err := os.WriteFile(filepath.Join(p.Dir, "exports", "20260403T100000Z", "status.json"), []byte(`{"state":"failed","analysisId":"20260403T100000Z"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if !set.Resolved["react@18.3.1"] || set.Resolved["zod@3.23.8"] {
+		t.Errorf("resolved = %v, want the done crossing's: a failed export never crossed", set.Resolved)
+	}
+}
+
 // updateOf queues an update of p and waits for it to end.
 func updateOf(t *testing.T, f *treeFixture, p store.Project) store.AnalysisInfo {
 	t.Helper()
