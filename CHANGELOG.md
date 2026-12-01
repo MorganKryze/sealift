@@ -30,6 +30,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - A release image stamps its own version in each export's manifest and on the import report. The 0.8.0 image read `dev`. `sealift version` prints the version, and the release build checks it on both platforms before it publishes the chart.
 - The signed review of an npm add to a project counts as unchanged the project's packages the add leaves as they were, the figure Review shows. It signed 0.
 - A refused add, export or review check no longer starts its reason with `jobs: `.
+- Check in Add to a project stops a package the project already holds with `<name> is already in the project. Update moves it.`, where Analyse used to fail on it.
 
 ## [0.8.0] - 2026-11-27
 
