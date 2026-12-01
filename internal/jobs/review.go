@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/MorganKryze/sealift/archive"
@@ -149,6 +150,7 @@ func addAsked(r Result, req ExportRequest) []asked {
 				}
 			}
 			a.held = append(a.held, h)
+			a.kept, a.keptCVEs = v, h.cves
 			for _, p := range r.Add.Peers {
 				if p.Dependency == d.Name && p.Version == v {
 					a.peers = append(a.peers, p)
@@ -415,10 +417,15 @@ func andList(items []string) string {
 
 // ReviewOf is the review a manifest signs for a request whose reasons
 // CheckReasons accepts. projected is the estimate summary.md prints, nil
-// when the project scan could not be read. The review names no person: the
-// import attaches who brought the archive in.
+// when the project scan could not be read. An add's review reads the same
+// asks as CheckReasons (addAsked) and signs each peer conflict it carries.
+// The review names no person: the import attaches who brought the archive
+// in.
 func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Review {
 	asks := askedOf(r, req)
+	if r.Add != nil {
+		asks = addAsked(r, req)
+	}
 	reasons := req.Reasons
 	covered, _ := cover(r, asks, reasons)
 	reasonFor := func(kind ReasonKind, name string) (int, string) {
@@ -445,7 +452,10 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		d := a.dep
 		version, cves := a.kept, a.keptCVEs
 
-		if len(a.jumps) > 0 {
+		switch {
+		case d.Current == "":
+			// An added package has no line to leave, keep or move within.
+		case len(a.jumps) > 0:
 			i, text := reasonFor(MajorJumpReason, d.Name)
 			// A family moves as one jump per reason given for it; a lone
 			// dependency is a jump of its own.
@@ -462,7 +472,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 			for _, v := range a.jumps {
 				review.Jumps[at].Packages = append(review.Jumps[at].Packages, archive.ReviewMove{Name: d.Name, From: d.Current, To: v})
 			}
-		} else if d.Jump != "" {
+		case d.Jump != "":
 			review.Kept = append(review.Kept, archive.ReviewKept{Name: d.Name, Version: version, Jump: d.Jump})
 		}
 
@@ -473,7 +483,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 				Fixed: cveCounts(fixedBy(d.CVEs, cves)), Left: cveCounts(cves),
 			})
 		}
-		if !updated && len(a.jumps) == 0 && d.Jump == "" {
+		if d.Current != "" && !updated && len(a.jumps) == 0 && d.Jump == "" {
 			review.Unchanged++
 		}
 
@@ -492,6 +502,14 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 					review.Left = append(review.Left, left)
 				}
 			}
+		}
+
+		_, text = reasonFor(PeerMismatchReason, d.Name)
+		for _, c := range a.peers {
+			review.Peers = append(review.Peers, archive.ReviewPeer{
+				Dependency: c.Dependency, Version: c.Version, Peer: c.Peer,
+				Range: signedRange(c.Range), ProjectVersion: c.ProjectVersion, Reason: text,
+			})
 		}
 	}
 	return review
@@ -516,6 +534,30 @@ func shortFixedIn(fixedIn string) string {
 		cut--
 	}
 	return fixedIn[:cut]
+}
+
+// signedRange fits a peer range to the import's rule on a review's text:
+// a space for each space character, no other unprintable one, and within
+// maxFixedInBytes, cut on a character and marked "..." when longer. The
+// analysis keeps the range it recorded.
+func signedRange(rng string) string {
+	rng = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r):
+			return -1
+		}
+		return r
+	}, rng)
+	if len(rng) <= maxFixedInBytes {
+		return rng
+	}
+	cut := maxFixedInBytes - len("...")
+	for cut > 0 && !utf8.RuneStart(rng[cut]) {
+		cut--
+	}
+	return rng[:cut] + "..."
 }
 
 // fixedBy returns the CVEs of before that none of after carries.

@@ -637,3 +637,112 @@ func TestCheckReviewAcceptsAReviewWithItsDate(t *testing.T) {
 		t.Errorf("a review with no date writes the key: %s", data)
 	}
 }
+
+// peersDoc is a review that carries an add's peer conflicts, with names
+// and versions valid in npm and pip alike.
+func peersDoc() map[string]any {
+	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+	review["peers"] = []any{
+		map[string]any{"dependency": "react-beautiful-dnd", "version": "13.1.1", "peer": "react", "range": "^16.8.5 || ^17.0.0 || ^18.0.0", "projectVersion": "19.1.0", "reason": "Runs on react 19 in our tests."},
+		map[string]any{"dependency": "react-dom", "version": "19.1.0", "peer": "react", "range": "^19.1.0", "projectVersion": "18.3.1", "reason": "React moves with it in the next release."},
+	}
+	return review
+}
+
+var wantPeers = []ReviewPeer{
+	{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."},
+	{Dependency: "react-dom", Version: "19.1.0", Peer: "react", Range: "^19.1.0", ProjectVersion: "18.3.1", Reason: "React moves with it in the next release."},
+}
+
+func TestReadsThePeerConflictsAReviewCarries(t *testing.T) {
+	for eco, got := range parseBoth(t, peersDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		if !reflect.DeepEqual(got.review.Peers, wantPeers) {
+			t.Errorf("%s: peers = %+v, want %+v", eco, got.review.Peers, wantPeers)
+		}
+	}
+	r := wantReview("react-dom", "18.3.1", "19.1.0")
+	r.Peers = wantPeers
+	if err := CheckReview(*r, NPM); err != nil {
+		t.Errorf("CheckReview refused the peer conflicts the import keeps: %v", err)
+	}
+}
+
+func TestAnUnreadablePeerListKeepsTheReviewOut(t *testing.T) {
+	tests := []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem string
+	}{
+		{"a list of the wrong type", func(r map[string]any) { r["peers"] = "owned" }, "review.peers has the wrong type"},
+		{"a bad package name", func(r map[string]any) { entryOf(r, "peers", 0)["dependency"] = "../owned" }, "review.peers[0].dependency is not a valid package name"},
+		{"no package", func(r map[string]any) { delete(entryOf(r, "peers", 1), "dependency") }, "review.peers[1].dependency is missing"},
+		{"an inexact version", func(r map[string]any) { entryOf(r, "peers", 0)["version"] = ">=13-owned" }, "review.peers[0].version is not an exact version"},
+		{"a bad peer name", func(r map[string]any) { entryOf(r, "peers", 1)["peer"] = "../owned" }, "review.peers[1].peer is not a valid package name"},
+		{"an inexact project version", func(r map[string]any) { entryOf(r, "peers", 0)["projectVersion"] = "^19-owned" }, "review.peers[0].projectVersion is not an exact version"},
+		{"a range of 257 bytes", func(r map[string]any) { entryOf(r, "peers", 0)["range"] = "owned" + strings.Repeat("1", 252) }, "review.peers[0].range is longer than 256 bytes"},
+		{"a range with a control character", func(r map[string]any) { entryOf(r, "peers", 1)["range"] = "^18\x1b[31mowned" },
+			"review.peers[1].range holds a control or unprintable character"},
+		{"a range with a bidirectional override", func(r map[string]any) { entryOf(r, "peers", 1)["range"] = "^18\u202eowned" },
+			"review.peers[1].range holds a control or unprintable character"},
+		{"a reason with a line separator", func(r map[string]any) { entryOf(r, "peers", 0)["reason"] = "owned\u2028second line" },
+			"review.peers[0].reason holds a control, line-separating, bidirectional or format character"},
+		{"no reason", func(r map[string]any) { delete(entryOf(r, "peers", 1), "reason") }, "review.peers[1].reason is empty"},
+		{"a reason of 301 characters", func(r map[string]any) { entryOf(r, "peers", 0)["reason"] = "owned" + strings.Repeat("a", 296) },
+			"review.peers[0].reason is longer than 300 characters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := peersDoc()
+			tt.edit(review)
+			for eco, got := range parseBoth(t, review) {
+				if got.review != nil || got.problem != tt.problem {
+					t.Errorf("%s: review = %+v, problem = %q, want it kept out with %q", eco, got.review, got.problem, tt.problem)
+				}
+				if strings.Contains(got.problem, "owned") {
+					t.Errorf("%s: problem %q repeats the value", eco, got.problem)
+				}
+			}
+		})
+	}
+}
+
+// The list's bound holds within the manifest's own cap, and the reader
+// stops on it in bounded time.
+func TestAPeerListPastTheBoundKeepsTheReviewOut(t *testing.T) {
+	doc := manifestDoc()
+	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+	review["peers"] = repeated(map[string]any{"dependency": "a", "version": "1.0.0", "peer": "b", "range": "1", "projectVersion": "2.0.0", "reason": "r"}, maxReviewEntries+1)
+	doc["review"] = review
+	data := encode(t, doc)
+	if len(data) > MaxManifestSize {
+		t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
+	}
+	start := time.Now()
+	m, err := ParseManifest(data)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("reading 100,001 peer conflicts took %v, want under 10s", took)
+	}
+	if err != nil {
+		t.Fatalf("ParseManifest refused the manifest: %v", err)
+	}
+	if want := "review.peers holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
+		t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
+	}
+}
+
+// An update's review carries no peer conflict and keeps the bytes it had
+// before the list existed.
+func TestAReviewWithoutPeersWritesNoKey(t *testing.T) {
+	for _, r := range []*Review{wantReview("express", "4.17.1", "5.1.0"), {Peers: []ReviewPeer{}}} {
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `"peers"`) {
+			t.Errorf("review = %s, holds a peers key", data)
+		}
+	}
+}

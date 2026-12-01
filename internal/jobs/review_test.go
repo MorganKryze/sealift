@@ -1203,3 +1203,121 @@ func TestCheckReasonsReadsAnAddedPackageWithNoCurrentVersionAsNotHeld(t *testing
 	// the project held: it asks nothing.
 	assertProblems(t, CheckReasons(r, request(map[string][]string{}), askReasons()), nil)
 }
+
+// addMoveResult is addReviewResult with react-dom moved from 18.3.1 to
+// 19.1.0, whose peer range asks react 19 while the project holds 18.3.1.
+func addMoveResult() Result {
+	r := addReviewResult()
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react-dom", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0",
+		Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{}}},
+	})
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-dom", Version: "19.1.0", Peer: "react", Range: "^19.1.0", ProjectVersion: "18.3.1"})
+	return r
+}
+
+func TestReviewOfSignsThePeerReasonOfTheOneMoveAnAddTakes(t *testing.T) {
+	r := addMoveResult()
+	req := request(map[string][]string{"react-dom": {"19.1.0"}},
+		jumpReason("Major bump.", "react-dom"),
+		peerReason("  React follows in the next release.  ", "react-dom"))
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	wantPeers := []archive.ReviewPeer{{Dependency: "react-dom", Version: "19.1.0", Peer: "react", Range: "^19.1.0", ProjectVersion: "18.3.1", Reason: "React follows in the next release."}}
+	if !reflect.DeepEqual(got.Peers, wantPeers) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, wantPeers)
+	}
+	wantJumps := []archive.ReviewJump{{Packages: []archive.ReviewMove{{Name: "react-dom", From: "18.3.1", To: "19.1.0"}}, Reason: "Major bump."}}
+	if !reflect.DeepEqual(got.Jumps, wantJumps) {
+		t.Errorf("jumps = %+v, want %+v", got.Jumps, wantJumps)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsOnlyWhatTheAddedPackagesBring(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}},
+		cveReason("Drag handles only.", "react-beautiful-dnd"),
+		peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	// An added package leaves no line: it is no jump, update, kept or
+	// unchanged dependency.
+	if len(got.Jumps) > 0 || len(got.Updates) > 0 || len(got.Kept) > 0 || got.Unchanged != 0 {
+		t.Errorf("jumps = %+v, updates = %+v, kept = %+v, unchanged = %d, want none", got.Jumps, got.Updates, got.Kept, got.Unchanged)
+	}
+	// zod's tree holds minimist 1.2.5, which the project held: the add
+	// signs none of its CVEs.
+	wantLeft := []archive.ReviewCVE{{Dependency: "react-beautiful-dnd", Version: "13.1.1", ID: "CVE-2025-1111", Severity: "HIGH", Package: "css-box-model", Reason: "Drag handles only."}}
+	if !reflect.DeepEqual(got.Left, wantLeft) {
+		t.Errorf("left = %+v, want %+v", got.Left, wantLeft)
+	}
+	wantPeers := []archive.ReviewPeer{{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."}}
+	if !reflect.DeepEqual(got.Peers, wantPeers) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, wantPeers)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsAMoveWithinItsLineAsAnUpdate(t *testing.T) {
+	r := addReviewResult()
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react", Current: "18.2.0", Vector: Vector{}, Best: "18.3.1",
+		CVEs:       []CVE{{ID: "CVE-2025-3333", Severity: "LOW", Package: "react@18.2.0", FixedIn: "18.3.1"}},
+		Candidates: []Candidate{{Version: "18.3.1", CVEs: []CVE{}}},
+	})
+	req := request(map[string][]string{"react": {"18.3.1"}})
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	wantUpdates := []archive.ReviewUpdate{{Name: "react", From: "18.2.0", To: "18.3.1", Fixed: [5]int{0, 0, 0, 1, 0}}}
+	if !reflect.DeepEqual(got.Updates, wantUpdates) {
+		t.Errorf("updates = %+v, want %+v", got.Updates, wantUpdates)
+	}
+	if len(got.Jumps) > 0 || len(got.Peers) > 0 || got.Unchanged != 0 {
+		t.Errorf("jumps = %+v, peers = %+v, unchanged = %d, want none", got.Jumps, got.Peers, got.Unchanged)
+	}
+}
+
+func TestReviewOfFitsAPeerRangeToTheImportsRule(t *testing.T) {
+	long := strings.Repeat("^1.0.0 || ", 25) + "^2.0.0" + "..."
+	for name, tc := range map[string]struct{ rng, want string }{
+		"a range cut by the analysis":  {long, long[:253] + "..."},
+		"a range with no-break spaces": {"^16.8.5\u00a0||\u202f^18.0.0\u2028", "^16.8.5 || ^18.0.0 "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := addReviewResult()
+			r.Add.Peers[0].Range = tc.rng
+			req := request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}},
+				cveReason("Drag handles only.", "react-beautiful-dnd"),
+				peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+			got := ReviewOf(r, req, nil)
+			if len(got.Peers) != 1 || got.Peers[0].Range != tc.want {
+				t.Fatalf("peers = %+v, want the range %q", got.Peers, tc.want)
+			}
+			if err := archive.CheckReview(got, archive.NPM); err != nil {
+				t.Errorf("the import would keep this review out: %v", err)
+			}
+		})
+	}
+}
+
+func TestReviewOfWritesNoPeersIntoAnUpdatesReview(t *testing.T) {
+	sel, reasons := reviewSelection()
+	data, err := json.Marshal(ReviewOf(reviewResult(), request(sel, reasons...), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"peers"`) {
+		t.Errorf("review = %s, holds a peers key", data)
+	}
+}
