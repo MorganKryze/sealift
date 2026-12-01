@@ -164,3 +164,44 @@ func TestLookupPackageKeepsTheContractsVersion1(t *testing.T) {
 		t.Error("api/openapi.yaml has no POST /lookups")
 	}
 }
+
+func TestLookupPackageAnswersTheTreeInTheContractsFields(t *testing.T) {
+	fixed := true
+	l := jobs.Lookup{Name: "drei", Version: "10.0.0", Ecosystem: store.NPM, State: jobs.LookupFound, Tree: &jobs.Tree{
+		Total:       3,
+		Hidden:      []jobs.AddedPackage{{Name: "tiny", Version: "2.0.0", Via: "drei", Publisher: jobs.Publisher{State: "named", Name: "tiny-author"}, CVEs: []jobs.CVE{}}},
+		CVEs:        []jobs.CVE{{ID: "CVE-2026-1", Severity: "HIGH", Package: "tiny@2.0.0", FixedIn: "2.0.5", FixPublished: &fixed}},
+		CVEDatabase: "2026-05-31T06:00:00Z",
+		Peers:       []jobs.PeerConflict{{Dependency: "drei", Version: "10.0.0", Peer: "react", Range: "^19.0.0", ProjectVersion: "18.3.1", Accepting: "9.1.0"}},
+		Missing:     []jobs.MissingPeer{{Peer: "three", Range: ">=0.150.0", AskedBy: []string{"drei"}}},
+	}}
+	raw, err := json.Marshal(LookupPackage200JSONResponse(lookupToAPI(l)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Tree *struct {
+			Total  int `json:"total"`
+			Hidden []struct {
+				Name, Via string
+			} `json:"hidden"`
+			CVEs []struct {
+				ID           string `json:"id"`
+				FixPublished *bool  `json:"fixPublished"`
+			} `json:"cves"`
+			CVEDatabase string `json:"cveDatabase"`
+			Peers       []struct {
+				Peer, Accepting string
+			} `json:"peers"`
+			Missing []struct{ Peer string } `json:"missing"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Tree == nil {
+		t.Fatalf("answer %s holds no tree", raw)
+	}
+	tree := answer.Tree
+	if tree.Total != 3 || len(tree.Hidden) != 1 || tree.Hidden[0].Via != "drei" || len(tree.CVEs) != 1 || tree.CVEs[0].FixPublished == nil ||
+		tree.CVEDatabase == "" || len(tree.Peers) != 1 || tree.Peers[0].Accepting != "9.1.0" || len(tree.Missing) != 1 {
+		t.Fatalf("tree = %s, want total, hidden, cves, the database's date, peers and missing", raw)
+	}
+}
