@@ -9,7 +9,7 @@ import { Term } from "@/components/ui/term"
 import type { ImportReport } from "@/import/api/queries"
 import { cn, formatBytes } from "@/lib/utils"
 
-import { Changes, CvesLeft, Jumps, SeverityMark, Yanked } from "./report-lists"
+import { Changes, CvesLeft, Jumps, PackagesAdded, PeerConflicts, SeverityMark, Yanked } from "./report-lists"
 import { allInNexus, Change, Fact, MissingPackages, Move, ResultBand, ReviewAbsent } from "./report-states"
 
 export { allInNexus }
@@ -214,7 +214,13 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
         {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} kept={signed.kept} /> : null}
         {signed && signed.jumps.length > 0 ? <Jumps jumps={signed.jumps} /> : null}
         {signed && signed.yanked.length > 0 ? <Yanked yanked={signed.yanked} /> : null}
+        {signed?.peers && signed.peers.length > 0 ? <PeerConflicts peers={signed.peers} /> : null}
       </Section>
+      {signed?.added && signed.added.length > 0 ? (
+        <Section title="Packages added">
+          <PackagesAdded added={signed.added} />
+        </Section>
+      ) : null}
       {signed ? (
         <Section title="Changes" aside={<span className="text-[13px] text-muted">{`${COUNT.format(signed.updates.length + signed.kept.length + signed.unchanged + signed.jumps.reduce((n, j) => n + j.packages.length, 0))} direct dependencies`}</span>}>
           <Changes review={signed} />

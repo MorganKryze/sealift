@@ -3,7 +3,7 @@ import { reportAddress } from "@/components/report/report"
 import type { Audit } from "@/import/api/queries"
 
 export type AuditRow = Audit["imports"][number]
-type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
+export type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
 
 export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const
 
@@ -23,7 +23,7 @@ export function counted(row: AuditRow): boolean {
   return row.outcome === "complete" && total > 0 && inNexus === total && row.review.figures?.cvesAfter !== undefined
 }
 
-/** How many CVEs, jumped packages or yanked releases a carried item stands for. */
+/** How many CVEs, jumped packages, yanked releases or peer conflicts a carried item stands for. */
 const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : 1)
 
 function carriedParts(items: Carried[]): string[] {
@@ -32,7 +32,22 @@ function carriedParts(items: Carried[]): string[] {
   if (of("cve") > 0) parts.push(plural(of("cve"), "known CVE"))
   if (of("jump") > 0) parts.push(plural(of("jump"), "major jump"))
   if (of("yanked") > 0) parts.push(plural(of("yanked"), "yanked release"))
+  if (of("peer") > 0) parts.push(plural(of("peer"), "peer conflict"))
   return parts
+}
+
+/** What a carried item is, as its opened row names it: "1 known CVE", "major jump · 3 packages", "peer conflict · react ^18.0.0, project 19.1.0". */
+export function carriedLabel(item: Carried): string {
+  switch (item.kind) {
+    case "cve":
+      return plural(weight(item), "known CVE")
+    case "jump":
+      return `major jump · ${plural(weight(item), "package")}`
+    case "peer":
+      return item.peer ? `peer conflict · ${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}` : "peer conflict"
+    default:
+      return "yanked release"
+  }
 }
 
 /** Adds to carried words the items the audit left out of the answer to bound it. */
@@ -41,7 +56,7 @@ function withMore(parts: string[], more: number): string {
   return parts.length > 0 ? `${parts.join(", ")}, and ${plural(more, "more carried item")}` : plural(more, "carried item")
 }
 
-/** What a row carried with a reason, in words: "1 known CVE, 2 major jumps", "0", or why the record cannot say. */
+/** What a row carried with a reason, in words: "1 known CVE, 2 major jumps, 1 peer conflict", "0", or why the record cannot say. */
 export function carriedWords(row: AuditRow): string {
   const { state, figures, carried } = row.review
   if (state === "not-read") return "Not read"
@@ -135,6 +150,7 @@ function rfc3339(at: string, timeZone: string): string {
 function itemLine(item: Carried): string {
   if (item.kind === "cve") return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
   if (item.kind === "jump") return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
+  if (item.kind === "peer") return `peer conflict ${item.subject}: ${item.reason}`
   return `Yanked release ${item.subject}: ${item.reason}`
 }
 

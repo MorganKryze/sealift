@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, ChevronsUp, Circle, CircleAlert, Columns2, Diamond, Minus, PackageMinus, Triangle } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronsUp, Circle, CircleAlert, Columns2, Diamond, Minus, PackageMinus, PackagePlus, Triangle, Unplug } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -269,7 +269,33 @@ export function Yanked({ yanked }: { yanked: NonNullable<SignedReview["yanked"]>
   )
 }
 
-function Group({ icon, count, one, many, head, rows, aside }: { icon: ReactNode; count: number; one: string; many: string; head?: string[]; rows?: ReactNode[]; aside?: ReactNode }) {
+/** Each peer conflict an add carries: the package and its version, the peer's range and the project's version, and the reason in full. */
+export function PeerConflicts({ peers }: { peers: NonNullable<SignedReview["peers"]> }) {
+  return (
+    <Block tone="warn" icon={<Unplug aria-hidden="true" className="size-4 flex-none text-warn" />} heading={<><b className="font-semibold">{plural(peers.length, "peer conflict")}</b>{" carried with a reason"}</>}>
+      <ul>
+        {peers.map((p, i) => (
+          <li key={i} data-peer className="grid gap-x-6 gap-y-1 border-t border-rule px-4 py-3 first:border-t-0 sm:grid-cols-[minmax(10rem,14rem)_1fr]">
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              <p>
+                <span className="font-semibold text-ink">{p.dependency}</span> <span className="font-mono text-xs text-ink-2">{p.version}</span>
+              </p>
+              <p className="text-[13px] text-muted">
+                {"peer "}
+                <span className="text-ink-2">{p.peer}</span> <span className="font-mono text-xs">{p.range}</span>
+                {", project "}
+                <span className="font-mono text-xs text-ink-2">{p.projectVersion}</span>
+              </p>
+            </div>
+            <Reason text={p.reason} />
+          </li>
+        ))}
+      </ul>
+    </Block>
+  )
+}
+
+function Group({ icon, count, one, many, head, rows, aside, total }: { icon: ReactNode; count: number; one: string; many: string; head?: string[]; rows?: ReactNode[]; aside?: ReactNode; total?: number }) {
   const [open, setOpen] = useState(false)
   const id = useId()
   const bodyId = useId()
@@ -300,7 +326,7 @@ function Group({ icon, count, one, many, head, rows, aside }: { icon: ReactNode;
           </table>
           {listed.length > FIRST ? (
             <Button type="button" variant="outline" size="sm" className="mt-2.5" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((was) => !was)}>
-              {open ? "Show fewer" : `Show all ${COUNT.format(listed.length)}`}
+              {open ? "Show fewer" : `Show all ${COUNT.format(total ?? listed.length)}`}
             </Button>
           ) : null}
         </div>
@@ -374,6 +400,56 @@ export function Changes({ review }: { review: SignedReview }) {
         ))}
       />
       <Group icon={<Minus aria-hidden="true" className="size-4 flex-none text-ink-2" />} count={review.unchanged} one="unchanged" many="unchanged" />
+    </div>
+  )
+}
+
+/** The packages an add brought, each with its version, and the hidden ones under the package that brings them. */
+export function PackagesAdded({ added }: { added: NonNullable<SignedReview["added"]> }) {
+  const named = added.filter((a) => !a.via)
+  const hidden = added.filter((a) => a.via)
+  // A hidden package whose package is not in the list still shows, under its own via, after the named ones.
+  const strays = [...new Set(hidden.map((h) => h.via ?? "").filter((via) => !named.some((n) => n.name === via)))]
+  const under = (via: string, key: string) => {
+    const rows = hidden.filter((h) => h.via === via)
+    if (rows.length === 0) return []
+    return [
+      <tr key={`via-${key}`}>
+        <th scope="rowgroup" colSpan={2} className={cn(td, "pt-3 text-left font-normal text-muted")}>
+          {"via "}
+          <b className="font-semibold text-ink">{via}</b>
+          {` · ${plural(rows.length, "package")}`}
+        </th>
+      </tr>,
+      ...rows.map((h, i) => (
+        <tr key={`${key}-${i}`}>
+          <td className={cn(td, "pl-4 text-ink")}>{h.name}</td>
+          <td className={cn(td, "font-mono text-xs")}>{h.version}</td>
+        </tr>
+      )),
+    ]
+  }
+  return (
+    <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">
+      <Group
+        icon={<PackagePlus aria-hidden="true" className="size-4 flex-none text-ink-2" />}
+        count={named.length}
+        one="added"
+        many="added"
+        aside={hidden.length > 0 ? `and ${plural(hidden.length, "hidden package")}` : undefined}
+        head={["Package", "Version"]}
+        total={added.length}
+        rows={[
+          ...named.flatMap((n, i) => [
+            <tr key={`named-${i}`}>
+              <td className={cn(td, "text-ink")}>{n.name}</td>
+              <td className={cn(td, "font-mono text-xs")}>{n.version}</td>
+            </tr>,
+            ...under(n.name, `named-${i}`),
+          ]),
+          ...strays.flatMap((via, i) => under(via, `stray-${i}`)),
+        ]}
+      />
     </div>
   )
 }

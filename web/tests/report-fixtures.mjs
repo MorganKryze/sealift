@@ -37,7 +37,7 @@ function npmPackages(total, present) {
 const zero = [0, 0, 0, 0, 0]
 const vec = (critical, high, medium, low, unknown = 0) => [critical, high, medium, low, unknown]
 
-/** The carried items the store derives from a review: one per dependency and version with a reason, per jump, per yanked release. */
+/** The carried items the store derives from a review: one per dependency and version with a reason, per jump, per yanked release, per peer conflict. */
 function carriedOf(review) {
   const out = []
   const byDep = new Map()
@@ -51,6 +51,7 @@ function carriedOf(review) {
   out.push(...byDep.values())
   for (const j of review.jumps) out.push({ kind: "jump", subject: j.family ?? j.packages[0].name, moves: j.packages.length, reason: j.reason })
   for (const y of review.yanked ?? []) out.push({ kind: "yanked", subject: `${y.dependency}@${y.version}`, reason: y.reason })
+  for (const p of review.peers ?? []) out.push({ kind: "peer", subject: `${p.dependency}@${p.version}`, peer: { name: p.peer, range: p.range, projectVersion: p.projectVersion }, reason: p.reason })
   return out
 }
 
@@ -180,6 +181,13 @@ const loaded = () => {
         { dependency: "request", version: "2.88.2", id: "CVE-2023-28155", severity: "MEDIUM", package: "request", fixedIn: "", reason: "Deprecated, no fix. Only the label printer driver uses it, on 127.0.0.1." },
       ],
       unchanged: 96,
+      added: [
+        { name: "react-beautiful-dnd", version: "13.1.1" },
+        { name: "zod", version: "3.25.76" },
+        { name: "qrcode.react", version: "4.2.0" },
+        ...["css-box-model", "memoize-one", "raf-schd", "redux", "use-memo-one"].map((name, i) => ({ name, version: `${i + 1}.${i}.0`, via: "react-beautiful-dnd" })),
+      ],
+      peers: [{ dependency: "react-beautiful-dnd", version: "13.1.1", peer: "react", range: "^16.8.5 || ^17.0.0 || ^18.0.0", projectVersion: "19.2.0", reason: "The drag and drop of the order queue runs on React 19 in the kiosk test suite; the maintainers archived the package before React 19 shipped." }],
     },
   })
 }
@@ -206,6 +214,14 @@ const worst = () => {
       kept: Array.from({ length: 18 }, (_, i) => ({ name: long(i + 80), version: "2.0.0-alpha.20261127.222222", jump: "3.0.0-rc.20261127.333333" })),
       jumps, left, unchanged: 1100,
       yanked: [{ dependency: long(99), version: "4.5.6-post.20261127", indexReason: reason(30), reason: reason(31) }],
+      added: [
+        ...Array.from({ length: 50 }, (_, i) => ({ name: long(i + 100), version: "5.6.7-beta.20261127.123456789" })),
+        ...Array.from({ length: 40 }, (_, i) => ({ name: long(i + 150), version: "0.0.1-alpha.20261127.987654321", via: long(100) })),
+      ],
+      peers: Array.from({ length: 3 }, (_, i) => ({
+        dependency: long(100 + i), version: "5.6.7-beta.20261127.123456789", peer: long(190 + i),
+        range: "^16.8.5-rc.20261127 || ^17.0.0-rc.20261127 || ^18.0.0-rc.20261127 || >=18.3.1-canary.20261127.123456 <19.0.0-0", projectVersion: "19.2.0-rc.20261127.987654321", reason: reason(40 + i),
+      })),
     },
   })
 }
@@ -327,6 +343,7 @@ export const REPORT = {
     { path: LOADED, user: "bob", ready: "Integrity", open: { role: "button", name: "Show the 40 ids", opens: { role: "button", name: "Hide the ids" } } },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280, 640] },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 40", opens: { role: "button", name: "Show fewer" } } },
+    { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 90", opens: { role: "button", name: "Show fewer" } } },
     { path: OLD, user: "bob", name: "equal", before: paste(states()[0].archiveSha), ready: "Not carried by this archive", open: { role: "button", name: "Compare", opens: { role: "textbox", name: "Compare with the connected side" } } },
     { path: OLD, user: "bob", ready: "Not carried by this archive", open: { role: "button", name: "What these checks mean", said: "A fingerprint of the file. One changed byte gives another one." } },
     { path: OLD, user: "bob", ready: "Not carried by this archive", grant: ["clipboard-read", "clipboard-write"], open: { role: "button", name: "Copy link", said: "Copied" } },
@@ -360,6 +377,7 @@ export const AUDIT = {
     { path: NOVEMBER, user: "bob", name: "focus", ready: "warehouse-scanner.tar.gz", widths: [1024], focus: { role: "link", name: USUAL_CROSSING } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "1 known CVE", said: "Dev dependency, runs at build time on our own HTML" } },
+    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict", said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
     { path: "/audit?month=2026-08", user: "bob", ready: "Nothing crossed this month" },
     { path: "/audit?month=2026-07", user: "bob", name: "scrolled", ready: "Export CSV", scroll: 0.5, sticky: true },
   ],
