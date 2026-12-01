@@ -342,3 +342,53 @@ func TestAnalysesWithRandomSuffixesListBySecond(t *testing.T) {
 		t.Fatalf("Analyses() ids = %v, want %v", ids, want)
 	}
 }
+
+func TestAnalysisInfoReadsAddJSONWithTheAnalysis(t *testing.T) {
+	s := openTestStore(t)
+	dir := writeAnalysisDir(t, s, "20261201T080000Z", `{"state":"done"}`)
+	add := `{"alone":true,"packages":[{"name":"zod","version":"3.23.8"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "add.json"), []byte(add), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.AnalysisInfo("proj-1", "20261201T080000Z")
+	if err != nil {
+		t.Fatalf("AnalysisInfo: %v", err)
+	}
+	if string(info.Add) != add {
+		t.Fatalf("Add = %s, want %s", info.Add, add)
+	}
+}
+
+func TestAnalysisInfoReadsAnAnalysisWrittenBeforeAddsWithNoAdd(t *testing.T) {
+	s := openTestStore(t)
+	dir := writeAnalysisDir(t, s, "20261127T080000Z", `{"state":"done"}`)
+	before := snapshotDir(t, dir)
+	got, err := s.Analyses("proj-1")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Analyses = %+v, %v; want the one analysis", got, err)
+	}
+	if got[0].Add != nil || got[0].State != Done {
+		t.Fatalf("analysis = %+v, want done with no add", got[0])
+	}
+	if after := snapshotDir(t, dir); !slices.Equal(before, after) {
+		t.Errorf("reading changed the directory: %q, then %q", before, after)
+	}
+}
+
+// snapshotDir lists every file under dir with its content.
+func snapshotDir(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := os.ReadFile(path)
+		files = append(files, path+"="+string(data))
+		return rerr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}

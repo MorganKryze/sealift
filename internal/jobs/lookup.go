@@ -65,7 +65,10 @@ const (
 
 // Publisher is who published a version: State is "named",
 // "no-attestation" or "not-available".
-type Publisher struct{ State, Name string }
+type Publisher struct {
+	State string `json:"state"`
+	Name  string `json:"name,omitempty"`
+}
 
 // Licence is the licence a version states: State is "stated",
 // "not-stated" or "not-available".
@@ -81,6 +84,7 @@ type Lookup struct {
 	Publisher                                Publisher
 	Licence                                  Licence
 	Majors                                   []string // the newest accepted version of each major, newest first, at most 20
+	Tree                                     *Tree    // nil when pnpm, uv or the CVE database is not ready, or the tree did not resolve in time
 }
 
 const notAvailable = "not-available"
@@ -140,6 +144,7 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	if req.Ecosystem != store.NPM && req.Ecosystem != store.Pip {
 		return Lookup{}, fmt.Errorf("%w: the ecosystem must be npm or pip", ErrLookupRequest)
 	}
+	set := s.emptySet(req.Ecosystem)
 	if req.ProjectID != "" {
 		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
 			return Lookup{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
@@ -150,6 +155,9 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 		}
 		if project.Ecosystem != req.Ecosystem {
 			return Lookup{}, fmt.Errorf("%w: the project is a %s project, the lookup names %s", ErrLookupRequest, project.Ecosystem, req.Ecosystem)
+		}
+		if set, err = s.projectSet(project); err != nil {
+			return Lookup{}, err
 		}
 	}
 	if rule := lookupRule(req); rule != "" {
@@ -170,15 +178,21 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	}
 	defer s.lookups.release()
 
-	now := time.Now
-	if s.now != nil {
-		now = s.now
-	}
-	cut := now().UTC().Add(-time.Duration(s.store.Settings().MinReleaseAgeDays) * 24 * time.Hour)
+	cut := s.ageCut()
 	if req.Ecosystem == store.NPM {
 		s.lookupNPM(ctx, req, cut, &out)
 	} else {
 		s.lookupPip(ctx, req, cut, &out)
+	}
+	// The tree shares the lookup's slot and time: past either, the
+	// registry's facts stand and the tree reads not available.
+	if out.State == LookupFound {
+		tree, err := s.resolveTree(ctx, set, Pin{Name: out.Name, Version: out.Version})
+		if err == nil {
+			out.Tree = &tree
+		} else if !errors.Is(err, errTreeNotReady) {
+			logNoAnswer(req, "tree", err)
+		}
 	}
 	return out, nil
 }

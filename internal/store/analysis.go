@@ -39,6 +39,7 @@ type AnalysisInfo struct {
 	CreatedAt    time.Time
 	Result       json.RawMessage
 	PipResult    json.RawMessage
+	Add          json.RawMessage // add.json for an add; nil for an update and for every analysis before adds
 	TrivyVersion string
 	TrivyDBDate  time.Time
 	PnpmVersion  string
@@ -152,8 +153,8 @@ func (s *Store) jobInfos(projectID, kind string) ([]AnalysisInfo, error) {
 	return infos, nil
 }
 
-// readAnalysisInfo reads status.json, ranking.json and pip-result.json
-// under dir. A missing
+// readAnalysisInfo reads status.json, ranking.json, pip-result.json and
+// add.json under dir. A missing
 // or unreadable status.json is not fatal: the analysis ID still carries a
 // creation time, and the caller can show state Interrupted for a directory
 // this process cannot otherwise explain.
@@ -188,6 +189,9 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 	}
 	if info.PipResult, err = readOptional(dir, "pip-result.json"); err != nil {
 		return info, fmt.Errorf("store: read pip-result.json for %s: %w", id, err)
+	}
+	if info.Add, err = readOptional(dir, "add.json"); err != nil {
+		return info, fmt.Errorf("store: read add.json for %s: %w", id, err)
 	}
 	return info, nil
 }

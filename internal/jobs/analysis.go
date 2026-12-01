@@ -96,6 +96,9 @@ type CVE struct {
 	Severity string `json:"severity"`
 	Package  string `json:"package,omitempty"` // name@version
 	FixedIn  string `json:"fixedIn"`           // as Trivy prints it, "" when no fix is known
+	// FixPublished says whether the registry or the index publishes a
+	// version FixedIn names; absent when not read, and outside a lookup.
+	FixPublished *bool `json:"fixPublished,omitempty"`
 }
 
 // Signal is one fact about a candidate version worth the user's attention.

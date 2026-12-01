@@ -1,0 +1,634 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Masterminds/semver/v3"
+
+	"github.com/MorganKryze/sealift/internal/runner"
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
+	"github.com/MorganKryze/sealift/rank"
+	"github.com/MorganKryze/sealift/sbom"
+)
+
+const (
+	// MaxAddPackages bounds the packages of one add, missing peers included.
+	MaxAddPackages = 50
+	// maxHiddenFacts bounds the hidden packages whose date and publisher a
+	// tree reads; the rest keep "not-available".
+	maxHiddenFacts = 200
+	// maxTreeCVEs bounds the CVE entries a tree lists.
+	maxTreeCVEs = 500
+	// maxSetLock bounds a lockfile the set of a project is read from.
+	maxSetLock = 64 << 20
+)
+
+// errTreeNotReady reports a tree that cannot be resolved without sealift
+// installing a tool or a database first.
+var errTreeNotReady = errors.New("jobs: pnpm, uv or the CVE database is not ready")
+
+// Pin is a package at an exact version.
+type Pin struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// Add is what an add's analysis takes, written to add.json: its packages
+// at the versions Check took, and the project's dependencies moved to the
+// peer version they need. Alone marks an add with no project before it.
+type Add struct {
+	Alone    bool  `json:"alone"`
+	Packages []Pin `json:"packages"`
+	Moves    []Pin `json:"moves,omitempty"`
+}
+
+// AddedPackage is a package an add brings: one it names, or a hidden one
+// that Via brings.
+type AddedPackage struct {
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Via       string    `json:"via,omitempty"`
+	Published string    `json:"published,omitempty"` // RFC 3339 in UTC, empty when not read
+	Publisher Publisher `json:"publisher"`
+	CVEs      []CVE     `json:"cves"`
+}
+
+// PeerConflict is a peer an added package names that the project holds
+// outside the range it accepts. Accepting is the newest accepted release
+// of the package whose range takes the project's version, "" when none
+// does; Needed the newest accepted peer version in the range; Moves the
+// peer and the project's dependencies that move with it to Needed.
+type PeerConflict struct {
+	Dependency     string `json:"dependency"`
+	Version        string `json:"version"`
+	Peer           string `json:"peer"`
+	Range          string `json:"range"`
+	ProjectVersion string `json:"projectVersion"`
+	Accepting      string `json:"accepting,omitempty"`
+	Needed         string `json:"needed,omitempty"`
+	Moves          []Pin  `json:"moves,omitempty"`
+}
+
+// MissingPeer is a peer that added packages name and the set lacks, at the
+// newest accepted version in the range, "" when none is.
+type MissingPeer struct {
+	Peer    string   `json:"peer"`
+	Range   string   `json:"range"`
+	Version string   `json:"version,omitempty"`
+	AskedBy []string `json:"askedBy"`
+}
+
+// Tree is what one package brings to a set: Total counts the packages it
+// pulls in, Hidden those the set does not hold, CVEs the known ones of
+// the package and its hidden packages.
+type Tree struct {
+	Total       int            `json:"total"`
+	Hidden      []AddedPackage `json:"hidden"`
+	CVEs        []CVE          `json:"cves"`
+	CVEDatabase string         `json:"cveDatabase"` // RFC 3339 in UTC
+	Peers       []PeerConflict `json:"peers"`
+	Missing     []MissingPeer  `json:"missing"`
+}
+
+// AddResult is what an add's analysis found: the packages it brings, its
+// peer conflicts and the count of the set's packages it leaves as they
+// were.
+type AddResult struct {
+	Packages  []AddedPackage `json:"packages"`
+	Peers     []PeerConflict `json:"peers"`
+	Unchanged int            `json:"unchanged"`
+}
+
+// Set is what an add starts from: a project's direct dependencies or pins
+// with their versions, and the name@version of every package its latest
+// crossing resolved. An Add only set is empty.
+type Set struct {
+	Ecosystem store.Ecosystem
+	Versions  map[string]string
+	Resolved  map[string]bool
+	Of        time.Time
+
+	target    store.Target
+	pipTarget store.PipTarget
+}
+
+// emptySet is the set of an add with no project.
+func (s *Service) emptySet(eco store.Ecosystem) Set {
+	return Set{Ecosystem: eco, Versions: map[string]string{}, Resolved: map[string]bool{}, target: s.store.Settings().Target, pipTarget: store.DefaultPipTarget}
+}
+
+// projectSet is the set an add to p starts from: its stored file, with
+// the packages and moves of each add since its latest crossing that was
+// not one, oldest first; and the packages its latest done analysis
+// resolved. Reading it changes no stored file.
+func (s *Service) projectSet(p store.Project) (Set, error) {
+	set := Set{Ecosystem: p.Ecosystem, Versions: map[string]string{}, Resolved: map[string]bool{}, Of: p.CreatedAt, target: p.Target, pipTarget: p.PipTarget}
+	if p.Ecosystem == store.Pip {
+		stored, err := s.store.ProjectRequirements(p.ID)
+		if err != nil {
+			return Set{}, err
+		}
+		files := make([]pip.File, len(stored))
+		for i, f := range stored {
+			files[i] = pip.File{Name: f.Name, Data: f.Data}
+		}
+		parsed, problems := pip.ParseFiles(files)
+		if len(problems) > 0 {
+			return Set{}, fmt.Errorf("jobs: the project's requirements files hold %d %s", len(problems), plural(len(problems), "problem", "problems"))
+		}
+		for _, pin := range parsed.Requirements {
+			set.Versions[pin.Key] = pin.Version
+		}
+	} else {
+		f, err := s.store.ProjectManifest(p.ID)
+		if err != nil {
+			return Set{}, err
+		}
+		manifest, err := npm.ParseManifest(f)
+		f.Close()
+		if err != nil {
+			return Set{}, fmt.Errorf("jobs: read the project's package.json: %w", err)
+		}
+		for _, d := range manifest.Dependencies {
+			set.Versions[d.Name] = d.Version
+		}
+	}
+
+	infos, err := s.store.Analyses(p.ID)
+	if err != nil {
+		return Set{}, err
+	}
+	var latest *store.AnalysisInfo
+	var adds []Add
+	for i := range infos {
+		if infos[i].State != store.Done {
+			continue
+		}
+		if latest == nil {
+			latest = &infos[i]
+			set.Of = infos[i].CreatedAt
+		}
+		if infos[i].Add == nil {
+			break
+		}
+		var add Add
+		if err := json.Unmarshal(infos[i].Add, &add); err != nil {
+			return Set{}, fmt.Errorf("jobs: read add.json of %s: %w", infos[i].ID, err)
+		}
+		adds = append(adds, add)
+	}
+	for i := len(adds) - 1; i >= 0; i-- {
+		for _, pin := range slices.Concat(adds[i].Packages, adds[i].Moves) {
+			set.Versions[set.key(pin.Name)] = pin.Version
+		}
+	}
+	if latest != nil {
+		resolved, err := s.resolvedSet(p, *latest)
+		if err != nil {
+			return Set{}, err
+		}
+		set.Resolved = resolved
+	}
+	return set, nil
+}
+
+// key is a package's name as the set keys it: normalized for pip.
+func (set Set) key(name string) string {
+	if set.Ecosystem == store.Pip {
+		return pip.Normalize(name)
+	}
+	return name
+}
+
+// resolvedSet reads the name@version of every package info resolved: an
+// npm add's combined lockfile, an npm update's project lockfile, a pip
+// analysis's result.
+func (s *Service) resolvedSet(p store.Project, info store.AnalysisInfo) (map[string]bool, error) {
+	resolved := map[string]bool{}
+	if p.Ecosystem == store.Pip {
+		if info.PipResult == nil {
+			return resolved, nil
+		}
+		var result struct {
+			Packages []struct{ Name, Version string } `json:"packages"`
+		}
+		if err := json.Unmarshal(info.PipResult, &result); err != nil {
+			return nil, fmt.Errorf("jobs: read pip-result.json of %s: %w", info.ID, err)
+		}
+		for _, pkg := range result.Packages {
+			resolved[pip.Normalize(pkg.Name)+"@"+pkg.Version] = true
+		}
+		return resolved, nil
+	}
+	lock := filepath.Join("project", "pnpm-lock.yaml")
+	if info.Add != nil {
+		lock = filepath.Join("combined", "pnpm-lock.yaml")
+	}
+	raw, err := store.ReadRegularFile(filepath.Join(p.Dir, "analyses", info.ID, lock), maxSetLock)
+	if errors.Is(err, os.ErrNotExist) {
+		return resolved, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("jobs: read the lockfile of %s: %w", info.ID, err)
+	}
+	pkgs, err := npm.ParseLockfile(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("jobs: parse the lockfile of %s: %w", info.ID, err)
+	}
+	for _, pkg := range pkgs {
+		resolved[pkg.Key()] = true
+	}
+	return resolved, nil
+}
+
+// ageCut is the newest publish time the age rule accepts now.
+func (s *Service) ageCut() time.Time {
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	return now().UTC().Add(-time.Duration(s.store.Settings().MinReleaseAgeDays) * 24 * time.Hour)
+}
+
+// resolveTree resolves pin against set with the target's pnpm or uv,
+// scans what it brings against the CVE database on disk, and, for npm,
+// checks its peers against the set. It installs nothing: errTreeNotReady
+// when a tool or the database is missing.
+func (s *Service) resolveTree(ctx context.Context, set Set, pin Pin) (Tree, error) {
+	ready, _ := s.tools.Ready()
+	_, dbDate := s.tools.Scanner()
+	if !ready || dbDate.IsZero() {
+		return Tree{}, errTreeNotReady
+	}
+	dir, err := s.store.NewResolveDir()
+	if err != nil {
+		return Tree{}, err
+	}
+	defer os.RemoveAll(dir)
+	tb := &treeBuild{s: s, set: set, pin: pin, cut: s.ageCut(), dir: dir, packuments: map[string]npm.Packument{}, releases: map[string][]pip.Release{}}
+	var tree Tree
+	if set.Ecosystem == store.Pip {
+		tree, err = tb.pip(ctx)
+	} else {
+		tree, err = tb.npm(ctx)
+	}
+	if err != nil {
+		return Tree{}, err
+	}
+	tree.CVEDatabase = dbDate.UTC().Format(time.RFC3339)
+	return tree, nil
+}
+
+// treeBuild holds what one resolveTree reads, each source read once.
+type treeBuild struct {
+	s          *Service
+	set        Set
+	pin        Pin
+	cut        time.Time
+	dir        string
+	packuments map[string]npm.Packument // by name; absent when not read
+	releases   map[string][]pip.Release // by normalized name; absent when not read
+}
+
+func (tb *treeBuild) packument(ctx context.Context, name string) (npm.Packument, bool) {
+	if pk, ok := tb.packuments[name]; ok {
+		return pk, true
+	}
+	pk, err := tb.s.reg.Packument(ctx, name)
+	if err != nil {
+		return npm.Packument{}, false
+	}
+	tb.packuments[name] = pk
+	return pk, true
+}
+
+func (tb *treeBuild) npm(ctx context.Context) (Tree, error) {
+	installed, err := tb.s.tools.InstalledPnpm()
+	if err != nil || !slices.Contains(installed, tb.set.target.PnpmVer) {
+		return Tree{}, errTreeNotReady
+	}
+	bin, err := tb.s.tools.EnsurePnpm(ctx, tb.set.target.PnpmVer)
+	if err != nil {
+		return Tree{}, err
+	}
+	pk, ok := tb.packument(ctx, tb.pin.Name)
+	if !ok {
+		return Tree{}, fmt.Errorf("jobs: no packument for %s", tb.pin.Name)
+	}
+	meta := pk.Versions[tb.pin.Version]
+	a := &Analysis{Store: tb.s.store, Pnpm: tb.s.pnpm, Trivy: tb.s.trivy, Project: store.Project{Target: tb.set.target}, Settings: tb.s.store.Settings(), pnpmCJS: bin}
+	lockRaw, _, err := a.resolve(ctx, buildProbeManifest(tb.pin.Name, tb.pin.Version, meta.PeerDependencies, tb.set.Versions))
+	if err != nil {
+		return Tree{}, fmt.Errorf("jobs: resolve %s@%s: %w", tb.pin.Name, tb.pin.Version, err)
+	}
+	parsed, err := npm.ParseLockfile(bytes.NewReader(lockRaw))
+	if err != nil {
+		return Tree{}, err
+	}
+	pinnedPeers := map[string]bool{}
+	for peer := range meta.PeerDependencies {
+		if v, held := tb.set.Versions[peer]; held {
+			pinnedPeers[peer+"@"+v] = true
+		}
+	}
+	self := tb.pin.Name + "@" + tb.pin.Version
+	var pulled, brought []npm.LockPackage
+	for _, p := range platformOf(tb.set.target).Filter(parsed) {
+		switch key := p.Key(); {
+		case key == self:
+			brought = append(brought, p)
+		case pinnedPeers[key]:
+		default:
+			pulled = append(pulled, p)
+			if !tb.set.Resolved[key] {
+				brought = append(brought, p)
+			}
+		}
+	}
+	findings, err := a.scanPackages(ctx, brought, filepath.Join(tb.dir, "tree.trivy.json"))
+	if err != nil {
+		return Tree{}, err
+	}
+	index := rank.NewIndex(findings)
+
+	tree := Tree{Total: len(pulled), Hidden: []AddedPackage{}, Peers: []PeerConflict{}, Missing: []MissingPeer{}}
+	askers := map[string][]string{} // peer to the packages that name it
+	for peer := range meta.PeerDependencies {
+		askers[peer] = append(askers[peer], tb.pin.Name)
+	}
+	slices.SortFunc(brought, func(a, b npm.LockPackage) int { return strings.Compare(a.Key(), b.Key()) })
+	for _, p := range brought {
+		if p.Key() == self {
+			continue
+		}
+		hidden := AddedPackage{Name: p.Name, Version: p.Version, Via: tb.pin.Name, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{p.Key()}))}
+		if len(tree.Hidden) < maxHiddenFacts {
+			if hpk, ok := tb.packument(ctx, p.Name); ok {
+				hmeta := hpk.Versions[p.Version]
+				if t, ok := hpk.Published(p.Version); ok {
+					hidden.Published = t.UTC().Format(time.RFC3339)
+				}
+				if name := cleanText(hmeta.NPMUser.Name, publisherLimit); name != "" {
+					hidden.Publisher = Publisher{State: "named", Name: name}
+				}
+				for peer := range hmeta.PeerDependencies {
+					askers[peer] = append(askers[peer], p.Name)
+				}
+			}
+		}
+		tree.Hidden = append(tree.Hidden, hidden)
+	}
+	tree.CVEs = tb.withFixPublished(ctx, cvesOf(index, keysOf(brought)))
+
+	for _, peer := range sortedKeys(meta.PeerDependencies) {
+		rng := meta.PeerDependencies[peer]
+		held, ok := tb.set.Versions[peer]
+		if !ok {
+			missing := MissingPeer{Peer: peer, Range: cleanText(rng, maxPeerRange), AskedBy: slices.Compact(slices.Sorted(slices.Values(askers[peer])))}
+			if ppk, ok := tb.packument(ctx, peer); ok {
+				missing.Version = tb.newestAccepted(ppk, func(v string, _ npm.VersionMeta) bool { return satisfies(rng, v) })
+			}
+			tree.Missing = append(tree.Missing, missing)
+			continue
+		}
+		if satisfies(rng, held) {
+			continue
+		}
+		tree.Peers = append(tree.Peers, tb.conflict(ctx, pk, peer, rng, held))
+	}
+	return tree, nil
+}
+
+// maxPeerRange bounds a peer range a tree repeats, in runes.
+const maxPeerRange = 256
+
+// conflict states the conflict of the added package's peer with held, the
+// project's version, and the moves that taking the peer version the
+// package needs brings.
+func (tb *treeBuild) conflict(ctx context.Context, pk npm.Packument, peer, rng, held string) PeerConflict {
+	c := PeerConflict{Dependency: tb.pin.Name, Version: tb.pin.Version, Peer: peer, Range: cleanText(rng, maxPeerRange), ProjectVersion: held}
+	c.Accepting = tb.newestAccepted(pk, func(_ string, m npm.VersionMeta) bool {
+		r, named := m.PeerDependencies[peer]
+		return !named || satisfies(r, held)
+	})
+	ppk, ok := tb.packument(ctx, peer)
+	if !ok {
+		return c
+	}
+	c.Needed = tb.newestAccepted(ppk, func(v string, _ npm.VersionMeta) bool { return satisfies(rng, v) })
+	if c.Needed == "" {
+		return c
+	}
+	jumpers := []rank.Jumper{{Name: peer, Current: held, Jump: c.Needed, JumpPeers: ppk.Versions[c.Needed].PeerDependencies}}
+	for _, name := range sortedKeys(tb.set.Versions) {
+		current := tb.set.Versions[name]
+		if name == peer || name == tb.pin.Name {
+			continue
+		}
+		dpk, ok := tb.packument(ctx, name)
+		if !ok {
+			continue
+		}
+		r, named := dpk.Versions[current].PeerDependencies[peer]
+		if !named || satisfies(r, c.Needed) {
+			continue
+		}
+		jump := tb.newestAccepted(dpk, func(_ string, m npm.VersionMeta) bool {
+			r, named := m.PeerDependencies[peer]
+			return named && satisfies(r, c.Needed)
+		})
+		if jump != "" {
+			jumpers = append(jumpers, rank.Jumper{Name: name, Current: current, Jump: jump, JumpPeers: dpk.Versions[jump].PeerDependencies})
+		}
+	}
+	jumpOf := map[string]string{}
+	for _, j := range jumpers {
+		jumpOf[j.Name] = j.Jump
+	}
+	c.Moves = []Pin{{Name: peer, Version: c.Needed}}
+	for _, f := range rank.Families(jumpers) {
+		if !slices.Contains(f.Members, peer) {
+			continue
+		}
+		c.Moves = c.Moves[:0]
+		for _, m := range f.Members {
+			c.Moves = append(c.Moves, Pin{Name: m, Version: jumpOf[m]})
+		}
+	}
+	slices.SortFunc(c.Moves, func(a, b Pin) int { return strings.Compare(a.Name, b.Name) })
+	return c
+}
+
+// newestAccepted is the newest stable release of pk the age rule accepts
+// for which keep holds, or "".
+func (tb *treeBuild) newestAccepted(pk npm.Packument, keep func(string, npm.VersionMeta) bool) string {
+	rules := versionRulesOf(store.NPM)
+	var versions []string
+	for v := range pk.Versions {
+		if rules.valid(v) && !rules.pre(v) {
+			versions = append(versions, v)
+		}
+	}
+	slices.SortFunc(versions, func(a, b string) int { return rules.compare(b, a) })
+	for _, v := range versions {
+		if t, ok := pk.Published(v); ok && !t.After(tb.cut) && keep(v, pk.Versions[v]) {
+			return v
+		}
+	}
+	return ""
+}
+
+// withFixPublished bounds cves and marks each fix the registry or the
+// index publishes; a fix whose source was not read stays unmarked.
+func (tb *treeBuild) withFixPublished(ctx context.Context, cves []CVE) []CVE {
+	if len(cves) > maxTreeCVEs {
+		cves = cves[:maxTreeCVEs]
+	}
+	for i, c := range cves {
+		if c.FixedIn == "" {
+			continue
+		}
+		name := c.Package[:max(strings.LastIndex(c.Package, "@"), 0)]
+		var published, read bool
+		for _, fixed := range strings.Split(c.FixedIn, ",") {
+			fixed = strings.TrimSpace(fixed)
+			if tb.set.Ecosystem == store.Pip {
+				releases, ok := tb.pipReleases(ctx, name)
+				read = read || ok
+				published = published || slices.ContainsFunc(releases, func(r pip.Release) bool { return pip.SameVersion(r.Version, fixed) })
+				continue
+			}
+			pk, ok := tb.packument(ctx, name)
+			read = read || ok
+			_, has := pk.Versions[fixed]
+			published = published || has
+		}
+		if read {
+			cves[i].FixPublished = &published
+		}
+	}
+	return nonNil(cves)
+}
+
+func (tb *treeBuild) pipReleases(ctx context.Context, name string) ([]pip.Release, bool) {
+	key := pip.Normalize(name)
+	if r, ok := tb.releases[key]; ok {
+		return r, true
+	}
+	tb.s.mu.Lock()
+	index := tb.s.index
+	tb.s.mu.Unlock()
+	if index == nil {
+		return nil, false
+	}
+	r, err := index.Releases(ctx, key)
+	if err != nil {
+		return nil, false
+	}
+	tb.releases[key] = r
+	return r, true
+}
+
+func (tb *treeBuild) pip(ctx context.Context) (Tree, error) {
+	tb.s.mu.Lock()
+	uv, index := tb.s.uv, tb.s.index
+	tb.s.mu.Unlock()
+	installed, err := tb.s.tools.InstalledUv()
+	if uv == nil || index == nil || err != nil || !slices.Contains(installed, tb.set.pipTarget.UvVer) {
+		return Tree{}, errTreeNotReady
+	}
+	bin, err := tb.s.tools.EnsureUv(ctx, tb.set.pipTarget.UvVer)
+	if err != nil {
+		return Tree{}, err
+	}
+	self := pip.Normalize(tb.pin.Name)
+	in := pip.Set{Requirements: []pip.Pin{{Name: tb.pin.Name, Key: self, Version: tb.pin.Version}}}
+	exempt := []string{self}
+	for _, key := range sortedKeys(tb.set.Versions) {
+		if key != self {
+			in.Constraints = append(in.Constraints, pip.Pin{Name: key, Key: key, Version: tb.set.Versions[key]})
+			exempt = append(exempt, key)
+		}
+	}
+	slices.Sort(exempt)
+	res, err := uv.Compile(ctx, runner.CompileInput{
+		Bin: bin, Dir: tb.dir, Requirements: in.RequirementsIn(), Constraints: in.ConstraintsTxt(),
+		Target: tb.set.pipTarget, Index: index.Index, ExcludeNewer: tb.cut, Exempt: exempt, ExemptUntil: tb.cut.Add(time.Duration(tb.s.store.Settings().MinReleaseAgeDays) * 24 * time.Hour),
+	})
+	if err != nil {
+		return Tree{}, fmt.Errorf("jobs: resolve %s==%s: %w", tb.pin.Name, tb.pin.Version, err)
+	}
+	var components []sbom.Component
+	var brought []runner.Resolved
+	total := 0
+	for _, p := range res.Set {
+		key := pip.Normalize(p.Name) + "@" + p.Version
+		if pip.Normalize(p.Name) == self {
+			brought = append(brought, p)
+			continue
+		}
+		total++
+		if !tb.set.Resolved[key] {
+			brought = append(brought, p)
+		}
+	}
+	keys := make([]string, len(brought))
+	for i, p := range brought {
+		components = append(components, sbom.PyPIComponents(p.Name, p.Version)...)
+		keys[i] = pip.Normalize(p.Name) + "@" + p.Version
+	}
+	findings, err := scanComponents(ctx, tb.s.trivy, components, filepath.Join(tb.dir, "tree.trivy.json"))
+	if err != nil {
+		return Tree{}, err
+	}
+	for i := range findings {
+		findings[i].Package = pip.Normalize(findings[i].Package)
+	}
+	idx := rank.NewIndex(findings)
+	tree := Tree{Total: total, Hidden: []AddedPackage{}, Peers: []PeerConflict{}, Missing: []MissingPeer{}}
+	for i, p := range brought {
+		if pip.Normalize(p.Name) == self {
+			continue
+		}
+		hidden := AddedPackage{Name: p.Name, Version: p.Version, Via: tb.pin.Name, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(idx, keys[i:i+1]))}
+		if len(tree.Hidden) < maxHiddenFacts {
+			if releases, ok := tb.pipReleases(ctx, p.Name); ok {
+				for _, r := range releases {
+					if pip.SameVersion(r.Version, p.Version) {
+						if t, ok := firstUpload(r.Files); ok {
+							hidden.Published = t.UTC().Format(time.RFC3339)
+						}
+					}
+				}
+			}
+		}
+		tree.Hidden = append(tree.Hidden, hidden)
+	}
+	tree.CVEs = tb.withFixPublished(ctx, cvesOf(idx, keys))
+	return tree, nil
+}
+
+// satisfies reports whether version lies in the npm range rng. A range or
+// a version that does not parse satisfies nothing.
+func satisfies(rng, version string) bool {
+	c, err := semver.NewConstraint(rng)
+	if err != nil {
+		return false
+	}
+	v, err := semver.NewVersion(version)
+	if err != nil {
+		return false
+	}
+	return c.Check(v)
+}
