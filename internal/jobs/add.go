@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,11 +137,22 @@ func (s *Service) addPipTarget() store.PipTarget {
 	return s.PipTarget
 }
 
-// projectSet is the set an add to p starts from: its stored file, with
-// the packages and moves of each add since its latest crossing that was
-// not one, oldest first; and the packages its latest done analysis
-// resolved. Reading it changes no stored file.
+// projectSet is the set of p's latest crossing, which an add to p and an
+// update of p start from: its stored files, with the packages and moves
+// of each done add, oldest first; and the packages its latest done
+// analysis resolved. Replace files makes a new project, so its set starts
+// from the new files. Reading it changes no stored file.
 func (s *Service) projectSet(p store.Project) (Set, error) {
+	return s.readSet(p, true)
+}
+
+// projectVersions is p's set without what its latest analysis resolved:
+// what an update resolves.
+func (s *Service) projectVersions(p store.Project) (Set, error) {
+	return s.readSet(p, false)
+}
+
+func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 	set := Set{Ecosystem: p.Ecosystem, Versions: map[string]string{}, Resolved: map[string]bool{}, Of: p.CreatedAt, target: p.Target, pipTarget: p.PipTarget}
 	if p.Ecosystem == store.Pip {
 		stored, err := s.store.ProjectRequirements(p.ID)
@@ -188,7 +200,7 @@ func (s *Service) projectSet(p store.Project) (Set, error) {
 			set.Of = infos[i].CreatedAt
 		}
 		if infos[i].Add == nil {
-			break
+			continue
 		}
 		var add Add
 		if err := json.Unmarshal(infos[i].Add, &add); err != nil {
@@ -201,7 +213,7 @@ func (s *Service) projectSet(p store.Project) (Set, error) {
 			set.Versions[set.key(pin.Name)] = pin.Version
 		}
 	}
-	if latest != nil {
+	if latest != nil && withResolved {
 		resolved, err := s.resolvedSet(p, *latest)
 		if err != nil {
 			return Set{}, err
@@ -749,80 +761,107 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	if err := checkAdd(req); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
-	s.mu.Lock()
-	uv, index := s.uv, s.index
-	s.mu.Unlock()
-	pipReady := uv != nil && index != nil
+	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
 
+	if req.ProjectID != "" {
+		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
+			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
+		}
+		// Locked before the project is read, so a delete in between
+		// cannot leave NewDir to recreate the project's directory.
+		unlock := s.lockProject(req.ProjectID)
+		defer unlock()
+		s.queueing.RLock()
+		defer s.queueing.RUnlock()
+		project, err := s.store.Project(req.ProjectID)
+		if err != nil {
+			return store.Project{}, store.AnalysisInfo{}, err
+		}
+		if project.Ecosystem != req.Ecosystem {
+			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
+		}
+		info, err := s.queueAddLocked(project, add)
+		if err != nil {
+			return store.Project{}, store.AnalysisInfo{}, err
+		}
+		return project, info, nil
+	}
+
+	s.mu.Lock()
+	pipReady := s.uv != nil && s.index != nil
+	s.mu.Unlock()
+	if req.Ecosystem == store.Pip && !pipReady {
+		return store.Project{}, store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
+	}
 	var project store.Project
 	var err error
-	switch {
-	case req.Ecosystem == store.Pip && !pipReady && req.ProjectID == "":
-		err = errors.New("jobs: this server is not set up to analyse pip projects")
-	case req.ProjectID == "" && req.Ecosystem == store.Pip:
+	if req.Ecosystem == store.Pip {
 		project, err = s.store.CreatePipProject(addName(req.Packages), []store.RequirementsFile{{Name: "requirements.txt", Data: []byte{}}}, s.addPipTarget())
-	case req.ProjectID == "":
+	} else {
 		project, err = s.store.CreateProject(addName(req.Packages), []byte(`{"name":"add","private":true,"dependencies":{}}`))
-	case len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID):
-		err = fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
-	default:
-		project, err = s.store.Project(req.ProjectID)
-		if err == nil && project.Ecosystem != req.Ecosystem {
-			err = fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
-		}
-		if err == nil && req.Ecosystem == store.Pip && !pipReady {
-			err = errors.New("jobs: this server is not set up to analyse pip projects")
-		}
 	}
 	if err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
-	if req.ProjectID != "" {
-		set, err := s.projectSet(project)
-		if err != nil {
-			return store.Project{}, store.AnalysisInfo{}, err
-		}
-		for _, pin := range req.Packages {
-			if _, held := set.Versions[set.key(pin.Name)]; held {
-				return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: %s is already in the project; an update moves it", ErrAddRequest, pin.Name)
-			}
-		}
-		for _, pin := range req.Moves {
-			if _, held := set.Versions[set.key(pin.Name)]; !held {
-				return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: %s is not in the project; an add moves only the project's dependencies", ErrAddRequest, pin.Name)
-			}
-		}
-	}
-
 	unlock := s.lockProject(project.ID)
 	defer unlock()
 	s.queueing.RLock()
 	defer s.queueing.RUnlock()
+	info, err := s.queueAddLocked(project, add)
+	if err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	return project, info, nil
+}
+
+// queueAddLocked queues add on project, whose lock and the queueing lock
+// the caller holds: it checks the add against the project's set, then
+// reserves the directory, writes add.json whole and submits the job.
+func (s *Service) queueAddLocked(project store.Project, add Add) (store.AnalysisInfo, error) {
 	s.mu.Lock()
+	uv, index := s.uv, s.index
 	_, busy := s.byProjectID[project.ID]
 	s.mu.Unlock()
+	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
+		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
+	}
 	if busy {
-		return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: wait for its analysis or export to end", store.ErrBusy)
+		return store.AnalysisInfo{}, fmt.Errorf("%w: wait for its analysis or export to end", store.ErrBusy)
+	}
+	if !add.Alone {
+		set, err := s.projectSet(project)
+		if err != nil {
+			return store.AnalysisInfo{}, err
+		}
+		for _, pin := range add.Packages {
+			if _, held := set.Versions[set.key(pin.Name)]; held {
+				return store.AnalysisInfo{}, fmt.Errorf("%w: %s is already in the project; an update moves it", ErrAddRequest, pin.Name)
+			}
+		}
+		for _, pin := range add.Moves {
+			if _, held := set.Versions[set.key(pin.Name)]; !held {
+				return store.AnalysisInfo{}, fmt.Errorf("%w: %s is not in the project; an add moves only the project's dependencies", ErrAddRequest, pin.Name)
+			}
+		}
 	}
 	pending, err := s.store.NewDir("analyses", project.ID)
 	if err != nil {
-		return store.Project{}, store.AnalysisInfo{}, err
+		return store.AnalysisInfo{}, err
 	}
 	if s.afterNewDir != nil {
 		s.afterNewDir()
 	}
 	createdAt, _ := store.JobCreatedAt(pending.ID())
-	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
 	raw := mustJSON(add)
 	if err := s.seedPending(pending, createdAt, project); err != nil {
 		_ = pending.Discard()
-		return store.Project{}, store.AnalysisInfo{}, err
+		return store.AnalysisInfo{}, err
 	}
 	// Written before the submit, so a job that starts at once and a
 	// reader of the directory both find it whole.
 	if err := s.store.WriteAdd(pending.Path(), raw); err != nil {
 		_ = pending.Discard()
-		return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("jobs: write add.json: %w", err)
+		return store.AnalysisInfo{}, fmt.Errorf("jobs: write add.json: %w", err)
 	}
 	settings := s.store.Settings()
 	var job Job = &Analysis{
@@ -843,9 +882,25 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	}); err != nil {
 		s.untrackPending(project.ID, "analysis", pending.ID())
 		_ = pending.Discard()
-		return store.Project{}, store.AnalysisInfo{}, err
+		return store.AnalysisInfo{}, err
 	}
-	return project, store.AnalysisInfo{ID: pending.ID(), ProjectID: project.ID, State: store.Queued, CreatedAt: createdAt, Add: raw}, nil
+	return store.AnalysisInfo{ID: pending.ID(), ProjectID: project.ID, State: store.Queued, CreatedAt: createdAt, Add: raw}, nil
+}
+
+// stoppedAdd is the add of project's latest analysis when that analysis
+// is an add that failed, was cancelled or was interrupted: queuing the
+// project again retries it.
+func (s *Service) stoppedAdd(projectID string) (*Add, error) {
+	infos, err := s.store.Analyses(projectID)
+	if err != nil || len(infos) == 0 || infos[0].Add == nil || infos[0].State == store.Done {
+		return nil, err
+	}
+	var add Add
+	if err := json.Unmarshal(infos[0].Add, &add); err != nil {
+		slog.Warn("jobs: skip a damaged add.json", "project", projectID, "analysis", infos[0].ID, "error", err)
+		return nil, nil
+	}
+	return &add, nil
 }
 
 // runAdd runs the steps of an npm add after prepare-tools: the set before
@@ -1090,14 +1145,23 @@ func projectSetOf(st *store.Store, p store.Project) (Set, error) {
 	return (&Service{store: st}).projectSet(p)
 }
 
+// projectPinsOf is projectVersions for a job, which holds no Service.
+func projectPinsOf(st *store.Store, p store.Project) (Set, error) {
+	return (&Service{store: st}).projectVersions(p)
+}
+
 // addFile names the requirements file a pip add's packages join the
 // project's files in, within the analysis directory alone.
 const addFile = "sealift-add.txt"
 
-// addLines writes the pins of every add since the project's latest
-// crossing that was not one, then this add's, as requirements lines.
+// addLines writes the pins of the project's done adds that its files do
+// not hold, then this add's when it runs one, as requirements lines.
 func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
-	set, err := projectSetOf(r.a.Store, r.a.Project)
+	read := projectSetOf
+	if r.a.Add == nil {
+		read = projectPinsOf
+	}
+	set, err := read(r.a.Store, r.a.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,8 +1181,10 @@ func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
 			fmt.Fprintf(&b, "%s==%s\n", key, set.Versions[key])
 		}
 	}
-	for _, pin := range r.a.Add.Packages {
-		fmt.Fprintf(&b, "%s==%s\n", pin.Name, pin.Version)
+	if r.a.Add != nil {
+		for _, pin := range r.a.Add.Packages {
+			fmt.Fprintf(&b, "%s==%s\n", pin.Name, pin.Version)
+		}
 	}
 	return []byte(b.String()), nil
 }

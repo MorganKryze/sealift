@@ -257,12 +257,16 @@ func (r *pipRun) stepValidate() error {
 		if err != nil {
 			return fmt.Errorf("read the requirements files: %w", err)
 		}
-		if r.a.Add != nil {
+		// An update starts from the project's set too: the files with
+		// the pins its adds brought. Files with problems stop below.
+		if r.a.Add != nil || !hasProblems(stored) {
 			lines, err := r.addLines(stored)
 			if err != nil {
 				return err
 			}
-			stored = append(stored, store.RequirementsFile{Name: addFile, Data: lines})
+			if len(lines) > 0 {
+				stored = append(stored, store.RequirementsFile{Name: addFile, Data: lines})
+			}
 		}
 		files := make([]pip.File, len(stored))
 		names := make([]string, len(stored))
@@ -758,4 +762,14 @@ func (r *pipRun) neededBlocking(blocking []PipBlocking) error {
 		msg += "; the result lists every one"
 	}
 	return errors.New(msg)
+}
+
+// hasProblems reports whether the requirements files hold a problem.
+func hasProblems(stored []store.RequirementsFile) bool {
+	files := make([]pip.File, len(stored))
+	for i, f := range stored {
+		files[i] = pip.File{Name: f.Name, Data: f.Data}
+	}
+	_, problems := pip.ParseFiles(files)
+	return len(problems) > 0
 }

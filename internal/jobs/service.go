@@ -170,7 +170,9 @@ func (s *Service) SetPip(uv runner.Uv, index *pip.Client) {
 }
 
 // QueueAnalysis reserves a directory for a new analysis of project and
-// submits it to the queue, returning its queued state at once. The
+// submits it to the queue, returning its queued state at once. When the
+// project's latest analysis is an add that stopped, it queues that add
+// again, moves included. The
 // project's ecosystem picks the job. The analysis job itself owns
 // committing that directory, on every path including failure and
 // cancellation.
@@ -189,6 +191,13 @@ func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
 	s.mu.Unlock()
 	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
 		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
+	}
+	add, err := s.stoppedAdd(projectID)
+	if err != nil {
+		return store.AnalysisInfo{}, err
+	}
+	if add != nil {
+		return s.queueAddLocked(project, *add)
 	}
 
 	pending, err := s.store.NewDir("analyses", projectID)

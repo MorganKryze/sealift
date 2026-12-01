@@ -27,6 +27,15 @@ func (r *run) stepValidate() (npm.Manifest, error) {
 		if perr != nil {
 			return fmt.Errorf("parse package.json: %w", perr)
 		}
+		if r.a.Add == nil {
+			// An update starts from the project's set: the stored file
+			// with what its adds brought and moved.
+			set, serr := projectPinsOf(r.a.Store, r.a.Project)
+			if serr != nil {
+				return serr
+			}
+			m.Dependencies = withVersions(m, set.Versions).Dependencies
+		}
 		problems := m.Validate()
 		if r.a.Add != nil {
 			// An add brings its own packages: a set with none is the

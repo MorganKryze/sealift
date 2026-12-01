@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -385,16 +386,119 @@ func TestSetStartsAddToAProjectFromItsLatestCrossingAnAddIncluded(t *testing.T) 
 	}
 }
 
-func TestSetOfAnUpdateAfterAnAddIsTheProjectFileAlone(t *testing.T) {
+func TestSetOfAnUpdateAfterAnAddKeepsTheAddedPackages(t *testing.T) {
 	f, p := reactShop(t)
-	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{Name: "zod", Version: "3.23.8"}}}, "zod@3.23.8")
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}}, "zod@3.23.8")
 	crossing(t, p, "20260403T100000Z", nil, "lodash@4.17.21")
 	set, err := f.svc.projectSet(p)
 	if err != nil {
 		t.Fatalf("projectSet: %v", err)
 	}
-	if _, held := set.Versions["zod"]; held || len(set.Versions) != 3 {
-		t.Fatalf("versions = %v, want the project's file alone", set.Versions)
+	if set.Versions["zod"] != "3.23.8" || set.Versions["react"] != "19.0.0" || len(set.Versions) != 4 {
+		t.Fatalf("versions = %v, want the project's file with the add's zod and react", set.Versions)
+	}
+	if !set.Resolved["lodash@4.17.21"] || set.Resolved["zod@3.23.8"] {
+		t.Errorf("resolved = %v, want the update's", set.Resolved)
+	}
+}
+
+// updateOf queues an update of p and waits for it to end.
+func updateOf(t *testing.T, f *treeFixture, p store.Project) store.AnalysisInfo {
+	t.Helper()
+	ended := f.ended()
+	info, err := f.svc.QueueAnalysis(p.ID)
+	if err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	return f.wait(t, ended, p.ID, info.ID)
+}
+
+func TestUpdateAfterTwoAddsResolvesTheProjectWithBothAdds(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()}, "zod@3.23.8")
+	crossing(t, p, "20260403T100000Z", &Add{Packages: []Pin{{"chalk", "5.3.0"}}, Moves: []Pin{{"react", "19.0.0"}}}, "chalk@5.3.0")
+	info := updateOf(t, f, p)
+	if info.State != store.Done || info.Add != nil {
+		t.Fatalf("update = %s, add %s (%+v), want a done update", info.State, info.Add, info.Failure)
+	}
+	if len(f.pnpm.manifests) == 0 {
+		t.Fatal("pnpm never ran")
+	}
+	var doc struct{ Dependencies map[string]string }
+	if err := json.Unmarshal([]byte(f.pnpm.manifests[0]), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Dependencies["zod"] != "3.23.8" || doc.Dependencies["chalk"] != "5.3.0" || doc.Dependencies["react"] != "19.0.0" {
+		t.Fatalf("the update resolved %v, want both adds' packages and the move", doc.Dependencies)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil || set.Versions["zod"] != "3.23.8" || set.Versions["chalk"] != "5.3.0" {
+		t.Fatalf("set after the update = %v (%v), want both adds kept", set.Versions, err)
+	}
+}
+
+func TestUpdateOfAnAddOnlyProjectResolvesItsAddedPackages(t *testing.T) {
+	f, _ := reactShop(t)
+	p, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	resultOf(t, info)
+	if update := updateOf(t, f, p); update.State != store.Done {
+		t.Fatalf("update = %s (%+v), want done from the add's zod", update.State, update.Failure)
+	}
+}
+
+func TestReplacingTheFilesAfterAnAddStartsTheSetFromTheNewFiles(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()}, "zod@3.23.8")
+	// Replace files makes a new project from the new file, under the name.
+	replaced, err := f.st.CreateProject(p.Name, []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	set, err := f.svc.projectSet(replaced)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if len(set.Versions) != 1 || set.Versions["lodash"] != "4.17.21" {
+		t.Fatalf("versions = %v, want the new file alone", set.Versions)
+	}
+}
+
+func TestUpdateOfAPipProjectKeepsItsAddedPins(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: oldDate}}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	p, err := f.st.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("demo==1.0\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	pipCrossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"idna", "3.7"}}}, "demo@1.0", "idna@3.7")
+	f.uv.set = []runner.Resolved{{Name: "demo", Version: "1.0"}, {Name: "idna", Version: "3.7"}}
+	updateOf(t, f, p)
+	calls := f.uv.Calls()
+	if len(calls) == 0 || !strings.Contains(fmt.Sprintf("%s", calls[0]), "idna==3.7") {
+		t.Fatalf("uv requirements = %q, want the add's idna", calls)
+	}
+}
+
+func TestRetryOfAFailedAddQueuesTheAddAgainWithItsMoves(t *testing.T) {
+	f, p := reactShop(t)
+	add := Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}}
+	crossing(t, p, "20260402T100000Z", &add)
+	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "status.json"), []byte(`{"state":"failed"}`), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	ended := f.ended()
+	queued, err := f.svc.QueueAnalysis(p.ID)
+	if err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	var got Add
+	if err := json.Unmarshal(queued.Add, &got); err != nil || !reflect.DeepEqual(got, add) {
+		t.Fatalf("queued add = %s, want %+v", queued.Add, add)
+	}
+	r := resultOf(t, f.wait(t, ended, p.ID, queued.ID))
+	if len(r.Add.Packages) == 0 || r.Add.Packages[0].Name != "zod" {
+		t.Fatalf("add = %+v, want zod brought again", r.Add)
 	}
 }
 
