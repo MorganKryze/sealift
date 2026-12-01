@@ -112,9 +112,9 @@ type AddResult struct {
 	Unchanged int            `json:"unchanged"`
 	// Held lists the name@version of each package the project held before
 	// the add that a CVE of the add names (npm) or that the set keeps
-	// (pip), at most maxHeld. A reason check
-	// exempts a CVE only on one of them, so an analysis written before the
-	// list asks a reason for every CVE.
+	// (pip), at most maxHeld. A reason check exempts a CVE only on one of
+	// them, so an analysis written before the list asks a reason for
+	// every CVE.
 	Held []string `json:"held,omitempty"`
 }
 
