@@ -468,6 +468,9 @@ function measure({ controls, exceptions, target }) {
       el.getBoundingClientRect().right > width + 0.5 && !scrollsItself(el) && !lifted(el, "overflow"))
     const leaves = out.filter((el) => !out.some((o) => o !== el && el.contains(o)))
     overflow.push(...leaves.map(path))
+    // An absolute box positioned against no ancestor (an sr-only label inside a scrolling table) widens the page from inside a scroller.
+    const lift = [...document.body.querySelectorAll("*")].some((el) => el.getBoundingClientRect().right > width + 0.5 && lifted(el, "overflow"))
+    if (leaves.length === 0 && !lift) overflow.push(`html (scrollWidth ${document.documentElement.scrollWidth})`)
   }
   const visible = (el) => {
     const s = getComputedStyle(el)
