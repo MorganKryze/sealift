@@ -276,6 +276,8 @@ describe("AddReview", () => {
   })
 
   it("seals a package with two peer conflicts with one reason and shows a refused Seal's cause", async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
     const review = reviewOf({ xlsx: false, peer: true })
     review.result.add!.peers.push({ dependency: "react-quill", version: "2.0.0", peer: "react-dom", range: "^16 || ^17 || ^18", projectVersion: "19.2.0", accepting: "1.3.5" })
     vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { title: "invalid export reasons", status: 400, detail: "review.peerMismatch is refuse: no react-quill release accepts react 19.2.0" } as never))
@@ -286,7 +288,9 @@ describe("AddReview", () => {
     await decide("react-quill", "Our editor pins react 19 and quill works with it")
     const sent = await sealWhenReady()
     expect(sent).toEqual({ selection: { "date-fns": ["4.1.0"], "react-quill": ["2.0.0"] }, includeProject: false, reasons: [{ kind: "peer-mismatch", dependencies: ["react-quill"], text: "Our editor pins react 19 and quill works with it" }] })
-    expect(await screen.findByText("review.peerMismatch is refuse: no react-quill release accepts react 19.2.0")).toBeInTheDocument()
+    const notice = (await screen.findByText("review.peerMismatch is refuse: no react-quill release accepts react 19.2.0")).closest("[data-seal-cause]")
+    await waitFor(() => expect(notice).toHaveFocus())
+    expect(scrolled).toHaveBeenCalledWith({ block: "nearest" })
   })
 
   it("shows each refusal the check gives in Refused with Remove, and opens Seal once it is gone", async () => {

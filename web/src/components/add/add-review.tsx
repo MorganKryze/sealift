@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCircle, Lock, Minus, PackagePlus, PackageX, Pencil, Plug } from "lucide-react"
-import { Fragment, useEffect, useId, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
 import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
@@ -118,6 +118,13 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     },
   })
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
+  const sealCause = useRef<HTMLDivElement>(null)
+  // On a narrow screen the cause lands under the fixed tab bar: bring it into view and give it focus.
+  useEffect(() => {
+    if (!sealError) return
+    sealCause.current?.focus({ preventScroll: true })
+    sealCause.current?.scrollIntoView({ block: "nearest" })
+  }, [sealError])
 
   // A pip export carries the analysis's whole set, so nothing can leave it here.
   const remove = pip ? undefined : (name: string) => setRemoved((was) => new Set([...was, name]))
@@ -305,7 +312,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
       ) : null}
 
       <div className="overflow-x-auto rounded-xl border border-rule bg-bg md:overflow-visible">
-        <div data-known-cves className="grid grid-cols-[1fr_repeat(4,5.5rem)] border-b border-rule">
+        <div data-known-cves className="grid min-w-max grid-cols-[1fr_repeat(4,minmax(5.5rem,auto))] border-b border-rule">
           <div className="px-5 py-4">
             <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
               Known CVEs
@@ -329,7 +336,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           {COLUMNS.map((severity, i) => (
             <div key={severity} className="border-l border-rule px-2 py-4 text-right">
               <SeverityMark severity={severity} />
-              <p className="figure mt-2 text-xl text-ink">
+              <p className="figure mt-2 text-xl whitespace-nowrap text-ink">
                 {noBefore || result.before[i] === after[i] ? (
                   after[i].toLocaleString("en-US")
                 ) : (
@@ -415,7 +422,11 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           {sealMutation.isPending ? "Sealing" : "Seal"}
         </Button>
       </div>
-      {sealError ? <ProblemNotice status={sealError.status} problem={sealError.problem} className="mt-3" /> : null}
+      {sealError ? (
+        <div ref={sealCause} tabIndex={-1} data-seal-cause className="mt-3 scroll-mb-[calc(var(--tabbar-h)+1rem)] md:scroll-mb-4">
+          <ProblemNotice status={sealError.status} problem={sealError.problem} />
+        </div>
+      ) : null}
 
       {openedGroup ? (
         <AddDecidePanel
