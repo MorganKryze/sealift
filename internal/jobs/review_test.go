@@ -997,6 +997,7 @@ func addReviewResult() Result {
 				Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0",
 			}},
 			Unchanged: 4,
+			Held:      []string{"minimist@1.2.5"},
 		},
 	}
 }
@@ -1320,4 +1321,24 @@ func TestReviewOfWritesNoPeersIntoAnUpdatesReview(t *testing.T) {
 	if strings.Contains(string(data), `"peers"`) {
 		t.Errorf("review = %s, holds a peers key", data)
 	}
+}
+
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnAPackageTheProjectNeverHeld(t *testing.T) {
+	r := addReviewResult()
+	// The probe resolves foo 1.5.0 under zod, while the project pins foo
+	// 1.0.0: foo 1.5.0 is no added package and was never held.
+	r.Dependencies[1].Candidates[0].CVEs = append(r.Dependencies[1].Candidates[0].CVEs,
+		CVE{ID: "CVE-2025-3333", Severity: "HIGH", Package: "foo@1.5.0", FixedIn: ""})
+	r.Add.Held = append(r.Add.Held, "foo@1.0.0")
+	sel := map[string][]string{"zod": {"3.23.8"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2025-3333, which no version fixes, and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("No parser input.", "zod")), askReasons()), nil)
+}
+
+func TestCheckReasonsAsksAReasonForEveryCVEWithNoFixWhenTheAddRecordsNoHeldPackages(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Held = nil
+	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and needs a reason"})
 }

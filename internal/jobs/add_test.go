@@ -858,6 +858,9 @@ func TestAddAnalysesAddOnlyFromAnEmptySetWithNoBefore(t *testing.T) {
 	if err := json.Unmarshal(info.Add, &add); err != nil || !add.Alone {
 		t.Errorf("add.json = %s, want alone", info.Add)
 	}
+	if len(r.Add.Held) != 0 {
+		t.Errorf("held = %v, want none for an add with no project", r.Add.Held)
+	}
 }
 
 func TestAddAnalysesAnAddToAProjectWithTheSetBeforeAndTheAddAfter(t *testing.T) {
@@ -873,6 +876,9 @@ func TestAddAnalysesAnAddToAProjectWithTheSetBeforeAndTheAddAfter(t *testing.T) 
 	}
 	if r.Add.Unchanged != 4 || len(r.Add.Packages) != 1 || r.Add.Packages[0].Publisher.Name != "colinhacks" || len(r.Add.Packages[0].CVEs) != 1 {
 		t.Fatalf("add = %+v, want zod with its CVE and 4 packages unchanged", r.Add)
+	}
+	if !slices.Contains(r.Add.Held, "lodash@4.17.21") || slices.Contains(r.Add.Held, "zod@3.23.8") || !slices.IsSorted(r.Add.Held) {
+		t.Errorf("held = %v, want the project's packages before the add, sorted, lodash 4.17.21 among them and no zod", r.Add.Held)
 	}
 }
 

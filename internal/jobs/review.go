@@ -111,21 +111,17 @@ func askedOf(r Result, req ExportRequest) []asked {
 }
 
 // addAsked is what an add's selection asks a reason for: only what the add
-// brings. A selected package's CVEs count when they sit on a package new
-// to the project, a selected move counts as a jump when it leaves its
-// line, and each conflict a selected version carries asks its reason. The
-// project's own packages, conflicts and CVEs are left to its updates.
+// brings. A selected package's CVEs count unless they sit on a package the
+// project held before the add, a selected move counts as a jump when it
+// leaves its line, and each conflict a selected version carries asks its
+// reason. The export packs each candidate's own lockfile, which may
+// resolve a version the combined one never held, so a CVE is exempt only
+// on a key the add recorded as held. The project's own packages,
+// conflicts and CVEs are left to its updates.
 func addAsked(r Result, req ExportRequest) []asked {
-	brought := map[string]bool{}
-	for _, p := range r.Add.Packages {
-		brought[p.Name+"@"+p.Version] = true
-	}
-	for _, d := range r.Dependencies {
-		for _, v := range req.Selection[d.Name] {
-			if v != d.Current {
-				brought[d.Name+"@"+v] = true
-			}
-		}
+	projectHeld := map[string]bool{}
+	for _, key := range r.Add.Held {
+		projectHeld[key] = true
 	}
 	var out []asked
 	for _, d := range r.Dependencies {
@@ -141,7 +137,7 @@ func addAsked(r Result, req ExportRequest) []asked {
 			}
 			h := held{version: v}
 			for _, cve := range c.CVEs {
-				if !brought[cve.Package] {
+				if projectHeld[cve.Package] && cve.Package != d.Name+"@"+v {
 					continue
 				}
 				h.cves = append(h.cves, cve)

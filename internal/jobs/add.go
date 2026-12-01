@@ -109,6 +109,10 @@ type AddResult struct {
 	Packages  []AddedPackage `json:"packages"`
 	Peers     []PeerConflict `json:"peers"`
 	Unchanged int            `json:"unchanged"`
+	// Held lists the name@version of each package the project held before
+	// the add. A reason check exempts a CVE only on one of them, so an
+	// analysis written before the list asks a reason for every CVE.
+	Held []string `json:"held,omitempty"`
 }
 
 // Set is what an add starts from: a project's direct dependencies or pins
@@ -1207,6 +1211,10 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
 	}
+	for key := range beforeKeys {
+		result.Held = append(result.Held, key)
+	}
+	slices.Sort(result.Held)
 	r.result.Add = result
 	return nil
 }
