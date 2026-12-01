@@ -899,7 +899,7 @@ func TestAddWithNoProjectTakesTheDeploymentsPipTarget(t *testing.T) {
 	}
 }
 
-func TestLookupReadsTheProjectsSetAfterTheRuleAndKeepsTheRegistryFactsWhenItFails(t *testing.T) {
+func TestLookupReadsTheProjectsSetAfterTheRuleAndSkipsADamagedLockfile(t *testing.T) {
 	f, p := reactShop(t)
 	lock := filepath.Join(p.Dir, "analyses", "20260401T100000Z", "project", "pnpm-lock.yaml")
 	if err := os.WriteFile(lock, []byte("packages: [\n\t{ not yaml"), 0o664); err != nil {
@@ -913,8 +913,8 @@ func TestLookupReadsTheProjectsSetAfterTheRuleAndKeepsTheRegistryFactsWhenItFail
 	if err != nil || got.State != LookupFound || got.Publisher.Name != "colinhacks" {
 		t.Fatalf("lookup = %+v, %v; want zod's registry facts", got, err)
 	}
-	if got.Tree != nil {
-		t.Errorf("tree = %+v, want none when the project's set cannot be read", got.Tree)
+	if got.Tree == nil {
+		t.Errorf("tree = nil, want one: a damaged lockfile is skipped")
 	}
 }
 
@@ -1189,5 +1189,28 @@ func TestQueueAddWaitsForTheProjectsLockBeforeReadingIt(t *testing.T) {
 	}
 	if _, err := os.Stat(p.Dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the project's directory is back: %v", err)
+	}
+}
+
+func TestSetSkipsADamagedAddOrLockfileOfAnEarlierCrossing(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"chalk", "5.3.0"}}}, "chalk@5.3.0")
+	crossing(t, p, "20260403T100000Z", &Add{Packages: zod()}, "zod@3.23.8")
+	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "add.json"), []byte("{"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260403T100000Z", "combined", "pnpm-lock.yaml"), []byte("packages: ["), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if set.Versions["zod"] != "3.23.8" || len(set.Resolved) != 0 {
+		t.Fatalf("set = %v, %v; want zod kept and nothing resolved", set.Versions, set.Resolved)
+	}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"lodash-es", "4.17.21"}}})
+	if info.State == store.Queued {
+		t.Fatalf("the add did not run: %+v", info)
 	}
 }

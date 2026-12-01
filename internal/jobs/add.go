@@ -204,7 +204,10 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 		}
 		var add Add
 		if err := json.Unmarshal(infos[i].Add, &add); err != nil {
-			return Set{}, fmt.Errorf("jobs: read add.json of %s: %w", infos[i].ID, err)
+			// One damaged crossing must not lock the project out of
+			// adds and updates; its packages leave the set.
+			slog.Warn("jobs: skip a damaged add.json", "project", p.ID, "analysis", infos[i].ID, "error", err)
+			continue
 		}
 		adds = append(adds, add)
 	}
@@ -216,7 +219,9 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 	if latest != nil && withResolved {
 		resolved, err := s.resolvedSet(p, *latest)
 		if err != nil {
-			return Set{}, err
+			// Unread, every package of the add shows as new.
+			slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "analysis", latest.ID, "error", err)
+			resolved = map[string]bool{}
 		}
 		set.Resolved = resolved
 	}
