@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +83,7 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type pipFile struct {
 	name, upload, provenance, metadata string
 	key, answer                        string
+	yanked                             bool
 }
 
 // fakeIndex serves the simple page of "demo", each file's core metadata
@@ -112,6 +114,9 @@ func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if file.metadata != "" {
 				e += `,"core-metadata":true`
+			}
+			if file.yanked {
+				e += `,"yanked":true`
 			}
 			entries = append(entries, e+"}")
 		}
@@ -723,5 +728,40 @@ func TestLookupDatesAPipReleaseByTheWheelsTheAnalysisKeeps(t *testing.T) {
 	got = lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
 	if got.State != LookupTooNew {
 		t.Errorf("named 1.0 = %+v, want too-new", got)
+	}
+}
+
+func TestLookupRefusesAProjectOfTheOtherEcosystemWithTheCause(t *testing.T) {
+	svc, st := newLookupService(t, nil, nil)
+	p, err := st.CreateProject("demo", []byte(`{"name":"demo"}`))
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	_, err = svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.Pip, ProjectID: p.ID, Name: "demo"})
+	if !errors.Is(err, ErrLookupRequest) || !strings.Contains(err.Error(), "npm project") {
+		t.Errorf("a pip lookup on an npm project = %v, want a request error naming npm", err)
+	}
+}
+
+func TestLookupCutsAnOverLongProjectIdInItsError(t *testing.T) {
+	svc, _ := newLookupService(t, nil, nil)
+	id := strings.Repeat("p", 256)
+	_, err := svc.Lookup(context.Background(), LookupRequest{Ecosystem: store.NPM, ProjectID: id, Name: "zod"})
+	if !errors.Is(err, store.ErrNotFound) || len(err.Error()) > 200 {
+		t.Errorf("an over-long project id = %d bytes %.80v, want not found, cut", len(err.Error()), err)
+	}
+}
+
+func TestLookupLeavesOutAPipReleaseWhoseEveryFileIsYankedUnlessNamed(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-2.0-py3-none-any.whl", upload: "2026-02-01T00:00:00Z", yanked: true},
+		{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.Version != "1.0" {
+		t.Errorf("a name alone = %+v, want 1.0, the yanked 2.0 left out", got)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "2.0"}); got.State != LookupFound || got.Version != "2.0" {
+		t.Errorf("named 2.0 = %+v, want found", got)
 	}
 }

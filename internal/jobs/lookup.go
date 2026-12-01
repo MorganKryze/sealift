@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -27,6 +28,10 @@ const (
 	// a registry publishes.
 	maxLookupName    = 214
 	maxLookupVersion = 64
+	// maxProjectID bounds a project id: a longer one names no directory
+	// on common file systems. An error cuts it at shownProjectID.
+	maxProjectID   = 255
+	shownProjectID = 64
 	// maxMajors bounds the majors a lookup lists.
 	maxMajors = 20
 	// publisherLimit and licenceLimit cut the registry's texts, in runes.
@@ -79,6 +84,8 @@ type Lookup struct {
 }
 
 const notAvailable = "not-available"
+
+var projectIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // lookupSlots bounds the lookups that run at once. The bound is read at
 // each wait, so a change of the resolve parallelism applies to the next.
@@ -134,6 +141,9 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 		return Lookup{}, fmt.Errorf("%w: the ecosystem must be npm or pip", ErrLookupRequest)
 	}
 	if req.ProjectID != "" {
+		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
+			return Lookup{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
+		}
 		project, err := s.store.Project(req.ProjectID)
 		if err != nil {
 			return Lookup{}, err

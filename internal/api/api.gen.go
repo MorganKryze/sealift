@@ -578,14 +578,14 @@ type Lookup struct {
 	// Rule The rule a malformed name or version breaks, present only then
 	Rule *string `json:"rule,omitempty"`
 
-	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
 	State LookupState `json:"state"`
 
 	// Version The version taken, or the named one; absent when none is known
 	Version *string `json:"version,omitempty"`
 }
 
-// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
 type LookupState string
 
 // LookupLicence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
@@ -613,13 +613,13 @@ type LookupRequest struct {
 	// Ecosystem The package manager a project belongs to
 	Ecosystem Ecosystem `json:"ecosystem"`
 
-	// Name The package name as typed
+	// Name The package name as typed; a longer name reads as malformed
 	Name string `json:"name"`
 
 	// Project The project the package would be added to, absent for an add without a project
 	Project *string `json:"project,omitempty"`
 
-	// Version An exact version; absent for the newest version the instance accepts
+	// Version An exact version; absent for the newest version the instance accepts; a longer version reads as malformed
 	Version *string `json:"version,omitempty"`
 }
 

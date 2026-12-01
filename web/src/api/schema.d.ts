@@ -409,9 +409,9 @@ export interface components {
             ecosystem: components["schemas"]["Ecosystem"];
             /** @description The project the package would be added to, absent for an add without a project */
             project?: string;
-            /** @description The package name as typed */
+            /** @description The package name as typed; a longer name reads as malformed */
             name: string;
-            /** @description An exact version; absent for the newest version the instance accepts */
+            /** @description An exact version; absent for the newest version the instance accepts; a longer version reads as malformed */
             version?: string;
         };
         /** @description What the registry or the index says of a package. The instance accepts the newest release at least the minimum release age old, inside the named version's major, and a pre-release only when named. */
@@ -419,7 +419,7 @@ export interface components {
             name: string;
             ecosystem: components["schemas"]["Ecosystem"];
             /**
-             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time
+             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
              * @enum {string}
              */
             state: "found" | "unknown" | "too-new" | "malformed" | "not-available";
