@@ -660,3 +660,14 @@ func TestAddLeavesAnUpdatesResultAsA080AnalysisWroteIt(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueAddRefusesAnNpmAddOfADependencyTheProjectHolds(t *testing.T) {
+	f, p := reactShop(t)
+	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"react", "19.0.0"}, {"zod", "3.23.8"}}})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "react is already in the project; an update moves it") {
+		t.Fatalf("err = %v, want react refused as held", err)
+	}
+	if infos, _ := f.st.Analyses(p.ID); len(infos) != 1 {
+		t.Errorf("analyses = %d, want the crossing alone", len(infos))
+	}
+}

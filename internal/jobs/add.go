@@ -729,7 +729,7 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	if err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
-	if req.Ecosystem == store.Pip && req.ProjectID != "" {
+	if req.ProjectID != "" {
 		set, err := s.projectSet(project)
 		if err != nil {
 			return store.Project{}, store.AnalysisInfo{}, err
