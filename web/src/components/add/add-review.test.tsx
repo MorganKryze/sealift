@@ -124,6 +124,7 @@ describe("AddReview", () => {
     before(added, screen.getByRole("button", { name: /8 hidden dependencies/ }))
     expect(screen.getByText(/150 packages/)).toBeInTheDocument()
     expect(within(needs as HTMLElement).getByText("Reason missing")).toBeInTheDocument()
+    expect(within(needs as HTMLElement).getByText("2 known CVEs")).toBeInTheDocument()
   })
 
   it("puts hidden dependencies under their package with the groups with a CVE first", async () => {

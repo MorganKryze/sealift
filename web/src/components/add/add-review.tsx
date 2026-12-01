@@ -102,6 +102,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const hidden = Object.entries(groups.hiddenBy)
   const peers = (result.add?.peers ?? []).filter((p) => groups.needs.some((n) => n.kind === "peer-mismatch" && n.label === p.dependency))
   const cveNeeds = groups.needs.filter((n) => n.kind === "cve-without-fix")
+  const openIds = cveNeeds.reduce((n, need) => n + new Set(brought(result, need.dependencies[0]).filter((c) => withoutFix(c) && (nameOf(c.package) || need.dependencies[0]) === need.label).map((c) => c.id)).size, 0)
   const packageOf = (name: string) => result.add?.packages.find((p) => p.name === name)
 
   const openedNeed = opened?.need
@@ -192,7 +193,8 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
               <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
                 <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
                 <span>
-                  {`${cveNeeds.length === 1 ? "A known CVE" : "Known CVEs"} with no fixed version, in `}
+                  <span className="font-semibold text-ink">{plural(openIds, "known CVE", "known CVEs")}</span>
+                  {" with no fixed version, in "}
                   <span className="font-semibold text-ink">{plural(cveNeeds.length, "package", "packages")}</span> the add brings
                 </span>
               </p>
