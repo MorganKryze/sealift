@@ -644,7 +644,7 @@ type Lookup struct {
 	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
 	State LookupState `json:"state"`
 
-	// Tree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, or the tree does not resolve within the lookup's time.
+	// Tree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time.
 	Tree *LookupTree `json:"tree,omitempty"`
 
 	// Version The version taken, or the named one; absent when none is known
@@ -689,7 +689,7 @@ type LookupRequest struct {
 	Version *string `json:"version,omitempty"`
 }
 
-// LookupTree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, or the tree does not resolve within the lookup's time.
+// LookupTree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time.
 type LookupTree struct {
 	CveDatabase time.Time `json:"cveDatabase"`
 

@@ -84,7 +84,7 @@ type Lookup struct {
 	Publisher                                Publisher
 	Licence                                  Licence
 	Majors                                   []string // the newest accepted version of each major, newest first, at most 20
-	Tree                                     *Tree    // nil when pnpm, uv or the CVE database is not ready, or the tree did not resolve in time
+	Tree                                     *Tree    // nil when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree did not resolve in time
 }
 
 const notAvailable = "not-available"

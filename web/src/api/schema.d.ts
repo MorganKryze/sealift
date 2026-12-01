@@ -518,7 +518,7 @@ export interface components {
             version?: string;
             askedBy: string[];
         };
-        /** @description What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, or the tree does not resolve within the lookup's time. */
+        /** @description What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time. */
         LookupTree: {
             /** @description The packages it pulls in */
             total: number;
