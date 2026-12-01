@@ -313,44 +313,9 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 	if project.Ecosystem == store.Pip {
 		return s.queuePipExport(project, analysisID, req)
 	}
-	analysisInfo, err := s.store.AnalysisInfo(projectID, analysisID)
+	result, req, err := s.prepareExport(project, analysisID, req)
 	if err != nil {
 		return store.ExportInfo{}, err
-	}
-	if analysisInfo.State != store.Done {
-		return store.ExportInfo{}, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
-	}
-	var result Result
-	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
-		return store.ExportInfo{}, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
-	}
-	if result.Add != nil && req.IncludeProject {
-		return store.ExportInfo{}, ErrAddProjectTree
-	}
-	if bad := ValidateSelection(result, req.Selection); len(bad) > 0 {
-		return store.ExportInfo{}, &ErrInvalidSelection{Bad: bad}
-	}
-	if result.Add != nil {
-		if err := addSelectionProblem(result, req.Selection); err != nil {
-			return store.ExportInfo{}, err
-		}
-	}
-	if !req.IncludeProject && !selectsAnyVersion(req.Selection) {
-		return store.ExportInfo{}, ErrNothingToExport
-	}
-	if req.IncludeProject {
-		findings, err := projectFindings(filepath.Join(project.Dir, "analyses", analysisID))
-		if err != nil {
-			return store.ExportInfo{}, err
-		}
-		req.ProjectFindings = findings
-		if keys := lockKeysToPlace(result, req.ProjectFindings); len(keys) > 0 {
-			holders, err := projectHolders(filepath.Join(project.Dir, "analyses", analysisID), keys)
-			if err != nil {
-				return store.ExportInfo{}, err
-			}
-			req.ProjectHolders = holders
-		}
 	}
 	if problems := CheckReasons(result, req, s.Review); len(problems) > 0 {
 		return store.ExportInfo{}, &ErrInvalidReasons{Problems: problems}
@@ -384,27 +349,8 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 // checks the reasons, all against the stored analysis and the rules of
 // the server's start. A refusal reserves nothing.
 func (s *Service) queuePipExport(project store.Project, analysisID string, req ExportRequest) (store.ExportInfo, error) {
-	if len(req.Selection) > 0 {
-		return store.ExportInfo{}, ErrPipSelection
-	}
-	analysisInfo, err := s.store.AnalysisInfo(project.ID, analysisID)
+	result, err := s.preparePipExport(project, analysisID, req)
 	if err != nil {
-		return store.ExportInfo{}, err
-	}
-	if analysisInfo.State != store.Done {
-		return store.ExportInfo{}, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
-	}
-	var result PipResult
-	if err := json.Unmarshal(analysisInfo.PipResult, &result); err != nil {
-		return store.ExportInfo{}, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
-	}
-	if len(result.Packages) == 0 {
-		return store.ExportInfo{}, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)
-	}
-	if err := pipBlockedRefusal(result); err != nil {
-		return store.ExportInfo{}, err
-	}
-	if err := pipRefusals(result, s.Review); err != nil {
 		return store.ExportInfo{}, err
 	}
 	if problems := CheckPipReasons(result, req.Reasons); len(problems) > 0 {
@@ -433,6 +379,82 @@ func (s *Service) queuePipExport(project store.Project, analysisID string, req E
 		ID:       pending.ID(),
 	}
 	return s.submitExport(job, project.ID, analysisID, pending)
+}
+
+// prepareExport reads an npm analysis for an export of req and applies
+// every refusal that comes before the reasons. QueueExport and
+// CheckExport share it, so the check refuses what the export refuses.
+func (s *Service) prepareExport(project store.Project, analysisID string, req ExportRequest) (Result, ExportRequest, error) {
+	analysisInfo, err := s.store.AnalysisInfo(project.ID, analysisID)
+	if err != nil {
+		return Result{}, req, err
+	}
+	if analysisInfo.State != store.Done {
+		return Result{}, req, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
+	}
+	var result Result
+	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
+		return Result{}, req, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
+	}
+	if result.Add != nil && req.IncludeProject {
+		return Result{}, req, ErrAddProjectTree
+	}
+	if bad := ValidateSelection(result, req.Selection); len(bad) > 0 {
+		return Result{}, req, &ErrInvalidSelection{Bad: bad}
+	}
+	if result.Add != nil {
+		if err := addSelectionProblem(result, req.Selection); err != nil {
+			return Result{}, req, err
+		}
+	}
+	if !req.IncludeProject && !selectsAnyVersion(req.Selection) {
+		return Result{}, req, ErrNothingToExport
+	}
+	if req.IncludeProject {
+		findings, err := projectFindings(filepath.Join(project.Dir, "analyses", analysisID))
+		if err != nil {
+			return Result{}, req, err
+		}
+		req.ProjectFindings = findings
+		if keys := lockKeysToPlace(result, req.ProjectFindings); len(keys) > 0 {
+			holders, err := projectHolders(filepath.Join(project.Dir, "analyses", analysisID), keys)
+			if err != nil {
+				return Result{}, req, err
+			}
+			req.ProjectHolders = holders
+		}
+	}
+	return result, req, nil
+}
+
+// preparePipExport reads a pip analysis for an export of req and applies
+// every refusal that comes before the reasons, the refuse rules included.
+// QueueExport and CheckExport share it.
+func (s *Service) preparePipExport(project store.Project, analysisID string, req ExportRequest) (PipResult, error) {
+	if len(req.Selection) > 0 {
+		return PipResult{}, ErrPipSelection
+	}
+	analysisInfo, err := s.store.AnalysisInfo(project.ID, analysisID)
+	if err != nil {
+		return PipResult{}, err
+	}
+	if analysisInfo.State != store.Done {
+		return PipResult{}, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
+	}
+	var result PipResult
+	if err := json.Unmarshal(analysisInfo.PipResult, &result); err != nil {
+		return PipResult{}, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
+	}
+	if len(result.Packages) == 0 {
+		return PipResult{}, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)
+	}
+	if err := pipBlockedRefusal(result); err != nil {
+		return PipResult{}, err
+	}
+	if err := pipRefusals(result, s.Review); err != nil {
+		return PipResult{}, err
+	}
+	return result, nil
 }
 
 // submitExport queues an export job whose directory pending holds, and
@@ -771,11 +793,13 @@ func selectsAnyVersion(sel map[string][]string) bool {
 }
 
 // projectFindings reads the analysis's scan of the project's lockfile. A
-// missing or unreadable one is ErrNoProjectScan with its cause.
+// missing or unreadable one is ErrNoProjectScan. The cause names the file
+// alone: the page shows it, and the data path stays in the log.
 func projectFindings(analysisDir string) ([]rank.Finding, error) {
 	f, err := openRegularFile(filepath.Join(analysisDir, "project.trivy.json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoProjectScan, err)
+		slog.Warn("jobs: unreadable project scan", "dir", analysisDir, "error", err)
+		return nil, fmt.Errorf("%w: project.trivy.json is missing or unreadable", ErrNoProjectScan)
 	}
 	defer f.Close()
 	findings, err := rank.ReadTrivyJSON(f)

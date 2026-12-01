@@ -468,6 +468,9 @@ function measure({ controls, exceptions, target }) {
       el.getBoundingClientRect().right > width + 0.5 && !scrollsItself(el) && !lifted(el, "overflow"))
     const leaves = out.filter((el) => !out.some((o) => o !== el && el.contains(o)))
     overflow.push(...leaves.map(path))
+    // An absolute box positioned against no ancestor (an sr-only label inside a scrolling table) widens the page from inside a scroller.
+    const lift = [...document.body.querySelectorAll("*")].some((el) => el.getBoundingClientRect().right > width + 0.5 && lifted(el, "overflow"))
+    if (leaves.length === 0 && !lift) overflow.push(`html (scrollWidth ${document.documentElement.scrollWidth})`)
   }
   const visible = (el) => {
     const s = getComputedStyle(el)
@@ -585,15 +588,19 @@ for (const route of UI.routes) {
   }
 }
 
-// Brings a loaded page to its state: the file set on its input, then each control pressed in order.
-async function reach(page, { file, click }) {
+// Brings a loaded page to its state: the file set on its input, what `act` does as a user would (typing
+// names), then each control pressed in order.
+async function reach(page, { file, act, click }) {
   if (file) await page.locator("input[type=file]").first().setInputFiles(file)
+  await act?.(page)
   for (const control of click ?? []) await page.getByRole(control.role, { name: control.name, exact: true }).click()
 }
 
+// A state may name its own widths (390 for a phone, 640 for 200 % zoom at 1280), a control the pointer
+// rests on and a control focused once its data arrived.
 for (const state of UI.states) {
   const name = state.name ?? state.open.name
-  for (const width of UI.widths) {
+  for (const width of state.widths ?? UI.widths) {
     for (const theme of UI.themes) {
       test(`${state.path} ${name} ${width} ${theme}`, async ({ page }) => {
         const failures = await inspect(page, {
@@ -610,6 +617,8 @@ for (const state of UI.states) {
               await p.getByRole(state.open.opens.role, { name: state.open.opens.name }).waitFor()
             }
             if (state.ready) await p.getByText(state.ready, { exact: true }).first().waitFor({ timeout: 15_000 })
+            if (state.hover) await p.getByRole(state.hover.role, { name: state.hover.name, exact: true }).hover()
+            if (state.focus) await p.getByRole(state.focus.role, { name: state.focus.name, exact: true }).focus()
           },
         })
         expect(failures, failures.join("\n")).toEqual([])

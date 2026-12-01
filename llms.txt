@@ -13,6 +13,7 @@ Defaults: minimum release age 14 days (range 1 to 90), resolve parallelism 4 (1 
 - [Overview](docs/overview.md): the two roles, context and crossing diagrams, the collection and import pipelines, what each check proves, the /data layout, a glossary
 - [Getting started](docs/getting-started.md): docker run, the preparation at start, a first archive from a five-dependency project
 - [Workflow](docs/workflow.md): the frame and its places, the home with Needs you and In progress, Projects, and each screen of a crossing with every button label
+- [Adding packages](docs/adding.md): Add only and Add to a project, Check's columns (version, release date, publisher, licence, pulls in, known CVEs) and row states, a peer conflict with the project and a missing peer, the add's Review with its peer conflicts and reasons, Seal, the Offline report's Packages added and the audit's peer conflicts
 - [How sealift chooses](docs/how-sealift-chooses.md): CVE vectors by severity, tie-breaks, the current line, jumps, families, reasons, the eight signals, the minimum release age, the review groups
 - [Settings](docs/settings.md): the policy file with every key, default and range, the review rules, the brand, settings saved by 0.7.0, the read-only Instance page, the signing key's fingerprint and How to regenerate
 - [The air gap](docs/air-gap.md): the archive, the signature and the trusted key, the review in the manifest, the reports, sha256 checks, the import, lockfile drift

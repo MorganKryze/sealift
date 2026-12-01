@@ -110,6 +110,12 @@ The states are `queued`, `running`, `done`, `failed`, `cancelled` and `interrupt
 {"message":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for left-pad@99.0.0: exit status 1","step":"resolve-project"}
 ```
 
+An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
+
+A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed` or `not-available`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
+
+Both contracts, `api/openapi.yaml` and `api/import.yaml`, stay at version `1`: adds changed them only by addition, so the 0.8.0 web and clients keep working.
+
 An analysis that fails before its first step, for example when sealift cannot open its log, names the step `prepare`.
 
 ### pip analyses
@@ -149,6 +155,7 @@ A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
 | Route | Purpose |
 | --- | --- |
 | `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, or when a tool the export needs is not ready (`tools-missing`). |
+| `POST /api/projects/{projectId}/analyses/{analysisId}/review-check` | What the export would say of the same body, without queueing or writing anything, below. |
 | `GET /api/projects/{projectId}/exports/{exportId}` | The export: state, steps, failure, and once done its files. |
 | `DELETE /api/projects/{projectId}/exports/{exportId}` | Delete the export and its files. |
 | `POST /api/projects/{projectId}/exports/{exportId}/cancel` | Cancel the export, running or queued. |
@@ -201,6 +208,10 @@ The server checks the reasons after the selection, whatever the client sends. A 
 ```
 
 A done export signs the reasons into the `review` of `manifest.json`. [Archive format](archive-format.md#the-review) describes it.
+
+### Checking a request before the export
+
+`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404. The add's Review sends exactly the reasons `needs` lists.
 
 ### pip exports
 
@@ -278,7 +289,7 @@ A done pip export signs the reasons into the `review` of `manifest.json`. [Archi
 | `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `ephemeral` and `idleMinutes`. |
 | `GET /api/instance/logo` | The logo the policy file names, as read at start, with its type. 404 when the policy names none. |
 
-`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets and the three limits, and `brand` the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
+`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
 
 <!-- run -->
 <!-- expect: "ready":true -->
@@ -500,7 +511,7 @@ The two read routes answer any request whose token passes the check, whoever sta
 | `review.state` | `kept`, `kept-out`, `not-carried`, `not-recorded` (0.7.0 or earlier kept none), `figures` (0.8.0 kept the figures alone), `not-read` (refused) or `waiting` (before the signature verifies) |
 | `review.problem` | Why the import kept the review out, naming the field and repeating no value |
 | `review.figures` | The review's figures, when the state is `kept` or `figures` |
-| `review.signed` | The lists of the kept review: `updates`, `kept`, `jumps`, `left`, `unchanged` and `yanked` |
+| `review.signed` | The lists of the kept review: `updates`, `kept`, `jumps`, `left`, `unchanged` and `yanked`, and for an add `added` (each package with its `version`, and `via` for a hidden one) and `peers` (each conflict with its `dependency`, `version`, `peer`, `range`, `projectVersion` and `reason`). Both are absent from an update's review and from every archive sealed by 0.8.0 or earlier |
 | `review.cveDatabase` | The UTC day, `YYYY-MM-DD`, of the CVE database the counts come from, when the kept review carries it |
 | `archive.receivedSha256` | The sha256 of the archive as the import read it to its end. Absent on a refusal before the archive was read, and from a record written by 0.8.0 or earlier |
 | `checks.signature`, `.archive`, `.packages` | `passed`, `failed`, `not-checked` or `not-recorded` (0.4.0 or earlier) |
@@ -512,6 +523,8 @@ The two read routes answer any request whose token passes the check, whoever sta
 | --- | --- |
 | 400 | `from` is not before `to`, or they lie more than 32 days apart. The answer repeats neither |
 | 429 | Another audit is running: the service reads one at a time |
+
+A `carried` item has a `kind`: `cve`, `jump`, `yanked`, or `peer` for a peer conflict an add carried, which adds `peer` with the peer, its range and the project's version. A record written by 0.8.0 or earlier holds no `peer` item.
 
 A field that a record cannot fill is absent, never zero. A volume written by 0.7.0 or 0.8.0 answers both routes, and reading them changes no stored file.
 

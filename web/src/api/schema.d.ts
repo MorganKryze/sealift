@@ -229,6 +229,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/analyses/{analysisId}/review-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check an export request against the export's own rules
+         * @description Answers what queueExport would say of the same request, through the same checks, and the review the seal would sign. It writes nothing and queues nothing. A request the export refuses before reading its reasons answers 200 with that refusal as its one cause; an unknown project or analysis answers 404.
+         */
+        post: operations["checkReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/exports/{exportId}": {
         parameters: {
             query?: never;
@@ -1061,6 +1084,53 @@ export interface components {
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
             text: string;
         };
+        /** @description What the export says of a request. ready is true when queueExport would queue it as sent. Each list holds at most 10,000 entries. */
+        ReviewCheck: {
+            ready: boolean;
+            /** @description Each reason the request asks, covered or not. A reason for it has its kind and names exactly its dependencies; one reason covers every need of its kind and dependency. */
+            needs: components["schemas"]["ReasonNeed"][];
+            /** @description Each cause the export refuses the request for, worded as the export words it. No reason lifts a refusal. */
+            refusals: string[];
+            /** @description Each given reason that is unreadable, repeated or covers nothing. */
+            reasonProblems: string[];
+            signed: components["schemas"]["ReviewSigned"];
+        };
+        /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes. */
+        ReasonNeed: {
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch. */
+            kind: string;
+            dependencies: string[];
+            version: string;
+            from?: string;
+            cves?: string[];
+            peer?: string;
+            peerVersion?: string;
+            covered: boolean;
+        };
+        /** @description The lists the seal would sign. added holds each package an add names, without via, and each hidden one under the via it ships with. moves holds each version change, jump marking one that leaves its line. */
+        ReviewSigned: {
+            added: components["schemas"]["SignedAdded"][];
+            moves: components["schemas"]["SignedMove"][];
+            peers: components["schemas"]["SignedPeer"][];
+        };
+        SignedAdded: {
+            name: string;
+            version: string;
+            via?: string;
+        };
+        SignedMove: {
+            name: string;
+            from: string;
+            to: string;
+            jump: boolean;
+        };
+        SignedPeer: {
+            dependency: string;
+            version: string;
+            peer: string;
+            range: string;
+            projectVersion: string;
+        };
         /** @description One export job, its state and its files. */
         Export: {
             id: string;
@@ -1506,6 +1576,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Export"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    checkReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportRequest"];
+            };
+        };
+        responses: {
+            /** @description What the export would say */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewCheck"];
                 };
             };
             default: components["responses"]["Problem"];

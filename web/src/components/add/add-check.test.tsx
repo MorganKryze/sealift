@@ -1,0 +1,369 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import type { ReactNode } from "react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { Lookup } from "@/api/adds"
+import { onlineCrumbs } from "@/lib/places"
+
+import { AddCheck } from "./add-check"
+import { AddConflict } from "./add-conflict"
+
+const navigate = vi.fn()
+
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigate,
+  Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}))
+
+// Paris sits east of UTC, so a release just before midnight in UTC falls on the next local day.
+vi.hoisted(() => {
+  ;(globalThis as unknown as { process: { env: Record<string, string> } }).process.env.TZ = "Europe/Paris"
+})
+
+const target = { os: "linux", cpu: "x64", libc: "glibc", node: "22.17.1", pnpmVer: "10.34.5" }
+const pipTarget = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
+const instance = { brand: { name: "sealift", online: "Online", offline: "Offline", reviewWord: "PR", logo: false }, policy: { target, pipTarget } }
+
+const found = (name: string, extra: Partial<Lookup> = {}): Lookup => ({
+  name,
+  ecosystem: "npm",
+  state: "found",
+  version: "4.1.12",
+  accepted: "4.1.12",
+  published: "2026-10-14T09:00:00Z",
+  majors: ["4.1.12"],
+  publisher: { state: "named", name: "colinhacks" },
+  licence: { state: "stated", expression: "MIT" },
+  tree: { total: 1, hidden: [], cves: [], cveDatabase: "2026-11-30T23:30:00Z", peers: [], missing: [] },
+  ...extra,
+})
+
+type Answer = (body: { name: string; version?: string; ecosystem: string }) => Lookup | Promise<Lookup>
+let answer: Answer
+const fetchSpy = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-01T12:00:00Z"))
+  navigate.mockReset()
+  answer = (body) => found(body.name, body.version ? { version: body.version } : {})
+  fetchSpy.mockReset()
+  fetchSpy.mockImplementation(async (input, init) => {
+    const url = String(input)
+    const method = init?.method ?? "GET"
+    if (method === "GET" && url === "/api/settings") return json({ target, minReleaseAgeDays: 7, resolveParallelism: 8, downloadParallelism: 8 })
+    if (method === "GET" && url === "/api/instance") return json(instance)
+    if (method === "POST" && url === "/api/lookups") return json(await answer(JSON.parse(String(init?.body))))
+    if (method === "POST" && url === "/api/adds") {
+      return json({ project: { id: "zod-1a2b3c", name: "zod", ecosystem: "npm", analyses: [], exports: [] }, analysis: { id: "20261201T120000Z", projectId: "zod-1a2b3c", state: "queued", createdAt: "2026-12-01T12:00:00Z" } }, 201)
+    }
+    throw new Error(`unexpected request ${method} ${url}`)
+  })
+  vi.stubGlobal("fetch", fetchSpy)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+function withClient(ui: ReactNode) {
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>)
+}
+
+const lookups = () => fetchSpy.mock.calls.filter(([url, init]) => String(url) === "/api/lookups" && init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)))
+const field = () => screen.getByRole("textbox", { name: "Package names" })
+function type(text: string) {
+  fireEvent.change(field(), { target: { value: text } })
+  fireEvent.keyDown(field(), { key: "Enter" })
+}
+const rowOf = (name: string) => screen.getByRole("row", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) })
+
+describe("Add, the Check step", () => {
+  it("opens on the four steps and sends no lookup before a name", async () => {
+    withClient(<AddCheck />)
+    const steps = screen.getByRole("navigation", { name: "Session steps" })
+    expect(within(steps).getAllByText(/^(Check|Analyse|Review|Seal)$/).map((el) => el.textContent)).toEqual(["Check", "Analyse", "Review", "Seal"])
+    expect(screen.getByRole("heading", { level: 1, name: "Add packages" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
+    expect(screen.getByText("Add a package first")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Analyse" })).toHaveAttribute("aria-disabled", "true")
+    await screen.findByText("22.17.1")
+    expect(lookups()).toEqual([])
+  })
+
+  it("holds one ecosystem and disables the choice with its reason while a row exists", async () => {
+    withClient(<AddCheck />)
+    expect(screen.getByRole("button", { name: "npm" })).toHaveAttribute("aria-pressed", "true")
+    type("zod")
+    await screen.findByText("colinhacks")
+    const pip = screen.getByRole("button", { name: "pip" })
+    expect(pip).toBeDisabled()
+    const reason = screen.getByText("Remove every package to switch")
+    expect(pip).toHaveAttribute("aria-describedby", reason.id)
+    fireEvent.click(screen.getByRole("button", { name: "Remove zod" }))
+    expect(pip).toBeEnabled()
+    fireEvent.click(pip)
+    type("requests==2.32.5")
+    await waitFor(() => expect(lookups().at(-1)).toEqual({ ecosystem: "pip", name: "requests", version: "2.32.5" }))
+  })
+
+  it("shows the deployment's target for the ecosystem", async () => {
+    withClient(<AddCheck />)
+    expect((await screen.findByText("22.17.1")).closest("p")).toHaveTextContent("Node 22.17.1 · linux x64")
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    expect((await screen.findByText("3.11.2")).closest("p")).toHaveTextContent("Python 3.11.2 · linux x86_64 · glibc 2.28")
+  })
+
+  it("shows Looking up on a row until its answer arrives", async () => {
+    let release: (lookup: Lookup) => void = () => {}
+    answer = () => new Promise((done) => (release = done))
+    withClient(<AddCheck />)
+    type("zod")
+    expect(within(rowOf("zod")).getByText("Looking up")).toBeInTheDocument()
+    expect(screen.getByText("Looking up 1 package", { selector: "span" })).toBeInTheDocument()
+    await act(async () => release(found("zod")))
+    await waitFor(() => expect(within(rowOf("zod")).queryByText("Looking up")).toBeNull())
+    expect(within(rowOf("zod")).getByText("colinhacks")).toBeInTheDocument()
+  })
+
+  it("shows each fact in its column under a legend with the totals and the database's date", async () => {
+    answer = (body) =>
+      body.name === "date-fns"
+        ? found("date-fns", { version: "4.1.0", published: "2024-09-17T10:00:00Z", publisher: { state: "named", name: "kossnocorp" } })
+        : found(body.name, { published: "2026-11-30T23:30:00Z" })
+    withClient(<AddCheck />)
+    type("zod date-fns")
+    await screen.findByText("kossnocorp")
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent)
+    expect(headers.slice(0, 5)).toEqual(["Package", "Version", "Released", "Publisher", "Licence"])
+    expect(screen.getByRole("columnheader", { name: /^2 packages/ })).toBeInTheDocument()
+    expect(screen.getByText("CVE lists updated today, 00:30")).toBeInTheDocument()
+    const zod = within(rowOf("zod")).getAllByRole("cell").map((c) => c.textContent)
+    expect(zod.slice(0, 5)).toEqual(["zod", "4.1.12", "1 Dec", "colinhacks", "MIT"])
+    expect(within(rowOf("date-fns")).getByText("17 Sept 2024")).toBeInTheDocument()
+  })
+
+  it("folds the severity columns to one 0 while no row carries a CVE", async () => {
+    answer = (body) =>
+      body.name === "html-minifier"
+        ? found("html-minifier", { tree: { total: 1, hidden: [], cves: [{ id: "CVE-2022-37620", severity: "HIGH", fixedIn: "" }], cveDatabase: "2026-12-01T06:12:00Z", peers: [], missing: [] } })
+        : found(body.name)
+    withClient(<AddCheck />)
+    type("zod")
+    await screen.findByText("colinhacks")
+    expect(screen.getByRole("columnheader", { name: /Known CVEs/ })).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: "critical" })).toBeNull()
+    expect(screen.getByTestId("cve-totals")).toHaveTextContent(/^0$/)
+    type("html-minifier")
+    await waitFor(() => expect(screen.getByRole("columnheader", { name: "critical" })).toBeInTheDocument())
+    expect(screen.getAllByTestId("cve-total").map((c) => c.textContent)).toEqual(["0", "1", "0", "0"])
+  })
+
+  it("opens the majors in place and looks the row up again on a choice", async () => {
+    answer = (body) => found("zod", { version: body.version ?? "4.1.12", majors: ["4.1.12", "3.25.76"] })
+    withClient(<AddCheck />)
+    type("zod")
+    const version = await within(rowOf("zod")).findByRole("button", { name: /4\.1\.12/ })
+    expect(version).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(version)
+    expect(version).toHaveAttribute("aria-expanded", "true")
+    fireEvent.click(screen.getByRole("button", { name: /^3\.25\.76/ }))
+    await waitFor(() => expect(lookups().at(-1)).toEqual({ ecosystem: "npm", name: "zod", version: "3.25.76" }))
+    expect(await within(rowOf("zod")).findByRole("button", { name: /3\.25\.76/ })).toBeInTheDocument()
+  })
+
+  it("offers no choice for a package with one major", async () => {
+    withClient(<AddCheck />)
+    type("zod")
+    await screen.findByText("colinhacks")
+    expect(within(rowOf("zod")).queryByRole("button", { name: /4\.1\.12/ })).toBeNull()
+    expect(within(rowOf("zod")).getByText("4.1.12")).toBeInTheDocument()
+  })
+
+  it("opens each CVE with its severity and its fix, not on the registry, or No fixed version", async () => {
+    const cves = [
+      { id: "CVE-2024-0001", severity: "HIGH", fixedIn: "1.12.3", fixPublished: true },
+      { id: "CVE-2024-0002", severity: "MEDIUM", fixedIn: "1.13.0", fixPublished: false },
+      { id: "CVE-2024-0003", severity: "LOW", fixedIn: "" },
+    ]
+    answer = () => found("axios", { tree: { total: 1, hidden: [], cves, cveDatabase: "2026-12-01T06:12:00Z", peers: [], missing: [] } })
+    withClient(<AddCheck />)
+    type("axios")
+    const count = await within(rowOf("axios")).findByRole("button", { name: "1 high CVE on axios" })
+    fireEvent.click(count)
+    expect(count).toHaveAttribute("aria-expanded", "true")
+    const list = screen.getByRole("list", { name: "Known CVEs of axios" })
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "CVE-2024-0001highFixed in 1.12.3",
+      "CVE-2024-0002medium1.13.0 not on npm",
+      "CVE-2024-0003lowNo fixed version",
+    ])
+  })
+
+  it("closes an unknown row in red with its remove button", async () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("zod-openapi-generatorr")
+    const row = rowOf("zod-openapi-generatorr")
+    expect(await within(row).findByText("No package with this name on npm")).toBeInTheDocument()
+    expect(row).toHaveAttribute("data-tone", "bad")
+    expect(within(row).getByRole("button", { name: "Remove zod-openapi-generatorr" })).toBeInTheDocument()
+    expect(screen.getByText("1 package to fix first")).toBeInTheDocument()
+  })
+
+  it("closes a malformed row in red naming the rule it breaks", async () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "malformed", rule: "A name holds no capital letter", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("LeftPad")
+    const row = rowOf("LeftPad")
+    expect(await within(row).findByText("A name holds no capital letter")).toBeInTheDocument()
+    expect(row).toHaveAttribute("data-tone", "bad")
+    expect(within(row).getByRole("button", { name: "Remove LeftPad" })).toBeInTheDocument()
+    expect(screen.getByText("1 package to fix first")).toBeInTheDocument()
+  })
+
+  it("moves focus to the names field after a remove", async () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("zod-openapi-generatorr")
+    const remove = await within(rowOf("zod-openapi-generatorr")).findByRole("button", { name: "Remove zod-openapi-generatorr" })
+    remove.focus()
+    fireEvent.click(remove)
+    expect(screen.getByLabelText("Package names")).toHaveFocus()
+  })
+
+  it("labels the remove column for every reader", () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("left-pad")
+    const headers = within(screen.getByRole("table")).getAllByRole("columnheader")
+    expect(headers.map((th) => (th.textContent ?? "").trim()).filter((t) => t === "")).toEqual([])
+    expect(screen.getByRole("table").parentElement).toHaveClass("relative")
+  })
+
+  it("offers Use with the newest accepted version and no threshold", async () => {
+    answer = (body) =>
+      body.version === "7.2.4"
+        ? found("vite", { state: "too-new", version: "7.2.4", accepted: "7.1.12", published: "2026-11-29T08:00:00Z", majors: ["7.1.12"] })
+        : found("vite", { version: body.version ?? "7.1.12", majors: ["7.1.12"] })
+    withClient(<AddCheck />)
+    type("vite@7.2.4")
+    const use = await screen.findByRole("button", { name: "Use 7.1.12" })
+    const row = rowOf("vite")
+    expect(row).toHaveAttribute("data-tone", "warn")
+    expect(screen.getByText("Too new for this instance")).toBeInTheDocument()
+    expect(within(row).getByText("29 Nov")).toHaveClass("text-warn")
+    expect(document.body.textContent).not.toMatch(/\b7 days\b|minimum|release age/i)
+    fireEvent.click(use)
+    await waitFor(() => expect(lookups().at(-1)).toEqual({ ecosystem: "npm", name: "vite", version: "7.1.12" }))
+    await waitFor(() => expect(screen.queryByText("Too new for this instance")).toBeNull())
+  })
+
+  it("shows the first identifier and +n, opening the whole expression in place", async () => {
+    const expression = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+    answer = () => found("numpy", { licence: { state: "stated", expression } })
+    withClient(<AddCheck />)
+    type("numpy")
+    const more = await screen.findByRole("button", { name: "4 more licences of numpy" })
+    expect(more).toHaveTextContent("+4")
+    expect(within(rowOf("numpy")).getByText("BSD-3-Clause")).toBeInTheDocument()
+    fireEvent.click(more)
+    expect(more).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(expression)).toBeInTheDocument()
+  })
+
+  it("says Not stated for a version with none", async () => {
+    answer = () => found("left-pad", { licence: { state: "not-stated" } })
+    withClient(<AddCheck />)
+    type("left-pad")
+    expect(await within(rowOf("left-pad")).findByText("Not stated")).toBeInTheDocument()
+  })
+
+  it("shows the publisher's state in words", async () => {
+    answer = (body) =>
+      body.name === "plone.namedfile"
+        ? found(body.name, { ecosystem: "pip", publisher: { state: "no-attestation" } })
+        : body.name === "zope.interface"
+          ? found(body.name, { ecosystem: "pip", publisher: { state: "not-available" }, published: undefined })
+          : found(body.name, { ecosystem: "pip", publisher: { state: "named", name: "psf/requests" } })
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    type("requests plone.namedfile zope.interface")
+    expect(await within(rowOf("requests")).findByText("psf/requests")).toBeInTheDocument()
+    expect(await within(rowOf("plone.namedfile")).findByText("No attestation")).toBeInTheDocument()
+    const missing = rowOf("zope.interface")
+    await waitFor(() => expect(within(missing).getAllByRole("cell")[3]).toHaveTextContent(/^Not available$/))
+    expect(within(missing).queryByText("No attestation")).toBeNull()
+  })
+
+  it("renders registry texts as text", async () => {
+    const html = "<img src=x onerror=alert(1)>"
+    answer = () => found("evil", { publisher: { state: "named", name: html }, licence: { state: "stated", expression: `<b>MIT</b>` } })
+    withClient(<AddCheck />)
+    type("evil")
+    expect(await within(rowOf("evil")).findByText(html)).toBeInTheDocument()
+    expect(within(rowOf("evil")).getByText("<b>MIT</b>")).toBeInTheDocument()
+    expect(document.querySelector("img[src=x]")).toBeNull()
+    expect(document.querySelector("b")).toBeNull()
+  })
+
+  it("announces Looking up once per batch", async () => {
+    withClient(<AddCheck />)
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(/^$/)
+    type("zod axios ws")
+    expect(status).toHaveTextContent(/^Looking up 3 packages$/)
+    await screen.findAllByText("colinhacks")
+    await waitFor(() => expect(screen.queryAllByText("Looking up")).toHaveLength(0))
+    expect(status).toHaveTextContent(/^$/)
+    type("date-fns")
+    expect(status).toHaveTextContent(/^Looking up 1 package$/)
+  })
+
+  it("sends the versions Check took on Analyse and opens the crossing", async () => {
+    withClient(<AddCheck />)
+    type("zod")
+    await screen.findByText("colinhacks")
+    const analyse = screen.getByRole("button", { name: "Analyse" })
+    expect(analyse).not.toHaveAttribute("aria-disabled")
+    fireEvent.click(analyse)
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "zod-1a2b3c" } }))
+    const sent = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/adds")
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ ecosystem: "npm", packages: [{ name: "zod", version: "4.1.12" }] })
+  })
+
+  it("sends the moves of the conflicts settled on the peer's version only", async () => {
+    const peer = (name: string) => ({ dependency: "react-quill", version: "2.0.0", peer: name, range: "^18.0.0", projectVersion: "19.1.0", needed: "18.3.1", moves: [{ name, version: "18.3.1" }] })
+    answer = (body) => found(body.name, { version: "2.0.0", tree: { total: 1, hidden: [], cves: [], cveDatabase: "2026-11-30T23:30:00Z", peers: [peer("react"), peer("react-dom")], missing: [] } })
+    const inner = fetchSpy.getMockImplementation()!
+    fetchSpy.mockImplementation(async (input, init) => (String(input) === "/api/projects/web" ? json({ id: "web", name: "web", ecosystem: "npm", analyses: [], exports: [] }) : inner(input, init)))
+    withClient(<AddCheck project="web" />)
+    type("react-quill")
+    fireEvent.click(await screen.findByRole("button", { name: "react-dom 18.3.1" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "react-dom 18.3.1" })).toHaveAttribute("aria-pressed", "true"))
+    expect(screen.getByRole("button", { name: "react 18.3.1" })).toHaveAttribute("aria-pressed", "false")
+    await waitFor(() => expect(screen.getByRole("button", { name: "Analyse" })).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(screen.getByRole("button", { name: "Analyse" }))
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/adds")).toBe(true))
+    const sent = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/adds")
+    expect(JSON.parse(String(sent?.[1]?.body)).moves).toEqual([{ name: "react-dom", version: "18.3.1" }])
+  })
+
+  it("reads Home › Add on the add's page", () => {
+    expect(onlineCrumbs("/add")).toEqual([{ label: "Home", to: "/" }, { label: "Add" }])
+  })
+  it("says The newest only of a package at its newest version", () => {
+    const conflict = { peer: "react", projectVersion: "19.1.0", needed: "18.3.1", range: "^18.0.0", moves: [] }
+    const { rerender } = render(<AddConflict conflict={{ ...conflict, packages: [{ name: "use-sync-external-store", newest: "1.2.2", named: true }] }} keepProject onChoose={vi.fn()} />)
+    expect(screen.getByText("use-sync-external-store 1.2.2 needs react 18.3.1.")).toBeInTheDocument()
+    rerender(<AddConflict conflict={{ ...conflict, packages: [{ name: "use-sync-external-store", newest: "1.6.0" }] }} keepProject onChoose={vi.fn()} />)
+    expect(screen.getByText("The newest use-sync-external-store 1.6.0 needs react 18.3.1.")).toBeInTheDocument()
+  })
+})

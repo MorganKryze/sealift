@@ -1813,6 +1813,13 @@ func TestQueueExportFailsWithoutAReadableProjectScan(t *testing.T) {
 			if !errors.Is(err, ErrNoProjectScan) || !strings.Contains(err.Error(), "project.trivy.json") {
 				t.Errorf("scan %q under %s: QueueExport = %v, want ErrNoProjectScan naming project.trivy.json", scan, rule, err)
 			}
+			if err != nil && strings.Contains(err.Error(), "/") {
+				t.Errorf("scan %q under %s: QueueExport cause %q carries a path", scan, rule, err)
+			}
+			_, checkErr := svc.CheckExport(project.ID, "20260917T101502Z", ExportRequest{Selection: map[string][]string{}, IncludeProject: true})
+			if !errors.Is(checkErr, ErrNoProjectScan) || strings.Contains(checkErr.Error(), "/") {
+				t.Errorf("scan %q under %s: CheckExport = %v, want ErrNoProjectScan without a path", scan, rule, checkErr)
+			}
 			noExportReserved(t, project)
 		}
 	}

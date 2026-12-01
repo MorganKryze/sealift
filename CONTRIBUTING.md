@@ -98,6 +98,9 @@ When a screen changes, re-read the pages that describe it, since they quote its 
 | Review, its panels and info buttons | `docs/workflow.md`, `docs/how-sealift-chooses.md` |
 | Check, Review and Ready to seal of a pip crossing | `docs/python.md`, `docs/troubleshooting.md`, `docs/how-sealift-chooses.md` |
 | Analyse of a pip crossing | `docs/python.md`, `docs/troubleshooting.md` |
+| Add only: Check of new packages | `docs/adding.md`, `lab/README.md` |
+| Add to a project: the project list and Check with its peer conflicts | `docs/adding.md`, `lab/README.md` |
+| Review of an add: Decide, the reasons and Ready to seal | `docs/adding.md`, `docs/dev/api.md`, `lab/README.md` |
 | Seal and Sealed, npm and pip | `docs/workflow.md`, `docs/getting-started.md`, `docs/troubleshooting.md`, `docs/air-gap.md` |
 | Instance | `docs/settings.md`, `docs/deployment.md`, `docs/getting-started.md` |
 | Home and the refused panel (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/troubleshooting.md` |

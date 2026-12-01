@@ -360,56 +360,70 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 // refuses them. An add asks only for what it brings (addAsked). Empty when
 // the export may go.
 func CheckReasons(r Result, req ExportRequest, p policy.Review) []string {
+	return checkOf(r, req, p).problems
+}
+
+// checkOf is CheckReasons with each need, refusal and reason problem
+// apart. The review is left for the caller.
+func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	asks := askedOf(r, req)
 	if r.Add != nil {
 		asks = addAsked(r, req)
 	}
 	covered, reasonProblems := cover(r, asks, req.Reasons)
-	var problems []string
+	var c ReviewCheck
+	refuse := func(words string) {
+		c.problems = append(c.problems, words)
+		c.Refusals = append(c.Refusals, words)
+	}
 	for _, a := range asks {
 		d := a.dep
 		for _, v := range a.jumps {
 			_, ok := covered[MajorJumpReason][d.Name]
-			switch {
-			case p.MajorJump == policy.Refuse:
-				problems = append(problems, fmt.Sprintf("review.majorJump is refuse: %s %s to %s cannot cross", d.Name, d.Current, v))
-			case !ok:
-				problems = append(problems, fmt.Sprintf("%s %s to %s leaves %s and needs a reason", d.Name, d.Current, v, lineWords(d.Current)))
+			if p.MajorJump == policy.Refuse {
+				refuse(fmt.Sprintf("review.majorJump is refuse: %s %s to %s cannot cross", d.Name, d.Current, v))
+				continue
 			}
+			c.need(ReasonNeed{Kind: MajorJumpReason, Dependencies: []string{d.Name}, Version: v, From: d.Current, Covered: ok},
+				fmt.Sprintf("%s %s to %s leaves %s and needs a reason", d.Name, d.Current, v, lineWords(d.Current)))
 		}
 		_, ok := covered[CVEWithoutFixReason][d.Name]
 		for _, h := range a.held {
 			if p.CVEWithoutFix == policy.Refuse && !a.leftOut {
 				// The refusal counts what the tree ships, held or not.
 				if ids := slices.Concat(h.noFix, h.heldNoFix); len(ids) > 0 {
-					problems = append(problems, fmt.Sprintf("review.cveWithoutFix is refuse: %s %s keeps %s, which no version fixes, and cannot cross", d.Name, h.version, andList(ids)))
+					refuse(fmt.Sprintf("review.cveWithoutFix is refuse: %s %s keeps %s, which no version fixes, and cannot cross", d.Name, h.version, andList(ids)))
 				}
 				continue
 			}
 			if len(h.noFix) == 0 {
 				continue
 			}
-			if !ok {
-				problems = append(problems, fmt.Sprintf("%s %s keeps %s, which no version fixes, and needs a reason", d.Name, h.version, andList(h.noFix)))
-			}
+			c.need(ReasonNeed{Kind: CVEWithoutFixReason, Dependencies: []string{d.Name}, Version: h.version, CVEs: h.noFix, Covered: ok},
+				fmt.Sprintf("%s %s keeps %s, which no version fixes, and needs a reason", d.Name, h.version, andList(h.noFix)))
 		}
 		_, ok = covered[PeerMismatchReason][d.Name]
-		for _, c := range a.peers {
-			switch {
-			case p.PeerMismatch == policy.Refuse:
-				problems = append(problems, "review.peerMismatch is refuse: "+peerFact(c))
-			case !ok:
-				problems = append(problems, fmt.Sprintf("%s %s does not accept %s %s as its peer and needs a reason", c.Dependency, c.Version, c.Peer, c.ProjectVersion))
+		for _, pc := range a.peers {
+			if p.PeerMismatch == policy.Refuse {
+				refuse("review.peerMismatch is refuse: " + peerFact(pc))
+				continue
 			}
+			c.need(ReasonNeed{Kind: PeerMismatchReason, Dependencies: []string{d.Name}, Version: pc.Version, Peer: pc.Peer, PeerVersion: pc.ProjectVersion, Covered: ok},
+				fmt.Sprintf("%s %s does not accept %s %s as its peer and needs a reason", pc.Dependency, pc.Version, pc.Peer, pc.ProjectVersion))
 		}
 	}
 	// A lockfile package the walk cannot place has no dependency for a
 	// reason to name: the export fails closed, whatever the policy.
 	if req.IncludeProject {
-		problems = append(problems, unplacedWithoutFix(r, req)...)
+		for _, words := range unplacedWithoutFix(r, req) {
+			refuse(words)
+		}
 	}
 	// A name listed twice may word one problem twice.
-	return append(slices.Compact(problems), reasonProblems...)
+	c.problems = append(slices.Compact(c.problems), reasonProblems...)
+	c.Refusals = slices.Compact(c.Refusals)
+	c.ReasonProblems = reasonProblems
+	return c
 }
 
 // peerFact words a peer conflict as the refusal states it: no release of

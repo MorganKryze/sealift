@@ -45,6 +45,13 @@ describe("PolicySection", () => {
     expect(valueOf("Yanked release")).toBe("Refused")
   })
 
+  it("shows the peer rule beside the other three", () => {
+    render(<PolicySection policy={{ ...policy, review: { ...policy.review, peerMismatch: "refuse" } }} ephemeral={false} />)
+    const terms = [...document.querySelectorAll("dt")].map((dt) => dt.textContent)
+    expect(terms.slice(terms.indexOf("Major jump"), terms.indexOf("Major jump") + 4)).toEqual(["Major jump", "CVE without fix", "Yanked release", "Peer conflict"])
+    expect(valueOf("Peer conflict")).toBe("Refused")
+  })
+
   it("names a target outside the platform list by its fields", () => {
     render(<PolicySection policy={{ ...policy, target: { ...policy.target, os: "darwin", cpu: "arm64", libc: "" } }} ephemeral={false} />)
     expect(valueOf("npm target")).toBe("Node 22.17.1, darwin arm64")

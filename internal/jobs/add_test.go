@@ -2308,7 +2308,7 @@ func TestSetLeavesOutAndWarnsOfAnAddWhoseExportManifestIsPastTheBound(t *testing
 }
 
 func TestSetWarnsOfACrossingWhoseHeldPackagesCannotBeRead(t *testing.T) {
-	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	const want = "The update of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
 	f, p := reactShop(t)
 	crossing(t, p, "20260402T100000Z", nil, "lodash@4.17.21", "react@18.3.1")
 	path := filepath.Join(p.Dir, "exports", "20260402T100000Z", "manifest.json")

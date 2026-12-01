@@ -1040,6 +1040,36 @@ type Reason struct {
 // ReasonKind defines model for Reason.Kind.
 type ReasonKind string
 
+// ReasonNeed One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes.
+type ReasonNeed struct {
+	Covered      bool      `json:"covered"`
+	Cves         *[]string `json:"cves,omitempty"`
+	Dependencies []string  `json:"dependencies"`
+	From         *string   `json:"from,omitempty"`
+
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch.
+	Kind        string  `json:"kind"`
+	Peer        *string `json:"peer,omitempty"`
+	PeerVersion *string `json:"peerVersion,omitempty"`
+	Version     string  `json:"version"`
+}
+
+// ReviewCheck What the export says of a request. ready is true when queueExport would queue it as sent. Each list holds at most 10,000 entries.
+type ReviewCheck struct {
+	// Needs Each reason the request asks, covered or not. A reason for it has its kind and names exactly its dependencies; one reason covers every need of its kind and dependency.
+	Needs []ReasonNeed `json:"needs"`
+	Ready bool         `json:"ready"`
+
+	// ReasonProblems Each given reason that is unreadable, repeated or covers nothing.
+	ReasonProblems []string `json:"reasonProblems"`
+
+	// Refusals Each cause the export refuses the request for, worded as the export words it. No reason lifts a refusal.
+	Refusals []string `json:"refusals"`
+
+	// Signed The lists the seal would sign. added holds each package an add names, without via, and each hidden one under the via it ships with. moves holds each version change, jump marking one that leaves its line.
+	Signed ReviewSigned `json:"signed"`
+}
+
 // ReviewPolicy What a selection needs before it can cross.
 type ReviewPolicy struct {
 	// CveWithoutFix reason lets the selection cross with a reason written for it; refuse stops it.
@@ -1061,6 +1091,13 @@ type ReviewPolicy struct {
 // ReviewRule reason lets the selection cross with a reason written for it; refuse stops it.
 type ReviewRule string
 
+// ReviewSigned The lists the seal would sign. added holds each package an add names, without via, and each hidden one under the via it ships with. moves holds each version change, jump marking one that leaves its line.
+type ReviewSigned struct {
+	Added []SignedAdded `json:"added"`
+	Moves []SignedMove  `json:"moves"`
+	Peers []SignedPeer  `json:"peers"`
+}
+
 // Settings The values the deployment set, read only; the policy file changes them.
 type Settings struct {
 	DownloadParallelism int `json:"downloadParallelism"`
@@ -1076,6 +1113,30 @@ type Signal struct {
 	Blocking bool   `json:"blocking"`
 	Evidence string `json:"evidence"`
 	Name     string `json:"name"`
+}
+
+// SignedAdded defines model for SignedAdded.
+type SignedAdded struct {
+	Name    string  `json:"name"`
+	Version string  `json:"version"`
+	Via     *string `json:"via,omitempty"`
+}
+
+// SignedMove defines model for SignedMove.
+type SignedMove struct {
+	From string `json:"from"`
+	Jump bool   `json:"jump"`
+	Name string `json:"name"`
+	To   string `json:"to"`
+}
+
+// SignedPeer defines model for SignedPeer.
+type SignedPeer struct {
+	Dependency     string `json:"dependency"`
+	Peer           string `json:"peer"`
+	ProjectVersion string `json:"projectVersion"`
+	Range          string `json:"range"`
+	Version        string `json:"version"`
 }
 
 // SigningKey The public half of the key that signs exports. The private half is never served.
@@ -1164,6 +1225,9 @@ type CreateProjectMultipartRequestBody CreateProjectMultipartBody
 
 // QueueExportJSONRequestBody defines body for QueueExport for application/json ContentType.
 type QueueExportJSONRequestBody = ExportRequest
+
+// CheckReviewJSONRequestBody defines body for CheckReview for application/json ContentType.
+type CheckReviewJSONRequestBody = ExportRequest
 
 // SetProjectTargetJSONRequestBody defines body for SetProjectTarget for application/json ContentType.
 type SetProjectTargetJSONRequestBody = Target
@@ -1355,6 +1419,9 @@ type ServerInterface interface {
 	// GetAnalysisLog Get an analysis' full log
 	// (GET /projects/{projectId}/analyses/{analysisId}/log)
 	GetAnalysisLog(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
+	// CheckReview Check an export request against the export's own rules
+	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
+	CheckReview(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId)
@@ -1776,6 +1843,41 @@ func (siw *ServerInterfaceWrapper) GetAnalysisLog(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// CheckReview operation middleware
+func (siw *ServerInterfaceWrapper) CheckReview(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "analysisId" -------------
+	var analysisId AnalysisId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "analysisId", r.PathValue("analysisId"), &analysisId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "analysisId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CheckReview(w, r, projectId, analysisId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteExport operation middleware
 func (siw *ServerInterfaceWrapper) DeleteExport(w http.ResponseWriter, r *http.Request) {
 
@@ -2137,6 +2239,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/log", wrapper.GetAnalysisLog)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/cancel", wrapper.CancelAnalysis)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/exports", wrapper.QueueExport)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/review-check", wrapper.CheckReview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.DeleteExport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.GetExport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/cancel", wrapper.CancelExport)
@@ -2810,6 +2913,47 @@ func (response GetAnalysisLogdefaultApplicationProblemPlusJSONResponse) VisitGet
 	return err
 }
 
+type CheckReviewRequestObject struct {
+	ProjectId  ProjectId  `json:"projectId"`
+	AnalysisId AnalysisId `json:"analysisId"`
+	Body       *CheckReviewJSONRequestBody
+}
+
+type CheckReviewResponseObject interface {
+	VisitCheckReviewResponse(w http.ResponseWriter) error
+}
+
+type CheckReview200JSONResponse ReviewCheck
+
+func (response CheckReview200JSONResponse) VisitCheckReviewResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CheckReviewdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CheckReviewdefaultApplicationProblemPlusJSONResponse) VisitCheckReviewResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteExportRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 	ExportId  ExportId  `json:"exportId"`
@@ -3173,6 +3317,9 @@ type StrictServerInterface interface {
 	// GetAnalysisLog Get an analysis' full log
 	// (GET /projects/{projectId}/analyses/{analysisId}/log)
 	GetAnalysisLog(ctx context.Context, request GetAnalysisLogRequestObject) (GetAnalysisLogResponseObject, error)
+	// CheckReview Check an export request against the export's own rules
+	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
+	CheckReview(ctx context.Context, request CheckReviewRequestObject) (CheckReviewResponseObject, error)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(ctx context.Context, request DeleteExportRequestObject) (DeleteExportResponseObject, error)
@@ -3643,6 +3790,40 @@ func (sh *strictHandler) GetAnalysisLog(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetAnalysisLogResponseObject); ok {
 		if err := validResponse.VisitGetAnalysisLogResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CheckReview operation middleware
+func (sh *strictHandler) CheckReview(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId) {
+	var request CheckReviewRequestObject
+
+	request.ProjectId = projectId
+	request.AnalysisId = analysisId
+
+	var body CheckReviewJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CheckReview(ctx, request.(CheckReviewRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CheckReview")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CheckReviewResponseObject); ok {
+		if err := validResponse.VisitCheckReviewResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -356,6 +356,36 @@ paths:
                 $ref: "#/components/schemas/Export"
         default:
           $ref: "#/components/responses/Problem"
+  /projects/{projectId}/analyses/{analysisId}/review-check:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/AnalysisId"
+    post:
+      operationId: checkReview
+      tags:
+        - exports
+      summary: Check an export request against the export's own rules
+      description: >
+        Answers what queueExport would say of the same request, through the
+        same checks, and the review the seal would sign. It writes nothing
+        and queues nothing. A request the export refuses before reading its
+        reasons answers 200 with that refusal as its one cause; an unknown
+        project or analysis answers 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportRequest"
+      responses:
+        "200":
+          description: What the export would say
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewCheck"
+        default:
+          $ref: "#/components/responses/Problem"
   /projects/{projectId}/exports/{exportId}:
     parameters:
       - $ref: "#/components/parameters/ProjectId"
@@ -2033,6 +2063,153 @@ components:
         - kind
         - dependencies
         - text
+    ReviewCheck:
+      type: object
+      description: >
+        What the export says of a request. ready is true when queueExport
+        would queue it as sent. Each list holds at most 10,000 entries.
+      properties:
+        ready:
+          type: boolean
+        needs:
+          type: array
+          maxItems: 10000
+          description: >
+            Each reason the request asks, covered or not. A reason for it
+            has its kind and names exactly its dependencies; one reason
+            covers every need of its kind and dependency.
+          items:
+            $ref: "#/components/schemas/ReasonNeed"
+        refusals:
+          type: array
+          maxItems: 10000
+          description: >
+            Each cause the export refuses the request for, worded as the
+            export words it. No reason lifts a refusal.
+          items:
+            type: string
+        reasonProblems:
+          type: array
+          maxItems: 10000
+          description: Each given reason that is unreadable, repeated or covers nothing.
+          items:
+            type: string
+        signed:
+          $ref: "#/components/schemas/ReviewSigned"
+      required:
+        - ready
+        - needs
+        - refusals
+        - reasonProblems
+        - signed
+    ReasonNeed:
+      type: object
+      description: >
+        One reason a request asks. version is the version that asks; from
+        the version a major jump leaves; cves the ids no version fixes;
+        peer and peerVersion the peer and the project's version of it a
+        peer conflict excludes.
+      properties:
+        kind:
+          type: string
+          description: A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch.
+        dependencies:
+          type: array
+          items:
+            type: string
+        version:
+          type: string
+        from:
+          type: string
+        cves:
+          type: array
+          items:
+            type: string
+        peer:
+          type: string
+        peerVersion:
+          type: string
+        covered:
+          type: boolean
+      required:
+        - kind
+        - dependencies
+        - version
+        - covered
+    ReviewSigned:
+      type: object
+      description: >
+        The lists the seal would sign. added holds each package an add
+        names, without via, and each hidden one under the via it ships
+        with. moves holds each version change, jump marking one that
+        leaves its line.
+      properties:
+        added:
+          type: array
+          maxItems: 10000
+          items:
+            $ref: "#/components/schemas/SignedAdded"
+        moves:
+          type: array
+          maxItems: 10000
+          items:
+            $ref: "#/components/schemas/SignedMove"
+        peers:
+          type: array
+          maxItems: 10000
+          items:
+            $ref: "#/components/schemas/SignedPeer"
+      required:
+        - added
+        - moves
+        - peers
+    SignedAdded:
+      type: object
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        via:
+          type: string
+      required:
+        - name
+        - version
+    SignedMove:
+      type: object
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        jump:
+          type: boolean
+      required:
+        - name
+        - from
+        - to
+        - jump
+    SignedPeer:
+      type: object
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        peer:
+          type: string
+        range:
+          type: string
+        projectVersion:
+          type: string
+      required:
+        - dependency
+        - version
+        - peer
+        - range
+        - projectVersion
     Export:
       type: object
       description: One export job, its state and its files.
