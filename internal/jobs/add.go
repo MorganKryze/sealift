@@ -632,3 +632,458 @@ func satisfies(rng, version string) bool {
 	}
 	return c.Check(v)
 }
+
+// ErrAddRequest reports an add the caller must fix: an ecosystem, a pin or
+// a count the add cannot hold.
+var ErrAddRequest = errors.New("jobs: add")
+
+// AddRequest names the packages of an add at the versions Check took,
+// missing peers included, and the project's dependencies moved to the
+// peer version they need. ProjectID is "" for an add with no project.
+type AddRequest struct {
+	Ecosystem store.Ecosystem
+	ProjectID string
+	Packages  []Pin
+	Moves     []Pin
+}
+
+// addName names an add with no project after its packages: the first as
+// typed, then "+<n>" for the others.
+func addName(packages []Pin) string {
+	if len(packages) == 1 {
+		return packages[0].Name
+	}
+	return fmt.Sprintf("%s +%d", packages[0].Name, len(packages)-1)
+}
+
+// checkAdd refuses an add the server cannot take, naming the rule a pin
+// breaks before anything is written.
+func checkAdd(req AddRequest) error {
+	if req.Ecosystem != store.NPM && req.Ecosystem != store.Pip {
+		return fmt.Errorf("%w: the ecosystem must be npm or pip", ErrAddRequest)
+	}
+	switch n := len(req.Packages); {
+	case n == 0:
+		return fmt.Errorf("%w: an add names at least one package", ErrAddRequest)
+	case n > MaxAddPackages:
+		return fmt.Errorf("%w: an add holds at most %d packages, missing peers included; this one holds %d", ErrAddRequest, MaxAddPackages, n)
+	}
+	if len(req.Moves) > MaxAddPackages {
+		return fmt.Errorf("%w: an add moves at most %d dependencies; this one moves %d", ErrAddRequest, MaxAddPackages, len(req.Moves))
+	}
+	if req.Ecosystem == store.Pip && len(req.Moves) > 0 {
+		return fmt.Errorf("%w: a pip add moves no dependency", ErrAddRequest)
+	}
+	seen := map[string]bool{}
+	for _, pin := range slices.Concat(req.Packages, req.Moves) {
+		name := cleanText(pin.Name, maxLookupName)
+		if pin.Version == "" {
+			return fmt.Errorf("%w: %s needs an exact version", ErrAddRequest, name)
+		}
+		if rule := lookupRule(LookupRequest{Ecosystem: req.Ecosystem, Name: pin.Name, Version: pin.Version}); rule != "" {
+			return fmt.Errorf("%w: %s: %s", ErrAddRequest, name, rule)
+		}
+		key := Set{Ecosystem: req.Ecosystem}.key(pin.Name)
+		if seen[key] {
+			return fmt.Errorf("%w: %s is named twice", ErrAddRequest, name)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// QueueAdd checks every pin, creates the project of an add with no
+// project, reserves the analysis directory, writes add.json there whole,
+// then queues an analysis of the add as QueueAnalysis queues an update.
+// A project with a job still queued or running answers store.ErrBusy:
+// the add starts from its latest crossing.
+func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, error) {
+	if err := checkAdd(req); err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	s.mu.Lock()
+	uv, index := s.uv, s.index
+	s.mu.Unlock()
+	pipReady := uv != nil && index != nil
+
+	var project store.Project
+	var err error
+	switch {
+	case req.Ecosystem == store.Pip && !pipReady && req.ProjectID == "":
+		err = errors.New("jobs: this server is not set up to analyse pip projects")
+	case req.ProjectID == "" && req.Ecosystem == store.Pip:
+		project, err = s.store.CreatePipProject(addName(req.Packages), []store.RequirementsFile{{Name: "requirements.txt", Data: []byte{}}}, store.DefaultPipTarget)
+	case req.ProjectID == "":
+		project, err = s.store.CreateProject(addName(req.Packages), []byte(`{"name":"add","private":true,"dependencies":{}}`))
+	case len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID):
+		err = fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
+	default:
+		project, err = s.store.Project(req.ProjectID)
+		if err == nil && project.Ecosystem != req.Ecosystem {
+			err = fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
+		}
+		if err == nil && req.Ecosystem == store.Pip && !pipReady {
+			err = errors.New("jobs: this server is not set up to analyse pip projects")
+		}
+	}
+	if err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	if req.Ecosystem == store.Pip && req.ProjectID != "" {
+		set, err := s.projectSet(project)
+		if err != nil {
+			return store.Project{}, store.AnalysisInfo{}, err
+		}
+		for _, pin := range req.Packages {
+			if _, held := set.Versions[set.key(pin.Name)]; held {
+				return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: %s is already in the project; an update moves it", ErrAddRequest, pin.Name)
+			}
+		}
+	}
+
+	unlock := s.lockProject(project.ID)
+	defer unlock()
+	s.queueing.RLock()
+	defer s.queueing.RUnlock()
+	s.mu.Lock()
+	_, busy := s.byProjectID[project.ID]
+	s.mu.Unlock()
+	if busy {
+		return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: wait for its analysis or export to end", store.ErrBusy)
+	}
+	pending, err := s.store.NewDir("analyses", project.ID)
+	if err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	if s.afterNewDir != nil {
+		s.afterNewDir()
+	}
+	createdAt, _ := store.JobCreatedAt(pending.ID())
+	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
+	raw := mustJSON(add)
+	if err := s.seedPending(pending, createdAt, project); err != nil {
+		_ = pending.Discard()
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	// Written before the submit, so a job that starts at once and a
+	// reader of the directory both find it whole.
+	if err := s.store.WriteAdd(pending.Path(), raw); err != nil {
+		_ = pending.Discard()
+		return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("jobs: write add.json: %w", err)
+	}
+	settings := s.store.Settings()
+	var job Job = &Analysis{
+		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg,
+		Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add,
+	}
+	if project.Ecosystem == store.Pip {
+		job = &PipAnalysis{
+			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index,
+			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add,
+		}
+	}
+	if _, err := s.queue.SubmitWith(job, func(queueID string) {
+		s.track(queueID, "analysis", project.ID, "", pending)
+	}); err != nil {
+		s.untrackPending(project.ID, "analysis", pending.ID())
+		_ = pending.Discard()
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	return project, store.AnalysisInfo{ID: pending.ID(), ProjectID: project.ID, State: store.Queued, CreatedAt: createdAt, Add: raw}, nil
+}
+
+// runAdd runs the steps of an npm add after prepare-tools: the set before
+// the add (none for an add with no project), each added package and move
+// alone with the set's peers, then the set with the add, which the after
+// figures and the add's result come from.
+func (r *run) runAdd(stored npm.Manifest) error {
+	set, err := projectSetOf(r.a.Store, r.a.Project)
+	if err != nil {
+		return err
+	}
+	before := withVersions(stored, set.Versions)
+	beforeKeys := map[string]bool{}
+	var beforeIndex rank.Index
+	if !r.a.Add.Alone {
+		pkgs, err := r.stepResolveProject(before)
+		if err != nil {
+			return err
+		}
+		if beforeIndex, err = r.stepScanProject(pkgs); err != nil {
+			return err
+		}
+		for _, p := range pkgs {
+			beforeKeys[p.Key()] = true
+		}
+	}
+	pins := slices.Concat(r.a.Add.Packages, r.a.Add.Moves)
+	afterVersions := map[string]string{}
+	for _, pin := range pins {
+		afterVersions[pin.Name] = pin.Version
+	}
+	after := withVersions(before, afterVersions)
+
+	var deps []depInfo
+	_ = r.runStep("list-candidates", func() error {
+		for i, pin := range pins {
+			d := r.listOneCandidate(npm.Dependency{Name: pin.Name, Version: pin.Version})
+			d.newer, d.warning = nil, ""
+			deps = append(deps, d)
+			r.progress("list-candidates", i+1, len(pins))
+		}
+		return nil
+	})
+	outcomes, err := r.stepResolveCandidates(deps, after, rank.Index{})
+	if err != nil {
+		return err
+	}
+	for _, o := range outcomes {
+		if o.err != nil {
+			return fmt.Errorf("%s@%s does not resolve with the project: %w", o.task.dep.Name, o.task.version, o.err)
+		}
+	}
+	combinedIndex, err := r.stepScanCandidates(outcomes)
+	if err != nil {
+		return err
+	}
+	if err := r.runStep("rank", func() error {
+		r.rankAdd(deps, outcomes, combinedIndex, beforeIndex, set)
+		return r.a.Store.WriteJSON(filepath.Join(r.a.Dir, "candidates.json"), r.result)
+	}); err != nil {
+		return err
+	}
+	return r.runStep("check-combined", func() error {
+		return r.checkAdd(after, deps, outcomes, beforeKeys, set)
+	})
+}
+
+// withVersions is manifest with the versions of versions, a name it does
+// not hold joining its dependencies.
+func withVersions(manifest npm.Manifest, versions map[string]string) npm.Manifest {
+	out := npm.Manifest{Dependencies: slices.Clone(manifest.Dependencies)}
+	held := map[string]bool{}
+	for i, d := range out.Dependencies {
+		if v, ok := versions[d.Name]; ok {
+			out.Dependencies[i].Version = v
+		}
+		held[d.Name] = true
+	}
+	for _, name := range sortedKeys(versions) {
+		if !held[name] {
+			out.Dependencies = append(out.Dependencies, npm.Dependency{Name: name, Version: versions[name], Kind: npm.Prod})
+		}
+	}
+	return out
+}
+
+// rankAdd gives each added package and each move its one candidate, the
+// pin; a move that leaves its line is a jump, grouped in its family.
+func (r *run) rankAdd(deps []depInfo, outcomes []candidateOutcome, combinedIndex, beforeIndex rank.Index, set Set) {
+	byDep := groupOutcomesByDep(outcomes)
+	rules := versionRulesOf(store.NPM)
+	for _, d := range deps {
+		o := byDep[d.dep.Name][0]
+		keys := keysOf(o.pkgs)
+		current := set.Versions[d.dep.Name]
+		if slices.ContainsFunc(r.a.Add.Packages, func(p Pin) bool { return p.Name == d.dep.Name }) {
+			current = ""
+		}
+		published := ""
+		if t, ok := d.packument.Published(d.dep.Version); ok {
+			published = t.UTC().Format(time.RFC3339)
+		}
+		dr := DependencyResult{Name: d.dep.Name, Current: current, CVEs: []CVE{}, Candidates: []Candidate{{
+			Version: d.dep.Version, Vector: Vector(rank.VectorOf(combinedIndex.Set(keys))), CVEs: nonNil(cvesOf(combinedIndex, keys)),
+			Signals: []Signal{}, Key: true, Resolved: true, Published: published,
+		}}}
+		if current != "" && beforeIndex != nil {
+			dr.CVEs = nonNil(cvesOf(beforeIndex, []string{d.dep.Name + "@" + current}))
+			dr.Vector = Vector(rank.VectorOf(beforeIndex.Set([]string{d.dep.Name + "@" + current})))
+		}
+		if current != "" && rules.valid(current) && rules.valid(d.dep.Version) && rules.major(current) != rules.major(d.dep.Version) {
+			dr.Jump = d.dep.Version
+		} else {
+			dr.Best = d.dep.Version
+		}
+		r.result.Dependencies = append(r.result.Dependencies, dr)
+	}
+	r.setFamilies(deps)
+	r.setAdvisories(combinedIndex)
+}
+
+// checkAdd resolves the set with the add, writes combined/pnpm-lock.yaml,
+// measures the after figures and writes the add's result. Unlike an
+// update's combined check, a set that does not resolve fails the add:
+// nothing else could be sealed.
+func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateOutcome, beforeKeys map[string]bool, set Set) error {
+	lockRaw, output, err := r.a.resolve(r.ctx, buildFullManifest(after, nil))
+	if err != nil {
+		r.log("pnpm: " + output)
+		return fmt.Errorf("resolve the project with the add: %w", err)
+	}
+	if warning := peerWarning(r.projectOutput, output); warning != "" {
+		r.log("pnpm: " + output)
+		r.warn(warning)
+	}
+	parsed, err := npm.ParseLockfile(bytes.NewReader(lockRaw))
+	if err != nil {
+		return fmt.Errorf("parse combined lockfile: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.a.Dir, "combined"), 0o770); err != nil {
+		return err
+	}
+	if err := writeNew(filepath.Join(r.a.Dir, "combined", "pnpm-lock.yaml"), lockRaw); err != nil {
+		return err
+	}
+	pkgs := platformOf(r.a.Project.Target).Filter(parsed)
+	findings, err := r.a.scanPackages(r.ctx, pkgs, filepath.Join(r.a.Dir, "combined.trivy.json"))
+	if err != nil {
+		return fmt.Errorf("scan combined: %w", err)
+	}
+	index := rank.NewIndex(findings)
+	vector := Vector(rank.VectorOf(index.Set(keysOf(pkgs))))
+	r.result.After = &vector
+
+	tb := &treeBuild{set: set, cut: time.Now().UTC().Add(-time.Duration(r.a.Settings.MinReleaseAgeDays) * 24 * time.Hour), packuments: map[string]npm.Packument{}}
+	for _, d := range deps {
+		tb.packuments[d.dep.Name] = d.packument
+	}
+	afterVersions := map[string]string{}
+	for _, d := range after.Dependencies {
+		afterVersions[d.Name] = d.Version
+	}
+	result := &AddResult{Packages: []AddedPackage{}, Peers: []PeerConflict{}}
+	pinned := map[string]bool{}
+	for _, d := range deps {
+		pinned[d.dep.Name+"@"+d.dep.Version] = true
+	}
+	for _, pin := range r.a.Add.Packages {
+		pk := tb.packuments[pin.Name]
+		added := AddedPackage{Name: pin.Name, Version: pin.Version, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{pin.Name + "@" + pin.Version}))}
+		if t, ok := pk.Published(pin.Version); ok {
+			added.Published = t.UTC().Format(time.RFC3339)
+		}
+		if name := cleanText(pk.Versions[pin.Version].NPMUser.Name, publisherLimit); name != "" {
+			added.Publisher = Publisher{State: "named", Name: name}
+		}
+		result.Packages = append(result.Packages, added)
+		for _, peer := range sortedKeys(pk.Versions[pin.Version].PeerDependencies) {
+			rng := pk.Versions[pin.Version].PeerDependencies[peer]
+			held, ok := afterVersions[peer]
+			if !ok || satisfies(rng, held) {
+				continue
+			}
+			tb.pin = pin
+			c := PeerConflict{Dependency: pin.Name, Version: pin.Version, Peer: peer, Range: cleanText(rng, maxPeerRange), ProjectVersion: held}
+			c.Accepting = tb.newestAccepted(pk, func(_ string, m npm.VersionMeta) bool {
+				r, named := m.PeerDependencies[peer]
+				return !named || satisfies(r, held)
+			})
+			if c.Accepting == "" {
+				result.Peers = append(result.Peers, c)
+			}
+		}
+	}
+	via := map[string]string{}
+	for _, pin := range r.a.Add.Packages {
+		for _, o := range groupOutcomesByDep(outcomes)[pin.Name] {
+			for _, p := range o.pkgs {
+				if _, ok := via[p.Key()]; !ok {
+					via[p.Key()] = pin.Name
+				}
+			}
+		}
+	}
+	slices.SortFunc(pkgs, func(a, b npm.LockPackage) int { return strings.Compare(a.Key(), b.Key()) })
+	for _, p := range pkgs {
+		switch key := p.Key(); {
+		case beforeKeys[key]:
+			result.Unchanged++
+		case pinned[key]:
+		default:
+			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
+		}
+	}
+	r.result.Add = result
+	return nil
+}
+
+// projectSetOf is Service.projectSet for a job, which holds the store
+// alone.
+func projectSetOf(st *store.Store, p store.Project) (Set, error) {
+	return (&Service{store: st}).projectSet(p)
+}
+
+// addFile names the requirements file a pip add's packages join the
+// project's files in, within the analysis directory alone.
+const addFile = "sealift-add.txt"
+
+// addLines writes the pins of every add since the project's latest
+// crossing that was not one, then this add's, as requirements lines.
+func (r *pipRun) addLines(stored []store.RequirementsFile) ([]byte, error) {
+	set, err := projectSetOf(r.a.Store, r.a.Project)
+	if err != nil {
+		return nil, err
+	}
+	r.before = set
+	files := make([]pip.File, len(stored))
+	for i, f := range stored {
+		files[i] = pip.File{Name: f.Name, Data: f.Data}
+	}
+	parsed, _ := pip.ParseFiles(files)
+	inFiles := map[string]bool{}
+	for _, p := range parsed.Requirements {
+		inFiles[p.Key] = true
+	}
+	var b strings.Builder
+	for _, key := range sortedKeys(set.Versions) {
+		if !inFiles[key] {
+			fmt.Fprintf(&b, "%s==%s\n", key, set.Versions[key])
+		}
+	}
+	for _, pin := range r.a.Add.Packages {
+		fmt.Fprintf(&b, "%s==%s\n", pin.Name, pin.Version)
+	}
+	return []byte(b.String()), nil
+}
+
+// addResult lists what a pip add brings: its packages, then each package
+// of the set its latest crossing did not hold. uv names no parent, so a
+// hidden package names the added one only when the add holds one.
+func (r *pipRun) addResult(packages []PipPackage) *AddResult {
+	result := &AddResult{Packages: []AddedPackage{}, Peers: []PeerConflict{}}
+	added := map[string]bool{}
+	for _, pin := range r.a.Add.Packages {
+		added[pip.Normalize(pin.Name)] = true
+	}
+	via := ""
+	if len(r.a.Add.Packages) == 1 {
+		via = r.a.Add.Packages[0].Name
+	}
+	var hidden []AddedPackage
+	for _, p := range packages {
+		key := p.Name + "@" + p.Version
+		if r.before.Resolved[key] {
+			result.Unchanged++
+			continue
+		}
+		if _, held := r.before.Versions[p.Name]; held && !added[p.Name] {
+			continue
+		}
+		pkg := AddedPackage{Name: p.Name, Version: p.Version, Publisher: Publisher{State: notAvailable}, CVEs: []CVE{}}
+		if p.Wheel != nil && p.Wheel.UploadedAt != nil {
+			pkg.Published = p.Wheel.UploadedAt.UTC().Format(time.RFC3339)
+		}
+		for _, f := range p.CVEs {
+			pkg.CVEs = append(pkg.CVEs, CVE{ID: f.ID, Severity: f.Severity, Package: key, FixedIn: strings.Join(f.FixedVersions, ", ")})
+		}
+		if added[p.Name] {
+			result.Packages = append(result.Packages, pkg)
+		} else {
+			pkg.Via = via
+			hidden = append(hidden, pkg)
+		}
+	}
+	result.Packages = append(result.Packages, hidden...)
+	return result
+}

@@ -286,6 +286,10 @@ func analysisToAPI(info store.AnalysisInfo) Analysis {
 	if result, ok := decodePipResult(info.PipResult); ok {
 		a.PipResult = &result
 	}
+	var add AddDoc
+	if len(info.Add) > 0 && json.Unmarshal(info.Add, &add) == nil {
+		a.Add = &add
+	}
 	if info.TrivyVersion != "" {
 		a.TrivyVersion = &info.TrivyVersion
 	}

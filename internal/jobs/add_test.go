@@ -2,7 +2,11 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -208,6 +212,8 @@ func reactShop(t *testing.T) (*treeFixture, store.Project) {
 			release{"2.0.0", oldDate, "tiny-author", nil},
 			release{"2.0.5", oldDate, "tiny-author", nil}),
 		"loose-envify": packumentJSON("loose-envify", release{"1.4.0", oldDate, "zertosh", nil}),
+		"zod":          packumentJSON("zod", release{"3.23.8", oldDate, "colinhacks", nil}),
+		"fiber":        packumentJSON("fiber", release{"1.0.0", oldDate, "pmndrs", map[string]string{"react": "^19.0.0"}}),
 	}
 	f := newTreeFixture(t, docs, nil)
 	f.ready(t)
@@ -417,5 +423,240 @@ func TestLookupAnswersALookupsTreeWithinTheLookupsTime(t *testing.T) {
 	}
 	if len(f.pnpm.manifests) != 1 {
 		t.Errorf("pnpm ran %d times, want once", len(f.pnpm.manifests))
+	}
+}
+
+// queueAdd queues req and waits for its analysis to end.
+func queueAdd(t *testing.T, f *treeFixture, req AddRequest) (store.Project, store.AnalysisInfo) {
+	t.Helper()
+	p, info, err := f.svc.QueueAdd(req)
+	if err != nil {
+		t.Fatalf("QueueAdd: %v", err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if _, _, live := f.svc.LiveState(p.ID, "analysis", info.ID); !live {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the add's analysis did not end within 60 s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	done, err := f.st.AnalysisInfo(p.ID, info.ID)
+	if err != nil {
+		t.Fatalf("AnalysisInfo: %v", err)
+	}
+	return p, done
+}
+
+func resultOf(t *testing.T, info store.AnalysisInfo) Result {
+	t.Helper()
+	if info.State != store.Done {
+		t.Fatalf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	var r Result
+	if err := json.Unmarshal(info.Result, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Add == nil {
+		t.Fatal("the result holds no add")
+	}
+	return r
+}
+
+func zod() []Pin { return []Pin{{Name: "zod", Version: "3.23.8"}} }
+
+func TestAddNamesAnAddOnlyCrossingAfterItsPackages(t *testing.T) {
+	cases := map[string][]Pin{
+		"zod":            zod(),
+		"zod +2":         {{"zod", "3.23.8"}, {"chalk", "5.3.0"}, {"ms", "2.1.3"}},
+		"@scope/name +1": {{"@scope/name", "1.0.0"}, {"zod", "3.23.8"}},
+	}
+	for want, pins := range cases {
+		if got := addName(pins); got != want {
+			t.Errorf("addName(%v) = %q, want %q", pins, got, want)
+		}
+	}
+	f, _ := reactShop(t)
+	first, _ := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	second, _ := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	if first.Name != "zod" || second.Name != "zod" || first.ID == second.ID {
+		t.Fatalf("projects %q (%s) and %q (%s), want two named zod", first.Name, first.ID, second.Name, second.ID)
+	}
+}
+
+func TestQueueAddCreatesAProjectForAddOnlyAndANewCrossingForAddToAProject(t *testing.T) {
+	f, p := reactShop(t)
+	alone, _ := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	if alone.ID == p.ID || alone.Ecosystem != store.NPM {
+		t.Fatalf("add only went to %+v, want a project of its own", alone)
+	}
+	to, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	infos, _ := f.st.Analyses(p.ID)
+	if to.ID != p.ID || len(infos) != 2 || infos[0].ID != info.ID || infos[0].Add == nil {
+		t.Fatalf("project %s holds %d analyses, want the crossing and the add on top", to.ID, len(infos))
+	}
+}
+
+func TestQueueAddRefusesAnAddOfMoreThan50PackagesWithItsCause(t *testing.T) {
+	f, _ := reactShop(t)
+	pins := make([]Pin, 51)
+	for i := range pins {
+		pins[i] = Pin{Name: "pkg" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Version: "1.0.0"}
+	}
+	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: pins})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "an add holds at most 50 packages, missing peers included; this one holds 51") {
+		t.Fatalf("err = %v, want the bound named", err)
+	}
+	if projects, _ := f.st.Projects(); len(projects) != 1 {
+		t.Errorf("projects = %d, want the shop alone", len(projects))
+	}
+}
+
+func TestQueueAddRefusesAMalformedPinWithItsRule(t *testing.T) {
+	f, _ := reactShop(t)
+	for pin, rule := range map[Pin]string{
+		{"Bad Name", "1.0.0"}: "Bad Name: An npm name is at most 214 characters",
+		{"zod", "^3.0.0"}:     "zod: An npm version is exact",
+		{"zod", ""}:           "zod needs an exact version",
+	} {
+		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: []Pin{pin}})
+		if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), rule) {
+			t.Errorf("QueueAdd(%v) = %v, want %q", pin, err, rule)
+		}
+	}
+}
+
+func TestQueueAddAnswersBusyWhileTheProjectIsBusy(t *testing.T) {
+	f, p := reactShop(t)
+	f.pnpm.block = true
+	if _, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()}); err != nil {
+		t.Fatalf("first QueueAdd: %v", err)
+	}
+	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("err = %v, want store.ErrBusy", err)
+	}
+}
+
+func TestQueueAddKeepsTheProjectsStoredFilesByteForByte(t *testing.T) {
+	f, p := reactShop(t)
+	stored := func() map[string]string {
+		sums := map[string]string{}
+		entries, _ := os.ReadDir(p.Dir)
+		for _, e := range entries {
+			if e.Type().IsRegular() {
+				data, _ := os.ReadFile(filepath.Join(p.Dir, e.Name()))
+				sums[e.Name()] = fmt.Sprintf("%x", sha256.Sum256(data))
+			}
+		}
+		return sums
+	}
+	before := stored()
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}})
+	resultOf(t, info)
+	if after := stored(); !maps.Equal(before, after) || len(before) < 2 {
+		t.Fatalf("stored files = %v, then %v", before, after)
+	}
+}
+
+func TestAddAnalysesAddOnlyFromAnEmptySetWithNoBefore(t *testing.T) {
+	f, _ := reactShop(t)
+	f.trivy.db = map[string][]fakeFinding{"zod@3.23.8": {{id: "CVE-2026-9", severity: "HIGH"}}}
+	p, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	r := resultOf(t, info)
+	if r.Before != (Vector{}) || r.After == nil || *r.After != (Vector{0, 1, 0, 0, 0}) {
+		t.Fatalf("before %v, after %v; want none before and the add after", r.Before, r.After)
+	}
+	if len(r.Dependencies) != 1 || r.Dependencies[0].Current != "" || r.Dependencies[0].Best != "3.23.8" {
+		t.Fatalf("dependencies = %+v, want zod new at 3.23.8", r.Dependencies)
+	}
+	if _, err := os.Stat(filepath.Join(p.Dir, "analyses", info.ID, "project", "pnpm-lock.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an add only resolved a set before it: %v", err)
+	}
+	var add Add
+	if err := json.Unmarshal(info.Add, &add); err != nil || !add.Alone {
+		t.Errorf("add.json = %s, want alone", info.Add)
+	}
+}
+
+func TestAddAnalysesAnAddToAProjectWithTheSetBeforeAndTheAddAfter(t *testing.T) {
+	f, p := reactShop(t)
+	f.trivy.db = map[string][]fakeFinding{
+		"zod@3.23.8":     {{id: "CVE-2026-9", severity: "HIGH"}},
+		"lodash@4.17.21": {{id: "CVE-2021-23337", severity: "MEDIUM", fixed: "4.17.22"}},
+	}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	r := resultOf(t, info)
+	if r.Before != (Vector{0, 0, 1, 0, 0}) || r.After == nil || *r.After != (Vector{0, 1, 1, 0, 0}) {
+		t.Fatalf("before %v, after %v; want lodash's CVE before, zod's joining after", r.Before, r.After)
+	}
+	if r.Add.Unchanged != 4 || len(r.Add.Packages) != 1 || r.Add.Packages[0].Publisher.Name != "colinhacks" || len(r.Add.Packages[0].CVEs) != 1 {
+		t.Fatalf("add = %+v, want zod with its CVE and 4 packages unchanged", r.Add)
+	}
+}
+
+func TestAddCarriesTheMovedDependenciesAsMajorJumpsWithTheirFamily(t *testing.T) {
+	f, p := reactShop(t)
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID,
+		Packages: []Pin{{"drei", "10.0.0"}, {"three", "0.160.0"}},
+		Moves:    []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}})
+	r := resultOf(t, info)
+	family := map[string]string{}
+	for _, d := range r.Dependencies {
+		if d.Name == "react" || d.Name == "react-dom" {
+			if d.Current != "18.3.1" || d.Jump != "19.0.0" {
+				t.Errorf("%s = %+v, want a jump from 18.3.1 to 19.0.0", d.Name, d)
+			}
+			family[d.Name] = d.Family
+		}
+	}
+	if family["react"] == "" || family["react"] != family["react-dom"] {
+		t.Fatalf("families = %v, want react and react-dom in one", family)
+	}
+	if len(r.Add.Peers) != 0 {
+		t.Errorf("peers = %+v, want none once react moves", r.Add.Peers)
+	}
+}
+
+func TestAddRecordsAPeerConflictNoReleaseResolves(t *testing.T) {
+	f, p := reactShop(t)
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"fiber", "1.0.0"}}})
+	r := resultOf(t, info)
+	want := []PeerConflict{{Dependency: "fiber", Version: "1.0.0", Peer: "react", Range: "^19.0.0", ProjectVersion: "18.3.1"}}
+	if !slices.EqualFunc(r.Add.Peers, want, func(a, b PeerConflict) bool { return fmt.Sprint(a) == fmt.Sprint(b) }) {
+		t.Fatalf("peers = %+v, want %+v", r.Add.Peers, want)
+	}
+}
+
+func TestAddWritesEachAddedPackagesLockfileWhereTheExportReadsIt(t *testing.T) {
+	f, p := reactShop(t)
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	resultOf(t, info)
+	e := &Export{Analysis: AnalysisRef{Dir: filepath.Join(p.Dir, "analyses", info.ID)}}
+	pkgs, err := e.readLockfile(e.candidateLockfilePath("zod", "3.23.8"))
+	if err != nil || len(pkgs) == 0 || !slices.ContainsFunc(pkgs, func(l npm.LockPackage) bool { return l.Key() == "zod@3.23.8" }) {
+		t.Fatalf("the export's lockfile of zod: %v, %v", pkgs, err)
+	}
+}
+
+func TestAddFailsAPipAddWhosePinsTheResolverRefusesWithItsCause(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: oldDate}}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	f.uv.err = errors.New("uv pip compile: no solution for demo==1.0")
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
+	if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, "no solution for demo==1.0") {
+		t.Fatalf("state %s, failure %+v; want the resolver's cause", info.State, info.Failure)
+	}
+}
+
+func TestAddLeavesAnUpdatesResultAsA080AnalysisWroteIt(t *testing.T) {
+	for name, v := range map[string]any{"npm": Result{}, "pip": PipResult{}} {
+		raw, _ := json.Marshal(v)
+		if strings.Contains(string(raw), `"add"`) {
+			t.Errorf("an %s update's result holds an add key: %s", name, raw)
+		}
 	}
 }

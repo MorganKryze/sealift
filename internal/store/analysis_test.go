@@ -392,3 +392,22 @@ func snapshotDir(t *testing.T, dir string) []string {
 	}
 	return files
 }
+
+func TestWriteAddWritesAddJSONWholeBeforeTheJobStarts(t *testing.T) {
+	s := openTestStore(t)
+	pending, err := s.NewDir("analyses", "proj-1")
+	if err != nil {
+		t.Fatalf("NewDir: %v", err)
+	}
+	add := []byte(`{"alone":false,"packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if err := s.WriteAdd(pending.Path(), add); err != nil {
+		t.Fatalf("WriteAdd: %v", err)
+	}
+	entries, _ := os.ReadDir(pending.Path())
+	if len(entries) != 1 || entries[0].Name() != "add.json" {
+		t.Fatalf("the pending directory holds %v, want add.json alone, no temporary file", entries)
+	}
+	if got, _ := os.ReadFile(filepath.Join(pending.Path(), "add.json")); string(got) != string(add) {
+		t.Fatalf("add.json = %s, want %s", got, add)
+	}
+}

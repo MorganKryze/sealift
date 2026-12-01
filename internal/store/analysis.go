@@ -230,6 +230,13 @@ func (s *Store) deleteJobDir(projectID, kind, id string) error {
 	return nil
 }
 
+// WriteAdd writes add.json into dir, a pending analysis directory, whole:
+// through a temporary file and a rename, so a reader finds all of it or
+// none.
+func (s *Store) WriteAdd(dir string, add json.RawMessage) error {
+	return atomicWriteFile(filepath.Join(dir, "add.json"), add, fileMode)
+}
+
 // ProjectManifest opens the package.json a project was created from, as
 // uploaded. ErrNotFound when the project does not exist, or when its
 // package.json is not a regular file.

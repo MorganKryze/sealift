@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -50,6 +51,14 @@ func lookupToAPI(l jobs.Lookup) Lookup {
 	}
 	if len(l.Majors) > 0 {
 		out.Majors = &l.Majors
+	}
+	// jobs.Tree carries the contract's field names, so its JSON is the
+	// answer's.
+	if l.Tree != nil {
+		var tree LookupTree
+		if raw, err := json.Marshal(l.Tree); err == nil && json.Unmarshal(raw, &tree) == nil {
+			out.Tree = &tree
+		}
 	}
 	return out
 }

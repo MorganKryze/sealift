@@ -542,6 +542,34 @@ paths:
                 $ref: "#/components/schemas/Lookup"
         default:
           $ref: "#/components/responses/Problem"
+  /adds:
+    post:
+      operationId: queueAdd
+      tags:
+        - analyses
+      summary: Queue the analysis of packages added alone or to a project
+      description: >-
+        Checks every name and exact version against the ecosystem's rules,
+        then queues an analysis as for an update. With no project, it
+        creates one named after the packages ("zod", "zod +2") whose set is
+        empty. With a project, the add is a new crossing of it that starts
+        from its latest crossing; no stored file of the project changes. A
+        project with a job still queued or running answers 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddRequest"
+      responses:
+        "201":
+          description: The add's project and its queued analysis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddAnswer"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     ProjectId:
@@ -654,12 +682,222 @@ components:
           $ref: "#/components/schemas/LookupPublisher"
         licence:
           $ref: "#/components/schemas/LookupLicence"
+        tree:
+          $ref: "#/components/schemas/LookupTree"
       required:
         - name
         - ecosystem
         - state
         - publisher
         - licence
+    Pin:
+      type: object
+      description: A package at an exact version.
+      properties:
+        name:
+          type: string
+          maxLength: 214
+        version:
+          type: string
+          maxLength: 64
+      required:
+        - name
+        - version
+    AddRequest:
+      type: object
+      description: >-
+        The packages of an add at the versions Check took, missing peers
+        included, and the project's dependencies moved to the peer version
+        they need.
+      properties:
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        project:
+          type: string
+          maxLength: 255
+          description: The project to add to; absent for an add with no project
+        packages:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Pin"
+        moves:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - ecosystem
+        - packages
+    AddAnswer:
+      type: object
+      properties:
+        project:
+          $ref: "#/components/schemas/Project"
+        analysis:
+          $ref: "#/components/schemas/Analysis"
+      required:
+        - project
+        - analysis
+    AddDoc:
+      type: object
+      description: >-
+        What an add's analysis takes, from its add.json. Absent from an
+        update and from every analysis written before adds.
+      properties:
+        alone:
+          type: boolean
+          description: True for an add with no project before it
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pin"
+        moves:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - alone
+        - packages
+    AddedPackage:
+      type: object
+      description: A package an add brings, named or hidden.
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        via:
+          type: string
+          description: The added package that brings a hidden one; absent for a named one and when not known
+        published:
+          type: string
+          description: RFC 3339 in UTC; absent when not read
+        publisher:
+          $ref: "#/components/schemas/LookupPublisher"
+        cves:
+          type: array
+          items:
+            $ref: "#/components/schemas/Cve"
+      required:
+        - name
+        - version
+        - publisher
+        - cves
+    PeerConflict:
+      type: object
+      description: >-
+        A peer an added package names that the project holds outside the
+        range it accepts.
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        peer:
+          type: string
+        range:
+          type: string
+          description: Printable characters only, at most 256
+        projectVersion:
+          type: string
+        accepting:
+          type: string
+          description: The newest accepted release that takes the project's version; absent when none does
+        needed:
+          type: string
+          description: The newest accepted peer version in the range; absent when none is
+        moves:
+          type: array
+          description: The peer and the project's dependencies that move with it to needed
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - dependency
+        - version
+        - peer
+        - range
+        - projectVersion
+    MissingPeer:
+      type: object
+      description: A peer that added packages name and the project lacks.
+      properties:
+        peer:
+          type: string
+        range:
+          type: string
+        version:
+          type: string
+          description: The newest accepted version in the range; absent when none is
+        askedBy:
+          type: array
+          items:
+            type: string
+      required:
+        - peer
+        - range
+        - askedBy
+    LookupTree:
+      type: object
+      description: >-
+        What the package brings to the project's set, or alone: absent when
+        pnpm, uv or the CVE database is not ready, or the tree does not
+        resolve within the lookup's time.
+      properties:
+        total:
+          type: integer
+          description: The packages it pulls in
+        hidden:
+          type: array
+          description: Those the project's latest crossing does not hold, the first 200 with their date and publisher
+          items:
+            $ref: "#/components/schemas/AddedPackage"
+        cves:
+          type: array
+          description: At most 500
+          items:
+            $ref: "#/components/schemas/Cve"
+        cveDatabase:
+          type: string
+          format: date-time
+        peers:
+          type: array
+          items:
+            $ref: "#/components/schemas/PeerConflict"
+        missing:
+          type: array
+          items:
+            $ref: "#/components/schemas/MissingPeer"
+      required:
+        - total
+        - hidden
+        - cves
+        - cveDatabase
+        - peers
+        - missing
+    AddResult:
+      type: object
+      description: >-
+        What an add's analysis found. Absent from an update and from every
+        analysis written before adds.
+      properties:
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/AddedPackage"
+        peers:
+          type: array
+          description: The peer conflicts no accepted release resolves
+          items:
+            $ref: "#/components/schemas/PeerConflict"
+        unchanged:
+          type: integer
+          description: The packages of the set the add leaves as they were
+      required:
+        - packages
+        - peers
+        - unchanged
     LookupPublisher:
       type: object
       description: >-
@@ -1122,6 +1360,8 @@ components:
           format: date-time
         result:
           $ref: "#/components/schemas/AnalysisResult"
+        add:
+          $ref: "#/components/schemas/AddDoc"
         trivyVersion:
           type: string
           description: Trivy version the analysis used, absent when it did not record one
@@ -1181,6 +1421,11 @@ components:
             The package and version Trivy found it in, as name@version.
             Absent from an analysis written before it was kept.
           example: express@4.17.1
+        fixPublished:
+          type: boolean
+          description: >-
+            Whether the registry or the index publishes a version fixedIn
+            names; absent when not read, and outside a lookup's tree
         fixedIn:
           type: string
           description: >-
@@ -1290,6 +1535,8 @@ components:
       type: object
       description: What an analysis writes to candidates.json and ranking.json
       properties:
+        add:
+          $ref: "#/components/schemas/AddResult"
         target:
           $ref: "#/components/schemas/Target"
         before:
@@ -1383,6 +1630,8 @@ components:
         field an analysis from 0.7.0 lacks is absent from its answer, never
         read as empty or false.
       properties:
+        add:
+          $ref: "#/components/schemas/AddResult"
         target:
           $ref: "#/components/schemas/PipTarget"
         files:

@@ -400,6 +400,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/adds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue the analysis of packages added alone or to a project
+         * @description Checks every name and exact version against the ecosystem's rules, then queues an analysis as for an update. With no project, it creates one named after the packages ("zod", "zod +2") whose set is empty. With a project, the add is a new crossing of it that starts from its latest crossing; no stored file of the project changes. A project with a job still queued or running answers 409.
+         */
+        post: operations["queueAdd"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -438,6 +458,86 @@ export interface components {
             majors?: string[];
             publisher: components["schemas"]["LookupPublisher"];
             licence: components["schemas"]["LookupLicence"];
+            tree?: components["schemas"]["LookupTree"];
+        };
+        /** @description A package at an exact version. */
+        Pin: {
+            name: string;
+            version: string;
+        };
+        /** @description The packages of an add at the versions Check took, missing peers included, and the project's dependencies moved to the peer version they need. */
+        AddRequest: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The project to add to; absent for an add with no project */
+            project?: string;
+            packages: components["schemas"]["Pin"][];
+            moves?: components["schemas"]["Pin"][];
+        };
+        AddAnswer: {
+            project: components["schemas"]["Project"];
+            analysis: components["schemas"]["Analysis"];
+        };
+        /** @description What an add's analysis takes, from its add.json. Absent from an update and from every analysis written before adds. */
+        AddDoc: {
+            /** @description True for an add with no project before it */
+            alone: boolean;
+            packages: components["schemas"]["Pin"][];
+            moves?: components["schemas"]["Pin"][];
+        };
+        /** @description A package an add brings, named or hidden. */
+        AddedPackage: {
+            name: string;
+            version: string;
+            /** @description The added package that brings a hidden one; absent for a named one and when not known */
+            via?: string;
+            /** @description RFC 3339 in UTC; absent when not read */
+            published?: string;
+            publisher: components["schemas"]["LookupPublisher"];
+            cves: components["schemas"]["Cve"][];
+        };
+        /** @description A peer an added package names that the project holds outside the range it accepts. */
+        PeerConflict: {
+            dependency: string;
+            version: string;
+            peer: string;
+            /** @description Printable characters only, at most 256 */
+            range: string;
+            projectVersion: string;
+            /** @description The newest accepted release that takes the project's version; absent when none does */
+            accepting?: string;
+            /** @description The newest accepted peer version in the range; absent when none is */
+            needed?: string;
+            /** @description The peer and the project's dependencies that move with it to needed */
+            moves?: components["schemas"]["Pin"][];
+        };
+        /** @description A peer that added packages name and the project lacks. */
+        MissingPeer: {
+            peer: string;
+            range: string;
+            /** @description The newest accepted version in the range; absent when none is */
+            version?: string;
+            askedBy: string[];
+        };
+        /** @description What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, or the tree does not resolve within the lookup's time. */
+        LookupTree: {
+            /** @description The packages it pulls in */
+            total: number;
+            /** @description Those the project's latest crossing does not hold, the first 200 with their date and publisher */
+            hidden: components["schemas"]["AddedPackage"][];
+            /** @description At most 500 */
+            cves: components["schemas"]["Cve"][];
+            /** Format: date-time */
+            cveDatabase: string;
+            peers: components["schemas"]["PeerConflict"][];
+            missing: components["schemas"]["MissingPeer"][];
+        };
+        /** @description What an add's analysis found. Absent from an update and from every analysis written before adds. */
+        AddResult: {
+            packages: components["schemas"]["AddedPackage"][];
+            /** @description The peer conflicts no accepted release resolves */
+            peers: components["schemas"]["PeerConflict"][];
+            /** @description The packages of the set the add leaves as they were */
+            unchanged: number;
         };
         /** @description For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact. */
         LookupPublisher: {
@@ -681,6 +781,7 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             result?: components["schemas"]["AnalysisResult"];
+            add?: components["schemas"]["AddDoc"];
             /** @description Trivy version the analysis used, absent when it did not record one */
             trivyVersion?: string;
             /**
@@ -716,6 +817,8 @@ export interface components {
              * @example express@4.17.1
              */
             package?: string;
+            /** @description Whether the registry or the index publishes a version fixedIn names; absent when not read, and outside a lookup's tree */
+            fixPublished?: boolean;
             /**
              * @description The versions Trivy names as fixing it, as Trivy prints them. Empty when none is known; absent from an analysis written before it was kept, whose fix is unknown.
              * @example 4.19.2, 5.0.0
@@ -763,6 +866,7 @@ export interface components {
         };
         /** @description What an analysis writes to candidates.json and ranking.json */
         AnalysisResult: {
+            add?: components["schemas"]["AddResult"];
             target: components["schemas"]["Target"];
             before: components["schemas"]["Vector"];
             /** @description Null when the combined check (step 9) never measured it */
@@ -803,6 +907,7 @@ export interface components {
         };
         /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
         PipAnalysisResult: {
+            add?: components["schemas"]["AddResult"];
             target: components["schemas"]["PipTarget"];
             /** @description Every requirements file the set was resolved from */
             files: string[];
@@ -1623,6 +1728,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Lookup"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    queueAdd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddRequest"];
+            };
+        };
+        responses: {
+            /** @description The add's project and its queued analysis */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddAnswer"];
                 };
             };
             default: components["responses"]["Problem"];

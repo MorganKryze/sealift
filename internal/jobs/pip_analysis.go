@@ -32,6 +32,7 @@ type PipAnalysis struct {
 	Project  store.Project
 	Settings store.Settings
 	Dir, ID  string // the pending analyses/<id> directory and its id
+	Add      *Add   // the add this analysis takes; nil for an update
 }
 
 // Kind identifies this job to the queue, as an npm analysis does.
@@ -54,6 +55,7 @@ type PipResult struct {
 	Advisories map[string]Advisory  `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Previous   *PipPreviousCrossing `json:"previous,omitempty"`   // absent when none reads, and before crossings were compared
 	Removed    []PipRemoved         `json:"removed,omitempty"`    // the previous crossing's packages the set no longer holds
+	Add        *AddResult           `json:"add,omitempty"`        // an add's; absent for an update and before adds
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -153,6 +155,7 @@ type pipRun struct {
 	yanked     map[string]PipYanked       // by normalized name
 	blocking   []PipBlocking              // every package with no wheel the target can install
 	warnings   []string
+	before     Set // the set an add starts from; empty for an update
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -251,6 +254,13 @@ func (r *pipRun) stepValidate() error {
 		stored, err := r.a.Store.ProjectRequirements(r.a.Project.ID)
 		if err != nil {
 			return fmt.Errorf("read the requirements files: %w", err)
+		}
+		if r.a.Add != nil {
+			lines, err := r.addLines(stored)
+			if err != nil {
+				return err
+			}
+			stored = append(stored, store.RequirementsFile{Name: addFile, Data: lines})
 		}
 		files := make([]pip.File, len(stored))
 		names := make([]string, len(stored))
@@ -489,6 +499,9 @@ func (r *pipRun) stepScan() error {
 		}
 		if len(advisories) > 0 {
 			result.Advisories = advisories
+		}
+		if r.a.Add != nil {
+			result.Add = r.addResult(result.Packages)
 		}
 		var outside []string
 		outsideFindings := 0
