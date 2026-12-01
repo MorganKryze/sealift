@@ -45,7 +45,7 @@ type Kept struct {
 // dependency and version, a jump, a yanked release, or a peer conflict an
 // add carries, whose Peer names the peer.
 type Carried struct {
-	Kind    string       `json:"kind"` // cve, jump or yanked
+	Kind    string       `json:"kind"` // cve, jump, yanked or peer
 	Subject string       `json:"subject"`
 	IDs     []string     `json:"ids,omitempty"`
 	Moves   int          `json:"moves,omitempty"`
