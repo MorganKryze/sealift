@@ -267,19 +267,16 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 	if a := e.Analysis.Result.Add; a != nil {
 		// The combined resolve may place a package no probe holds; the
 		// review signs it, so the archive ships it.
-		path := filepath.Join(e.Analysis.Dir, "combined", "pnpm-lock.yaml")
-		if _, err := os.Lstat(path); err == nil {
-			lock, err := e.readLockfile(path)
-			if err != nil {
-				emitFailedStep(emit, "package-list", time.Since(start), err)
-				return nil, err
-			}
-			signed := map[string]bool{}
-			for _, p := range addedOf(a, e.Request.Selection) {
-				signed[p.Name+"@"+p.Version] = true
-			}
-			add(slices.DeleteFunc(lock, func(p npm.LockPackage) bool { return !signed[p.Key()] }))
+		lock, err := e.combinedLockfile()
+		if err != nil {
+			emitFailedStep(emit, "package-list", time.Since(start), err)
+			return nil, err
 		}
+		signed := map[string]bool{}
+		for _, p := range addedOf(a, e.Request.Selection) {
+			signed[p.Name+"@"+p.Version] = true
+		}
+		add(slices.DeleteFunc(lock, func(p npm.LockPackage) bool { return !signed[p.Key()] }))
 	}
 	if e.Request.IncludeProject {
 		lock, err := e.readLockfile(filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml"))
@@ -755,6 +752,11 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 	if len(unshipped) > 0 {
 		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship: the analysis has no combined resolve that places it; analyse the project again", strings.Join(unshipped, ", "))
 	}
+	if add := e.Analysis.Result.Add; add != nil {
+		if unsigned := unsignedNew(add, review.Added, shipped); len(unsigned) > 0 {
+			return fmt.Errorf("jobs: the archive ships %s, which the add brings and the review does not sign", strings.Join(unsigned, ", "))
+		}
+	}
 	if e.Review.CVEWithoutFix == policy.Refuse {
 		if err := e.checkShippedWithoutFix(); err != nil {
 			return err
@@ -795,6 +797,26 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 		return fmt.Errorf("jobs: write %s: %w", archive.SignatureFile, err)
 	}
 	return nil
+}
+
+// unsignedNew is each shipped name@version the add records as new that
+// signed lacks. A package the add does not record is the project's or a
+// move's, which the review signs as an update or a jump.
+func unsignedNew(add *AddResult, signed []archive.ReviewAdded, shipped []shippedPackage) []string {
+	isNew, isSigned := map[string]bool{}, map[string]bool{}
+	for _, p := range add.Packages {
+		isNew[p.Name+"@"+p.Version] = true
+	}
+	for _, a := range signed {
+		isSigned[a.Name+"@"+a.Version] = true
+	}
+	var out []string
+	for _, s := range shipped {
+		if key := s.Name + "@" + s.Version; isNew[key] && !isSigned[key] {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // writeTrivyReports scans the exported set as its own CycloneDX document,
@@ -927,14 +949,19 @@ func heldIn(held, combined, selected []string, name, current string) []string {
 	return out
 }
 
-// combinedKeys reads the keys of an add's combined lockfile, none when
-// the add resolved no combined set.
-func (e *Export) combinedKeys(platform npm.Platform) ([]string, error) {
+// combinedLockfile reads an add's combined lockfile. An analysis without
+// one cannot tell what its add ships, so the export refuses it.
+func (e *Export) combinedLockfile() ([]npm.LockPackage, error) {
 	path := filepath.Join(e.Analysis.Dir, "combined", "pnpm-lock.yaml")
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, errors.New("jobs: the analysis has no combined resolve of the project with the add, so what the add ships is unknown; analyse the project again")
 	}
-	pkgs, err := e.readLockfile(path)
+	return e.readLockfile(path)
+}
+
+// combinedKeys reads the keys of an add's combined lockfile.
+func (e *Export) combinedKeys(platform npm.Platform) ([]string, error) {
+	pkgs, err := e.combinedLockfile()
 	if err != nil {
 		return nil, err
 	}

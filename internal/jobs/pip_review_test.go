@@ -454,3 +454,19 @@ func TestPipReviewOfSignsTheAddedNameNormalized(t *testing.T) {
 		t.Errorf("added = %+v, want %+v", got.Added, want)
 	}
 }
+
+func TestPipAddAsksAReasonForACVEOnAHiddenPackageItShips(t *testing.T) {
+	r := pipAddResult()
+	r.Packages[0].CVEs = []PipFinding{{ID: "CVE-2099-0077", Severity: "HIGH", FixedVersions: []string{}}}
+	reasons := []Reason{pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx")}
+	if got := CheckPipReasons(r, reasons); !slices.Contains(got, "anyio 4.7.0 keeps CVE-2099-0077, which no version fixes, and needs a reason") {
+		t.Errorf("problems = %q, want anyio's CVE asked", got)
+	}
+	reasons = append(reasons, pipReason(CVEWithoutFixReason, "Unused path.", "anyio"))
+	left := PipReviewOf(r, reasons).Left
+	if !slices.ContainsFunc(left, func(c archive.ReviewCVE) bool {
+		return c.ID == "CVE-2099-0077" && c.Version == "4.7.0" && c.Reason == "Unused path."
+	}) {
+		t.Errorf("left = %+v, want anyio's CVE with its reason", left)
+	}
+}

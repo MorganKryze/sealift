@@ -62,10 +62,12 @@ func packumentJSON(name string, releases ...release) string {
 // treePnpm resolves a probe as pnpm would, from trees: each name@version
 // the manifest names brings the packages its tree lists. With block set,
 // it waits for the cancel. A manifest that names both keys of a pair in
-// both brings the packages it lists too.
+// both brings the packages it lists too, and loses the ones drop lists,
+// as pnpm dedupes a version away.
 type treePnpm struct {
 	trees map[string][]string
 	both  map[[2]string][]string
+	drop  map[[2]string][]string
 	block bool
 
 	mu        sync.Mutex
@@ -97,6 +99,13 @@ func (f *treePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.
 		if keys[pair[0]] && keys[pair[1]] {
 			for _, k := range brought {
 				keys[k] = true
+			}
+		}
+	}
+	for pair, gone := range f.drop {
+		if keys[pair[0]] && keys[pair[1]] {
+			for _, k := range gone {
+				delete(keys, k)
 			}
 		}
 	}
@@ -1853,14 +1862,36 @@ func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
 	return exp, exportDir
 }
 
-func TestAddExportRefusesToSignAnAddedPackageItDoesNotShip(t *testing.T) {
+func TestAddExportWithNoCombinedLockfileRefusesAtThePackageListWithItsCause(t *testing.T) {
 	exp, _ := addExport(t, map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}})
 	if err := os.Remove(filepath.Join(exp.Analysis.Dir, "combined", "pnpm-lock.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	err := exp.Run(context.Background(), noopEmit)
-	if err == nil || !strings.Contains(err.Error(), "stray@1.0.0") {
-		t.Errorf("Run = %v, want stray@1.0.0 refused: the review signs it and the archive lacks it", err)
+	_, err := exp.packageList(noopEmit)
+	if err == nil || !strings.Contains(err.Error(), "combined resolve") || !strings.Contains(err.Error(), "analyse the project again") {
+		t.Errorf("packageList = %v, want the missing combined resolve named with its remedy", err)
+	}
+	if _, err := exp.combinedKeys(npm.Platform{}); err == nil {
+		t.Error("combinedKeys = nil error, want the missing combined lockfile refused, never read as empty")
+	}
+}
+
+func TestAddSignsAVersionOnlyItsProbeShipsAsHiddenWithItsViaAndAsksItsCVE(t *testing.T) {
+	f, p := reactShop(t)
+	// zod's probe takes lodash 4.17.22 beside the project's 4.17.21; the
+	// combined resolve dedupes it away, yet the export packs the probe.
+	f.pnpm.trees["zod@3.23.8"] = []string{"lodash@4.17.22"}
+	f.pnpm.drop = map[[2]string][]string{{"zod@3.23.8", "stdlib@1.0.0"}: {"lodash@4.17.22"}}
+	f.trivy.db = map[string][]fakeFinding{"lodash@4.17.22": {{id: "CVE-2026-31", severity: "HIGH"}}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"zod", "3.23.8"}, {"stdlib", "1.0.0"}}})
+	r := resultOf(t, info)
+	req := request(map[string][]string{"zod": {"3.23.8"}, "stdlib": {"1.0.0"}})
+	want := archive.ReviewAdded{Name: "lodash", Version: "4.17.22", Via: "zod"}
+	if got := ReviewOf(r, req, nil); !slices.Contains(got.Added, want) {
+		t.Errorf("added = %+v, want %+v", got.Added, want)
+	}
+	if got := CheckReasons(r, req, askReasons()); !slices.Contains(got, "zod 3.23.8 keeps CVE-2026-31, which no version fixes, and needs a reason") {
+		t.Errorf("problems = %q, want lodash 4.17.22's CVE asked on zod", got)
 	}
 }
 

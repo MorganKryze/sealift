@@ -2130,6 +2130,7 @@ func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
 	// The added package's probe holds it alone: the project's packages
 	// outside it are neither fixed nor remaining there.
 	writeLockfile(t, filepath.Join(dir, "candidates", "@scope", "gadget@2.1.0", "pnpm-lock.yaml"), gadget)
+	writeLockfile(t, filepath.Join(dir, "combined", "pnpm-lock.yaml"), widgets11, gadget)
 	for name, body := range map[string]string{
 		"project.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
     {"VulnerabilityID": "CVE-WIDGET-OLD", "PkgName": "widgets", "InstalledVersion": "1.0.0", "FixedVersion": "1.1.0", "Severity": "HIGH", "Title": "widgets bug"},
@@ -2206,5 +2207,25 @@ func TestExportRefusesASignedAddedPackageItDoesNotShipWithTheCauseAndRemedy(t *t
 	err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
 	if err == nil || !strings.Contains(err.Error(), "combined resolve") || !strings.Contains(err.Error(), "analyse the project again") {
 		t.Errorf("writeManifest = %v, want the missing combined resolve named with its remedy", err)
+	}
+}
+
+func TestExportRefusesToShipANewPackageItsReviewDoesNotSign(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	// zod's tree also holds css-box-model, which the add records via
+	// react-beautiful-dnd, left out.
+	shipped := append(shippedAdded(exp), shippedPackage{LockPackage: npm.LockPackage{Name: "css-box-model", Version: "1.2.1"}})
+	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "css-box-model@1.2.1") {
+		t.Errorf("writeManifest = %v, want css-box-model@1.2.1 refused: shipped, new and unsigned", err)
 	}
 }

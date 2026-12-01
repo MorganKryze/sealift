@@ -1083,7 +1083,7 @@ func (r *run) runAdd(stored npm.Manifest) error {
 		return err
 	}
 	return r.runStep("check-combined", func() error {
-		return r.checkAdd(after, deps, outcomes, beforeKeys, set)
+		return r.checkAdd(after, deps, outcomes, combinedIndex, beforeKeys, set)
 	})
 }
 
@@ -1145,7 +1145,7 @@ func (r *run) rankAdd(deps []depInfo, outcomes []candidateOutcome, combinedIndex
 // measures the after figures and writes the add's result. Unlike an
 // update's combined check, a set that does not resolve fails the add:
 // nothing else could be sealed.
-func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateOutcome, beforeKeys map[string]bool, set Set) error {
+func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateOutcome, probeIndex rank.Index, beforeKeys map[string]bool, set Set) error {
 	lockRaw, output, err := r.a.resolve(r.ctx, buildFullManifest(after, nil))
 	if err != nil {
 		r.log("pnpm: " + output)
@@ -1236,7 +1236,9 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 		first = named[0].Name
 	}
 	slices.SortFunc(pkgs, func(a, b npm.LockPackage) int { return strings.Compare(a.Key(), b.Key()) })
+	combined := map[string]bool{}
 	for _, p := range pkgs {
+		combined[p.Key()] = true
 		switch key := p.Key(); {
 		case pinned[key]:
 		case beforeKeys[key]:
@@ -1248,6 +1250,15 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			}
 			result.Packages = append(result.Packages, AddedPackage{Name: p.Name, Version: p.Version, Via: by, Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(index, []string{key}))})
 		}
+	}
+	// A probe may take a version the combined resolve dedupes away; the
+	// export packs the probe, so its via signs it.
+	for _, key := range sortedKeys(via) {
+		if pinned[key] || beforeKeys[key] || combined[key] {
+			continue
+		}
+		name := key[:strings.LastIndex(key, "@")]
+		result.Packages = append(result.Packages, AddedPackage{Name: name, Version: key[len(name)+1:], Via: via[key], Publisher: Publisher{State: notAvailable}, CVEs: nonNil(cvesOf(probeIndex, []string{key}))})
 	}
 	result.Held = heldKeys(beforeKeys, r.result.Dependencies)
 	r.result.Add = result

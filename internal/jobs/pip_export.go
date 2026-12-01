@@ -744,6 +744,11 @@ func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveMani
 	if err := archive.CheckReview(review, archive.Pip); err != nil {
 		return fmt.Errorf("jobs: the review would not read at import: %w", err)
 	}
+	if add := e.Analysis.Result.Add; add != nil {
+		if err := pipShipsWhatItSigns(add, review.Added, wheels); err != nil {
+			return err
+		}
+	}
 	entries := make([]report.WheelEntry, len(wheels))
 	for i, w := range wheels {
 		entries[i] = report.WheelEntry{
@@ -816,4 +821,37 @@ func withoutPath(err error) error {
 		return le.Err
 	}
 	return err
+}
+
+// pipShipsWhatItSigns refuses an add's archive that lacks a package its
+// review signs, or ships one the add brings that the review does not sign.
+func pipShipsWhatItSigns(add *AddResult, signed []archive.ReviewAdded, wheels []pipWheelFile) error {
+	ships, isSigned, isNew := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, w := range wheels {
+		ships[pip.Normalize(w.Name)+"@"+w.Version] = true
+	}
+	for _, a := range signed {
+		isSigned[a.Name+"@"+a.Version] = true
+	}
+	for _, p := range add.Packages {
+		isNew[pip.Normalize(p.Name)+"@"+p.Version] = true
+	}
+	var unshipped, unsigned []string
+	for _, key := range sortedKeys(isSigned) {
+		if !ships[key] {
+			unshipped = append(unshipped, key)
+		}
+	}
+	for _, key := range sortedKeys(ships) {
+		if isNew[key] && !isSigned[key] {
+			unsigned = append(unsigned, key)
+		}
+	}
+	if len(unshipped) > 0 {
+		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship; analyse the project again", strings.Join(unshipped, ", "))
+	}
+	if len(unsigned) > 0 {
+		return fmt.Errorf("jobs: the archive ships %s, which the add brings and the review does not sign", strings.Join(unsigned, ", "))
+	}
+	return nil
 }
