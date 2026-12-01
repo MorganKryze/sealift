@@ -671,3 +671,21 @@ func TestQueueAddRefusesAnNpmAddOfADependencyTheProjectHolds(t *testing.T) {
 		t.Errorf("analyses = %d, want the crossing alone", len(infos))
 	}
 }
+
+func TestQueueAddRefusesAMoveOfAPackageTheProjectDoesNotHold(t *testing.T) {
+	f, p := reactShop(t)
+	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"tiny", "2.0.5"}}})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "tiny is not in the project; an add moves only the project's dependencies") {
+		t.Fatalf("err = %v, want the move of tiny refused", err)
+	}
+	_, _, err = f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "an add with no project moves no dependency") {
+		t.Fatalf("err = %v, want a move refused with no project", err)
+	}
+	if infos, _ := f.st.Analyses(p.ID); len(infos) != 1 {
+		t.Errorf("analyses = %d, want the crossing alone", len(infos))
+	}
+	if projects, _ := f.st.Projects(); len(projects) != 1 {
+		t.Errorf("projects = %d, want the shop alone", len(projects))
+	}
+}

@@ -674,6 +674,9 @@ func checkAdd(req AddRequest) error {
 	if req.Ecosystem == store.Pip && len(req.Moves) > 0 {
 		return fmt.Errorf("%w: a pip add moves no dependency", ErrAddRequest)
 	}
+	if req.ProjectID == "" && len(req.Moves) > 0 {
+		return fmt.Errorf("%w: an add with no project moves no dependency", ErrAddRequest)
+	}
 	seen := map[string]bool{}
 	for _, pin := range slices.Concat(req.Packages, req.Moves) {
 		name := cleanText(pin.Name, maxLookupName)
@@ -737,6 +740,11 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 		for _, pin := range req.Packages {
 			if _, held := set.Versions[set.key(pin.Name)]; held {
 				return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: %s is already in the project; an update moves it", ErrAddRequest, pin.Name)
+			}
+		}
+		for _, pin := range req.Moves {
+			if _, held := set.Versions[set.key(pin.Name)]; !held {
+				return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: %s is not in the project; an add moves only the project's dependencies", ErrAddRequest, pin.Name)
 			}
 		}
 	}
