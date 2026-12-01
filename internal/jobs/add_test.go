@@ -1226,3 +1226,21 @@ func TestQueueAddLeavesNoProjectWhenAnAddOnlyFailsToQueue(t *testing.T) {
 		t.Fatalf("projects = %d, want %d", len(after), len(before))
 	}
 }
+
+func TestAddNamesTheMoveThatBringsAPackageAsItsVia(t *testing.T) {
+	f, p := reactShop(t)
+	f.pnpm.trees["react@19.0.0"] = []string{"scheduler@0.25.0"}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID,
+		Packages: []Pin{{"fiber", "1.0.0"}},
+		Moves:    []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}})
+	r := resultOf(t, info)
+	for _, pkg := range r.Add.Packages {
+		if pkg.Name == "scheduler" {
+			if pkg.Via != "react" {
+				t.Fatalf("scheduler's via = %q, want react, the move that brings it", pkg.Via)
+			}
+			return
+		}
+	}
+	t.Fatalf("packages = %+v, want scheduler", r.Add.Packages)
+}

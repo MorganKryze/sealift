@@ -1124,8 +1124,10 @@ func (r *run) checkAdd(after npm.Manifest, deps []depInfo, outcomes []candidateO
 			result.Peers = append(result.Peers, c)
 		}
 	}
+	// A move comes first: an added package's probe holds the moved
+	// version as its peer, so it holds what the move brings too.
 	via := map[string]string{}
-	for _, pin := range r.a.Add.Packages {
+	for _, pin := range slices.Concat(r.a.Add.Moves, r.a.Add.Packages) {
 		for _, o := range groupOutcomesByDep(outcomes)[pin.Name] {
 			for _, p := range o.pkgs {
 				if _, ok := via[p.Key()]; !ok {
