@@ -72,7 +72,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
   const th = "px-3 py-2 text-left text-xs font-medium text-muted"
 
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="w-full min-w-[46rem] border-separate border-spacing-0 text-[13px]">
         <thead>
           <tr>
@@ -119,7 +119,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                 0
               </th>
             )}
-            <th className="border-b-2 border-ink" />
+            <td className="border-b-2 border-ink" />
           </tr>
         </thead>
         <tbody>

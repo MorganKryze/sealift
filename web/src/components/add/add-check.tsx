@@ -40,6 +40,9 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const fieldId = useId()
+  const field = useRef<HTMLInputElement>(null)
+  // Set by a remove or a pick, whose button leaves the page: focus returns to the names field once it is enabled.
+  const refocus = useRef(false)
   const reasonId = useId()
   const choiceId = useId()
   // Back to Check from an add reopens the way that add was made, once its project's answer tells which.
@@ -137,6 +140,7 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
     asked.current.delete(key)
     setRows((now) => now.filter((row) => row.key !== key))
     setNotAdded(0)
+    refocus.current = true
   }
 
   function choose(key: string, version: string) {
@@ -167,6 +171,7 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
   function pick(id: string) {
     setChosen(id)
     setTaken({})
+    refocus.current = true
     void navigate({ to: "/add", search: { project: id }, replace: true })
   }
 
@@ -190,6 +195,12 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
   const conflicts = conflictsOf(rows, held)
   const missing = missingPeersOf(rows)
   const waiting = mode === "project" && !picked
+
+  useEffect(() => {
+    if (!refocus.current || waiting) return
+    refocus.current = false
+    field.current?.focus()
+  })
   const reason = waiting ? "Choose a project first" : blockingWords(rows, missing.length)
   const target = settingsQuery.data?.target
   const pipTarget = instanceQuery.data?.policy.pipTarget
@@ -321,6 +332,7 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
             <PackagePlus aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
             <input
               id={fieldId}
+              ref={field}
               disabled={waiting}
               value={text}
               autoFocus

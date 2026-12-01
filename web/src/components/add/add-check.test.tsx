@@ -218,6 +218,25 @@ describe("Add, the Check step", () => {
     expect(screen.getByText("1 package to fix first")).toBeInTheDocument()
   })
 
+  it("moves focus to the names field after a remove", async () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("zod-openapi-generatorr")
+    const remove = await within(rowOf("zod-openapi-generatorr")).findByRole("button", { name: "Remove zod-openapi-generatorr" })
+    remove.focus()
+    fireEvent.click(remove)
+    expect(screen.getByLabelText("Package names")).toHaveFocus()
+  })
+
+  it("labels the remove column for every reader", () => {
+    answer = (body) => ({ name: body.name, ecosystem: "npm", state: "unknown", publisher: { state: "not-available" }, licence: { state: "not-available" } })
+    withClient(<AddCheck />)
+    type("left-pad")
+    const headers = within(screen.getByRole("table")).getAllByRole("columnheader")
+    expect(headers.map((th) => (th.textContent ?? "").trim()).filter((t) => t === "")).toEqual([])
+    expect(screen.getByRole("table").parentElement).toHaveClass("relative")
+  })
+
   it("offers Use with the newest accepted version and no threshold", async () => {
     answer = (body) =>
       body.version === "7.2.4"

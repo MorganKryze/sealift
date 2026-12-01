@@ -166,6 +166,16 @@ describe("Add, to a project", () => {
     expect(navigate).toHaveBeenCalledWith({ to: "/add", search: { project: "web-portal" }, replace: true })
   })
 
+  it("moves focus to the names field once a project is chosen", async () => {
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "Add to a project" }))
+    const project = await screen.findByRole("button", { name: /^web-portal(npm|pip)/ })
+    project.focus()
+    fireEvent.click(project)
+    await screen.findByRole("heading", { name: "web-portal" })
+    await waitFor(() => expect(field()).toHaveFocus())
+  })
+
   it("takes the project's ecosystem", async () => {
     withClient(<AddCheck />)
     await pick("data-pipeline")
