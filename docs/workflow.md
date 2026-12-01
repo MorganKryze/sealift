@@ -30,7 +30,7 @@ Each item reads Preparing, Ready or Failed. A failed item shows its cause and Ne
 
 ## Home
 
-The home opens on Start a crossing, with one card, **Update** a project. Below it, two groups list the latest crossing of each project, newest first:
+The home opens on Start a crossing, with two cards: **Update** a project and **Add**, one package. Below it, two groups list the latest crossing of each project, newest first:
 
 | Group | Holds | Row's action |
 | --- | --- | --- |
@@ -44,6 +44,10 @@ A sealed or cancelled crossing leaves the home: Projects keeps it. A group shows
 ## Update
 
 **Update** opens Update a project, with the drop zone: Drop a package.json or requirements files, and **Choose files**. A dropped `package.json`, or the requirements files of a Python project dropped together, opens the Check step. [Python projects](python.md#cross-in-the-web) walks through a pip crossing, its [wheels](python.md#wheels) and its [yanked releases](python.md#yanked-releases), and [the target](python.md#the-target) it resolves for.
+
+## Add
+
+**Add** opens Add packages, for packages added alone (Add only) or to a project (Add to a project). An add runs the same four steps, Check, Analyse, Review and Seal: Check looks each package up, Analyse resolves and scans the add, Review asks reasons for what the add brings, and Seal builds the archive. [Adding packages](adding.md) walks through each step.
 
 ## Projects
 

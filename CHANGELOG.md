@@ -15,10 +15,13 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - `review.peerMismatch` in the policy file: by default, an npm add that brings a package whose peer range excludes the project's version needs a reason for it, and `refuse` stops such an export whatever its reason. `GET /api/instance` reports it. sealift 0.8.0 does not know the key and refuses to start on a policy file that sets it. [Settings](docs/settings.md#review-rules) lists it.
 - `POST /api/lookups` reads the npm registry or the package index for one package: the version the instance would take, its licence, its publisher and its CVEs. `POST /api/adds` queues the analysis of packages added alone or to a project, and its export signs each package the add brings and each peer conflict with its reason. [API](docs/dev/api.md#analyses) lists both routes.
 - The import report of an add's archive lists the packages the add brings and each peer conflict with its reason, and the audit and its CSV show each peer conflict an import carried.
+- Add only brings npm or pip packages across with no project, and Add to a project adds packages to a project's set. Check shows each package's version, release date, publisher, licence, known CVEs and, for a project, what it pulls in; it stops on an unknown name, a version too new for the instance, a conflict with a peer the project holds and a peer the project lacks. Analyse, Review and Seal follow as for an update, and Review asks a reason for each peer conflict and each known CVE with no fix the add brings. [Adding packages](docs/adding.md) describes it.
+- Instance lists the peer conflict rule beside the other review rules.
 - The signed review of an export, npm and pip alike, carries the date of the CVE database its counts come from, and the report shows it under Integrity. The imports of 0.7.0 and 0.8.0 still read such an archive.
 
 ### Changed
 
+- The Online home offers an Add card beside Update.
 - The import service keeps the signed review an import read, once per import, with each item carried with a reason and the sha256 the import measured. [Archive format](docs/dev/archive-format.md#what-the-import-service-keeps) lists what it keeps.
 
 ## [0.8.0] - 2026-11-27

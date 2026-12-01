@@ -10,6 +10,7 @@ sealift prepares npm dependency updates for air-gapped networks, and Python ones
 
 ## Using sealift
 
+- [Adding packages](adding.md): Add only and Add to a project, Check's columns and states, peer conflicts and missing peers, the review, sealing and what the Offline side shows.
 - [How sealift chooses](how-sealift-chooses.md): the proposal, the signals, the minimum release age.
 - [Settings](settings.md): the target platform, the signing key, the limits.
 - [The air gap](air-gap.md): what crosses the kiosk, the signature and the trusted key, what to check, what the import side receives.
