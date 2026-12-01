@@ -814,6 +814,10 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	defer s.queueing.RUnlock()
 	info, err := s.queueAddLocked(project, add)
 	if err != nil {
+		// The project was made for this add alone.
+		if derr := s.store.DeleteProjectUnguarded(project.ID); derr != nil {
+			slog.Warn("jobs: remove the project of an add that failed to queue", "project", project.ID, "error", derr)
+		}
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	return project, info, nil

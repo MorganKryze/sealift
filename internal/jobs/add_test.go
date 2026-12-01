@@ -1214,3 +1214,15 @@ func TestSetSkipsADamagedAddOrLockfileOfAnEarlierCrossing(t *testing.T) {
 		t.Fatalf("the add did not run: %+v", info)
 	}
 }
+
+func TestQueueAddLeavesNoProjectWhenAnAddOnlyFailsToQueue(t *testing.T) {
+	f, _ := reactShop(t)
+	f.svc.queue.Close()
+	before, _ := f.st.Projects()
+	if _, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: zod()}); err == nil {
+		t.Fatal("QueueAdd on a closed queue: no error")
+	}
+	if after, _ := f.st.Projects(); len(after) != len(before) {
+		t.Fatalf("projects = %d, want %d", len(after), len(before))
+	}
+}
