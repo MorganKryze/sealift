@@ -1196,7 +1196,7 @@ func TestCheckReasonsReadsAnAddedPackageWithNoCurrentVersionAsNotHeld(t *testing
 	r := addReviewResult()
 	sel := map[string][]string{"zod": {"3.23.8"}}
 	// zod 3.23.8 is no jump out of a version the project held.
-	assertProblems(t, CheckReasons(r, request(sel), policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.Refuse}), nil)
+	assertProblems(t, CheckReasons(r, request(sel), policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}), nil)
 	req := request(sel)
 	req.IncludeProject = true
 	assertProblems(t, CheckReasons(r, req, askReasons()), nil)
@@ -1341,4 +1341,11 @@ func TestCheckReasonsAsksAReasonForEveryCVEWithNoFixWhenTheAddRecordsNoHeldPacka
 	r.Add.Held = nil
 	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), askReasons()),
 		[]string{"zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and needs a reason"})
+}
+
+func TestCheckReasonsRefusesAHeldCVEWithNoFixInASelectedTreeUnderRefuse(t *testing.T) {
+	r := addReviewResult()
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.AskReason}
+	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), refuse),
+		[]string{"review.cveWithoutFix is refuse: zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and cannot cross"})
 }

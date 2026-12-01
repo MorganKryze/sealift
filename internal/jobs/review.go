@@ -59,6 +59,9 @@ type held struct {
 	version string
 	cves    []CVE
 	noFix   []string // ids of its CVEs that no version fixes
+	// heldNoFix is, for an add, the ids of CVEs without fix on packages
+	// the project held: no reason asked, refused under refuse.
+	heldNoFix []string
 }
 
 // maxReasonTextRunes is the contract's maxLength on a reason's text, which
@@ -138,6 +141,9 @@ func addAsked(r Result, req ExportRequest) []asked {
 			h := held{version: v}
 			for _, cve := range c.CVEs {
 				if projectHeld[cve.Package] && cve.Package != d.Name+"@"+v {
+					if withoutFix(cve) && !slices.Contains(h.heldNoFix, cve.ID) {
+						h.heldNoFix = append(h.heldNoFix, cve.ID)
+					}
 					continue
 				}
 				h.cves = append(h.cves, cve)
@@ -353,15 +359,18 @@ func CheckReasons(r Result, req ExportRequest, p policy.Review) []string {
 		}
 		_, ok := covered[CVEWithoutFixReason][d.Name]
 		for _, h := range a.held {
+			if p.CVEWithoutFix == policy.Refuse && !a.leftOut {
+				// The refusal counts what the tree ships, held or not.
+				if ids := slices.Concat(h.noFix, h.heldNoFix); len(ids) > 0 {
+					problems = append(problems, fmt.Sprintf("review.cveWithoutFix is refuse: %s %s keeps %s, which no version fixes, and cannot cross", d.Name, h.version, andList(ids)))
+				}
+				continue
+			}
 			if len(h.noFix) == 0 {
 				continue
 			}
-			keeps := fmt.Sprintf("%s %s keeps %s, which no version fixes", d.Name, h.version, andList(h.noFix))
-			switch {
-			case p.CVEWithoutFix == policy.Refuse && !a.leftOut:
-				problems = append(problems, "review.cveWithoutFix is refuse: "+keeps+", and cannot cross")
-			case !ok:
-				problems = append(problems, keeps+", and needs a reason")
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%s %s keeps %s, which no version fixes, and needs a reason", d.Name, h.version, andList(h.noFix)))
 			}
 		}
 		_, ok = covered[PeerMismatchReason][d.Name]
