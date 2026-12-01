@@ -1087,7 +1087,7 @@ brand: {name: Harbor}
 
 func TestRunHandsTheReviewRulesToTheAnalyses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.yaml")
-	writeFile(t, path, "review: {proposeOtherMajors: true, majorJump: refuse, cveWithoutFix: refuse}\n")
+	writeFile(t, path, "review: {proposeOtherMajors: true, majorJump: refuse, cveWithoutFix: refuse, peerMismatch: refuse}\n")
 	t.Setenv("SEALIFT_POLICY", path)
 	reviews := make(chan policy.Review, 1)
 	onServiceReady = func(s *jobs.Service) { reviews <- s.Review }
@@ -1096,7 +1096,7 @@ func TestRunHandsTheReviewRulesToTheAnalyses(t *testing.T) {
 	_, stop := startRun(t, filepath.Join(t.TempDir(), "data"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	stop()
 
-	want := policy.Review{ProposeOtherMajors: true, MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, Yanked: policy.AskReason}
+	want := policy.Review{ProposeOtherMajors: true, MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, Yanked: policy.AskReason, PeerMismatch: policy.Refuse}
 	select {
 	case got := <-reviews:
 		if got != want {

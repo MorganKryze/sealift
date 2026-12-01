@@ -22,12 +22,22 @@ type pipAsk struct {
 	jump   bool     // a major jump since the previous crossing
 	noFix  []string // ids of its CVEs that no version fixes
 	yanked bool
+	held   bool // an add's: the project held it before, so it asks nothing
 }
 
 func pipAsksOf(r PipResult) []pipAsk {
+	// Held only at a name@version the project held: a package the add
+	// moves, or one an analysis recorded no held list for, asks.
+	held := map[string]bool{}
+	if r.Add != nil {
+		for _, key := range r.Add.Held {
+			held[key] = true
+		}
+	}
 	out := make([]pipAsk, 0, len(r.Packages))
 	for _, p := range r.Packages {
 		a := pipAsk{pkg: p, jump: p.Previous != nil && p.Previous.MajorJump, yanked: p.Yanked != nil}
+		a.held = held[pip.Normalize(p.Name)+"@"+p.Version]
 		for _, c := range p.CVEs {
 			if pipWithoutFix(c) && !slices.Contains(a.noFix, c.ID) {
 				a.noFix = append(a.noFix, c.ID)
@@ -44,7 +54,13 @@ func pipWithoutFix(c PipFinding) bool {
 	return !slices.ContainsFunc(c.FixedVersions, func(v string) bool { return strings.TrimSpace(v) != "" })
 }
 
+// needs is true when a carries what kind asks a reason for, and the add,
+// when there is one, brings it.
 func (a pipAsk) needs(kind ReasonKind) bool {
+	return !a.held && a.carries(kind)
+}
+
+func (a pipAsk) carries(kind ReasonKind) bool {
 	switch kind {
 	case MajorJumpReason:
 		return a.jump
@@ -166,8 +182,9 @@ func pipRefusals(r PipResult, p policy.Review) error {
 			continue
 		}
 		var items []string
+		// The refusal counts what the set ships, held before an add or not.
 		for _, a := range asks {
-			if a.needs(rule.kind) {
+			if a.carries(rule.kind) {
 				items = append(items, rule.words(a))
 			}
 		}
@@ -243,11 +260,23 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 		Jumps:   []archive.ReviewJump{},
 		Left:    []archive.ReviewCVE{},
 	}
+	if r.Add != nil {
+		review.Added = pipAddedOf(r.Add)
+	}
 	for _, a := range asks {
 		p := a.pkg
 		name := pip.Normalize(p.Name)
 		cves := pipCVEs(p.CVEs)
 		after = append(after, cves...)
+		if a.held {
+			// An add's review lists only what it brings; the project's
+			// packages count in the totals and as unchanged.
+			if p.Previous != nil {
+				before = append(before, pipCVEs(p.Previous.CVEs)...)
+			}
+			review.Unchanged++
+			continue
+		}
 		switch prev := p.Previous; {
 		case r.Previous == nil, prev == nil:
 			// No comparison for this package: a first crossing, or a
@@ -301,6 +330,26 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	afterCounts := cveCounts(after)
 	review.CVEs = archive.ReviewCVEs{Before: cveCounts(before), After: &afterCounts}
 	return review
+}
+
+// pipAddedOf signs what a pip add brings, its names and vias normalized
+// as the manifest's packages are. A pip export carries the whole set, so
+// nothing the add brings is left out.
+func pipAddedOf(add *AddResult) []archive.ReviewAdded {
+	normalized := &AddResult{Packages: make([]AddedPackage, len(add.Packages))}
+	all := map[string][]string{}
+	for i, p := range add.Packages {
+		name := pip.Normalize(p.Name)
+		normalized.Packages[i] = AddedPackage{Name: name, Version: p.Version}
+		if p.Via != "" {
+			normalized.Packages[i].Via = pip.Normalize(p.Via)
+		}
+		for _, v := range p.Vias {
+			normalized.Packages[i].Vias = append(normalized.Packages[i].Vias, pip.Normalize(v))
+		}
+		all[name] = append(all[name], p.Version)
+	}
+	return addedOf(normalized, all)
 }
 
 // pipCVEs gives a package's findings the shape the review's counts read.

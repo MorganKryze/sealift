@@ -115,7 +115,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queue an analysis for the project */
+        /**
+         * Queue an analysis for the project
+         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise.
+         */
         post: operations["queueAnalysis"];
         delete?: never;
         options?: never;
@@ -217,7 +220,7 @@ export interface paths {
         put?: never;
         /**
          * Queue an export with a version selection
-         * @description An npm export packs the selected versions and, with includeProject, the project tree. A pip export packs every wheel the analysis recorded: it takes an empty selection and ignores includeProject. A selection for a pip analysis answers 400. A pip analysis that lists no package, or a package with no wheel, answers 409.
+         * @description An npm export packs the selected versions and, with includeProject, the project tree. An npm add's export packs the packages the add brings and their trees, so includeProject on it answers 400. A pip export packs every wheel the analysis recorded: it takes an empty selection and ignores includeProject. A selection for a pip analysis answers 400. A pip analysis that lists no package, or a package with no wheel, answers 409.
          */
         post: operations["queueExport"];
         delete?: never;
@@ -380,10 +383,179 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/lookups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look up the version of a package the instance would take, with its facts
+         * @description Reads the deployment's npm registry or package index for one package. The name and the version are checked against the ecosystem's rules before any request: a name or version that breaks them answers 200 with the state malformed and the rule. A lookup runs outside the job queue, at most the resolve parallelism at once, and stops after 45 seconds; a source that does not answer gives not-available.
+         */
+        post: operations["lookupPackage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/adds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue the analysis of packages added alone or to a project
+         * @description Checks every name and exact version against the ecosystem's rules, then queues an analysis as for an update. With no project, it creates one named after the packages ("zod", "zod +2") whose set is empty. With a project, the add is a new crossing of it that starts from its latest crossing; no stored file of the project changes. A project with a job still queued or running answers 409.
+         */
+        post: operations["queueAdd"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One package to look up */
+        LookupRequest: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The project the package would be added to, absent for an add without a project */
+            project?: string;
+            /** @description The package name as typed; a longer name reads as malformed */
+            name: string;
+            /** @description An exact version; absent for the newest version the instance accepts; a longer version reads as malformed */
+            version?: string;
+        };
+        /** @description What the registry or the index says of a package. The instance accepts the newest release at least the minimum release age old, inside the named version's major, and a pre-release only when named. */
+        Lookup: {
+            name: string;
+            ecosystem: components["schemas"]["Ecosystem"];
+            /**
+             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+             * @enum {string}
+             */
+            state: "found" | "unknown" | "too-new" | "malformed" | "not-available";
+            /** @description The rule a malformed name or version breaks, present only then */
+            rule?: string;
+            /** @description The version taken, or the named one; absent when none is known */
+            version?: string;
+            /**
+             * Format: date-time
+             * @description When the version was published, absent when the source gives no date
+             */
+            published?: string;
+            /** @description The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none */
+            accepted?: string;
+            /** @description The newest accepted version of each major, newest first, at most 20 */
+            majors?: string[];
+            publisher: components["schemas"]["LookupPublisher"];
+            licence: components["schemas"]["LookupLicence"];
+            tree?: components["schemas"]["LookupTree"];
+        };
+        /** @description A package at an exact version. */
+        Pin: {
+            name: string;
+            version: string;
+        };
+        /** @description The packages of an add at the versions Check took, missing peers included, and the project's dependencies moved to the peer version they need. */
+        AddRequest: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The project to add to; absent for an add with no project */
+            project?: string;
+            packages: components["schemas"]["Pin"][];
+            moves?: components["schemas"]["Pin"][];
+        };
+        AddAnswer: {
+            project: components["schemas"]["Project"];
+            analysis: components["schemas"]["Analysis"];
+        };
+        /** @description What an add's analysis takes, from its add.json. Absent from an update and from every analysis written before adds. */
+        AddDoc: {
+            /** @description True for an add with no project before it */
+            alone: boolean;
+            packages: components["schemas"]["Pin"][];
+            moves?: components["schemas"]["Pin"][];
+        };
+        /** @description A package an add brings, named or hidden. */
+        AddedPackage: {
+            name: string;
+            version: string;
+            /** @description The package the add names, or the dependency it moves, that brings a hidden one; absent for a named one */
+            via?: string;
+            /** @description RFC 3339 in UTC; absent when not read */
+            published?: string;
+            publisher: components["schemas"]["LookupPublisher"];
+            cves: components["schemas"]["Cve"][];
+        };
+        /** @description A peer an added package names that the project holds outside the range it accepts. */
+        PeerConflict: {
+            dependency: string;
+            version: string;
+            peer: string;
+            /** @description Printable characters only, at most 256 */
+            range: string;
+            projectVersion: string;
+            /** @description The newest accepted release that takes the project's version; absent when none does */
+            accepting?: string;
+            /** @description The newest accepted peer version in the range; absent when none is */
+            needed?: string;
+            /** @description The peer and the project's dependencies that move with it to needed */
+            moves?: components["schemas"]["Pin"][];
+        };
+        /** @description A peer that added packages name and the project lacks. */
+        MissingPeer: {
+            peer: string;
+            range: string;
+            /** @description The newest accepted version in the range; absent when none is */
+            version?: string;
+            askedBy: string[];
+        };
+        /** @description What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time. */
+        LookupTree: {
+            /** @description The packages it pulls in */
+            total: number;
+            /** @description Those the project's latest crossing does not hold, the first 200 with their date and publisher */
+            hidden: components["schemas"]["AddedPackage"][];
+            /** @description At most 500 */
+            cves: components["schemas"]["Cve"][];
+            /** Format: date-time */
+            cveDatabase: string;
+            peers: components["schemas"]["PeerConflict"][];
+            missing: components["schemas"]["MissingPeer"][];
+        };
+        /** @description What an add's analysis found. Absent from an update and from every analysis written before adds. */
+        AddResult: {
+            packages: components["schemas"]["AddedPackage"][];
+            /** @description The peer conflicts no accepted release resolves */
+            peers: components["schemas"]["PeerConflict"][];
+            /** @description The packages of the set the add leaves as they were */
+            unchanged: number;
+        };
+        /** @description For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact. */
+        LookupPublisher: {
+            /** @enum {string} */
+            state: "named" | "no-attestation" | "not-available";
+            /** @description Printable characters only, at most 100 and three dots; present when named */
+            name?: string;
+        };
+        /** @description The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer. */
+        LookupLicence: {
+            /** @enum {string} */
+            state: "stated" | "not-stated" | "not-available";
+            /** @description Printable characters only, at most 200 and three dots; present when stated */
+            expression?: string;
+        };
         /** @description RFC 9457 Problem Details for HTTP APIs */
         Problem: {
             /**
@@ -545,6 +717,8 @@ export interface components {
             majorJump: components["schemas"]["ReviewRule"];
             cveWithoutFix: components["schemas"]["ReviewRule"];
             yanked: components["schemas"]["ReviewRule"];
+            /** @description What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds. */
+            peerMismatch?: components["schemas"]["ReviewRule"];
         };
         /**
          * @description reason lets the selection cross with a reason written for it; refuse stops it.
@@ -612,6 +786,7 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             result?: components["schemas"]["AnalysisResult"];
+            add?: components["schemas"]["AddDoc"];
             /** @description Trivy version the analysis used, absent when it did not record one */
             trivyVersion?: string;
             /**
@@ -647,6 +822,8 @@ export interface components {
              * @example express@4.17.1
              */
             package?: string;
+            /** @description Whether the registry or the index publishes a version fixedIn names; absent when not read, and outside a lookup's tree */
+            fixPublished?: boolean;
             /**
              * @description The versions Trivy names as fixing it, as Trivy prints them. Empty when none is known; absent from an analysis written before it was kept, whose fix is unknown.
              * @example 4.19.2, 5.0.0
@@ -694,6 +871,7 @@ export interface components {
         };
         /** @description What an analysis writes to candidates.json and ranking.json */
         AnalysisResult: {
+            add?: components["schemas"]["AddResult"];
             target: components["schemas"]["Target"];
             before: components["schemas"]["Vector"];
             /** @description Null when the combined check (step 9) never measured it */
@@ -734,6 +912,7 @@ export interface components {
         };
         /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
         PipAnalysisResult: {
+            add?: components["schemas"]["AddResult"];
             target: components["schemas"]["PipTarget"];
             /** @description Every requirements file the set was resolved from */
             files: string[];
@@ -866,17 +1045,17 @@ export interface components {
                 [key: string]: string[];
             };
             /**
-             * @description Add the current project tree to an npm export. A pip export ignores it.
+             * @description Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
              * @default false
              */
             includeProject: boolean;
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, or carries a yanked release. `yanked` is for a pip export only: an npm export refuses it. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked";
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch";
             /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
@@ -1161,7 +1340,10 @@ export interface operations {
     };
     queueAnalysis: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Id of the analysis this one retries. */
+                retry?: string;
+            };
             header?: never;
             path: {
                 projectId: components["parameters"]["ProjectId"];
@@ -1529,6 +1711,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SigningKey"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    lookupPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookupRequest"];
+            };
+        };
+        responses: {
+            /** @description What the registry or the index says of the package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lookup"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    queueAdd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddRequest"];
+            };
+        };
+        responses: {
+            /** @description The add's project and its queued analysis */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddAnswer"];
                 };
             };
             default: components["responses"]["Problem"];

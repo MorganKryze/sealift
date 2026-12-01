@@ -1699,6 +1699,43 @@ func TestQueueExportWithNothingToPackAnswers400(t *testing.T) {
 	}
 }
 
+// The project's own packages answer to its updates' checks, which an add
+// does not run, so an add's export never ships the project tree.
+func TestQueueExportRefusesTheProjectTreeForAnAdd(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":[0,0,0,0,0],` +
+		`"dependencies":[{"name":"zod","current":"","best":"3.23.8","vector":[0,0,0,0,0],"cves":[],"candidates":[{"version":"3.23.8","vector":[0,0,0,0,0],"cves":[],"signals":[],"key":true,"resolved":true}]}],` +
+		`"warnings":[],"add":{"packages":[{"name":"zod","version":"3.23.8","publisher":{"state":"not-available"},"cves":[]}],"peers":[],"unchanged":1}}`
+	analysisDir := filepath.Join(h.Store.Root(), "projects", project.Id, "analyses", "20260917T101502Z")
+	if err := os.MkdirAll(analysisDir, 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for name, data := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan} {
+		if err := os.WriteFile(filepath.Join(analysisDir, name), []byte(data), 0o664); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	include := true
+	body, _ := json.Marshal(ExportRequest{Selection: map[string][]string{"zod": {"3.23.8"}}, IncludeProject: &include})
+	resp2, err := http.Post(
+		fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/exports", srv.URL, project.Id),
+		"application/json", bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatalf("POST queueExport: %v", err)
+	}
+	defer resp2.Body.Close()
+	data, _ := io.ReadAll(resp2.Body)
+	if resp2.StatusCode != http.StatusBadRequest || !strings.Contains(string(data), "never the project tree") {
+		t.Fatalf("status = %d, body: %s; want 400 naming the project tree", resp2.StatusCode, data)
+	}
+}
+
 func TestGetProjectManifestReturnsTheUploadedBytes(t *testing.T) {
 	srv, _ := newTestServer(t)
 	manifest := `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`

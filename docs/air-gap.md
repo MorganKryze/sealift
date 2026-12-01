@@ -196,7 +196,7 @@ sealift checks:
 - that an export carries a reason for each jump out of a line and each CVE that no version fixes, unless the policy refuses them;
 - Trivy against the sha256 of its release;
 - that no proposed version of a direct dependency is younger than the minimum release age, and that neither are the packages it pulls in;
-- that nothing downloads before you press Install, Analyse or Seal.
+- that nothing downloads before you press Install, Analyse or Seal, apart from package lookups: a lookup reads one package's metadata and never a package file, and the [security policy](../SECURITY.md#what-sealift-guarantees) names the addresses it reaches.
 
 It does not:
 

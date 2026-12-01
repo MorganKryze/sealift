@@ -65,6 +65,75 @@ func (e EventKind) Valid() bool {
 	}
 }
 
+// Defines values for LookupState.
+const (
+	LookupStateFound        LookupState = "found"
+	LookupStateMalformed    LookupState = "malformed"
+	LookupStateNotAvailable LookupState = "not-available"
+	LookupStateTooNew       LookupState = "too-new"
+	LookupStateUnknown      LookupState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LookupState enum.
+func (e LookupState) Valid() bool {
+	switch e {
+	case LookupStateFound:
+		return true
+	case LookupStateMalformed:
+		return true
+	case LookupStateNotAvailable:
+		return true
+	case LookupStateTooNew:
+		return true
+	case LookupStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LookupLicenceState.
+const (
+	LookupLicenceStateNotAvailable LookupLicenceState = "not-available"
+	LookupLicenceStateNotStated    LookupLicenceState = "not-stated"
+	LookupLicenceStateStated       LookupLicenceState = "stated"
+)
+
+// Valid indicates whether the value is a known member of the LookupLicenceState enum.
+func (e LookupLicenceState) Valid() bool {
+	switch e {
+	case LookupLicenceStateNotAvailable:
+		return true
+	case LookupLicenceStateNotStated:
+		return true
+	case LookupLicenceStateStated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LookupPublisherState.
+const (
+	LookupPublisherStateNamed         LookupPublisherState = "named"
+	LookupPublisherStateNoAttestation LookupPublisherState = "no-attestation"
+	LookupPublisherStateNotAvailable  LookupPublisherState = "not-available"
+)
+
+// Valid indicates whether the value is a known member of the LookupPublisherState enum.
+func (e LookupPublisherState) Valid() bool {
+	switch e {
+	case LookupPublisherStateNamed:
+		return true
+	case LookupPublisherStateNoAttestation:
+		return true
+	case LookupPublisherStateNotAvailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PipBlockingKind.
 const (
 	HashMismatch   PipBlockingKind = "hash-mismatch"
@@ -141,6 +210,7 @@ func (e PreparingItemState) Valid() bool {
 const (
 	CveWithoutFix ReasonKind = "cve-without-fix"
 	MajorJump     ReasonKind = "major-jump"
+	PeerMismatch  ReasonKind = "peer-mismatch"
 	Yanked        ReasonKind = "yanked"
 )
 
@@ -150,6 +220,8 @@ func (e ReasonKind) Valid() bool {
 	case CveWithoutFix:
 		return true
 	case MajorJump:
+		return true
+	case PeerMismatch:
 		return true
 	case Yanked:
 		return true
@@ -206,6 +278,61 @@ func (e State) Valid() bool {
 	}
 }
 
+// AddAnswer defines model for AddAnswer.
+type AddAnswer struct {
+	// Analysis One analysis job and its state.
+	Analysis Analysis `json:"analysis"`
+
+	// Project A project, its target and its analysis and export history. An npm project has a target, a pip project has a pipTarget.
+	Project Project `json:"project"`
+}
+
+// AddDoc What an add's analysis takes, from its add.json. Absent from an update and from every analysis written before adds.
+type AddDoc struct {
+	// Alone True for an add with no project before it
+	Alone    bool   `json:"alone"`
+	Moves    *[]Pin `json:"moves,omitempty"`
+	Packages []Pin  `json:"packages"`
+}
+
+// AddRequest The packages of an add at the versions Check took, missing peers included, and the project's dependencies moved to the peer version they need.
+type AddRequest struct {
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+	Moves     *[]Pin    `json:"moves,omitempty"`
+	Packages  []Pin     `json:"packages"`
+
+	// Project The project to add to; absent for an add with no project
+	Project *string `json:"project,omitempty"`
+}
+
+// AddResult What an add's analysis found. Absent from an update and from every analysis written before adds.
+type AddResult struct {
+	Packages []AddedPackage `json:"packages"`
+
+	// Peers The peer conflicts no accepted release resolves
+	Peers []PeerConflict `json:"peers"`
+
+	// Unchanged The packages of the set the add leaves as they were
+	Unchanged int `json:"unchanged"`
+}
+
+// AddedPackage A package an add brings, named or hidden.
+type AddedPackage struct {
+	Cves []Cve  `json:"cves"`
+	Name string `json:"name"`
+
+	// Published RFC 3339 in UTC; absent when not read
+	Published *string `json:"published,omitempty"`
+
+	// Publisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
+	Publisher LookupPublisher `json:"publisher"`
+	Version   string          `json:"version"`
+
+	// Via The package the add names, or the dependency it moves, that brings a hidden one; absent for a named one
+	Via *string `json:"via,omitempty"`
+}
+
 // Advisory What one CVE does, as the Trivy report words it, cleaned and bounded. Each field is absent when the report does not give it.
 type Advisory struct {
 	// Published When the advisory was published, in UTC, to the second
@@ -220,6 +347,8 @@ type Advisory struct {
 
 // Analysis One analysis job and its state.
 type Analysis struct {
+	// Add What an add's analysis takes, from its add.json. Absent from an update and from every analysis written before adds.
+	Add       *AddDoc   `json:"add,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 
 	// Failure Which step failed and why
@@ -251,6 +380,9 @@ type Analysis struct {
 
 // AnalysisResult What an analysis writes to candidates.json and ranking.json
 type AnalysisResult struct {
+	// Add What an add's analysis found. Absent from an update and from every analysis written before adds.
+	Add *AddResult `json:"add,omitempty"`
+
 	// Advisories What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date.
 	Advisories *map[string]Advisory `json:"advisories,omitempty"`
 
@@ -332,6 +464,9 @@ type Contact struct {
 
 // Cve One vulnerability behind a Vector count, in one package. An id found in two packages appears once for each, and the vector counts it once.
 type Cve struct {
+	// FixPublished Whether the registry or the index publishes a version fixedIn names; absent when not read, and outside a lookup's tree
+	FixPublished *bool `json:"fixPublished,omitempty"`
+
 	// FixedIn The versions Trivy names as fixing it, as Trivy prints them. Empty when none is known; absent from an analysis written before it was kept, whose fix is unknown.
 	FixedIn *string `json:"fixedIn,omitempty"`
 	Id      string  `json:"id"`
@@ -415,7 +550,7 @@ type Export struct {
 
 // ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag.
 type ExportRequest struct {
-	// IncludeProject Add the current project tree to an npm export. A pip export ignores it.
+	// IncludeProject Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
 	IncludeProject *bool `json:"includeProject,omitempty"`
 
 	// Reasons The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000.
@@ -485,8 +620,134 @@ type LogData struct {
 	Line string `json:"line"`
 }
 
+// Lookup What the registry or the index says of a package. The instance accepts the newest release at least the minimum release age old, inside the named version's major, and a pre-release only when named.
+type Lookup struct {
+	// Accepted The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none
+	Accepted *string `json:"accepted,omitempty"`
+
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// Licence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
+	Licence LookupLicence `json:"licence"`
+
+	// Majors The newest accepted version of each major, newest first, at most 20
+	Majors *[]string `json:"majors,omitempty"`
+	Name   string    `json:"name"`
+
+	// Published When the version was published, absent when the source gives no date
+	Published *time.Time `json:"published,omitempty"`
+
+	// Publisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
+	Publisher LookupPublisher `json:"publisher"`
+
+	// Rule The rule a malformed name or version breaks, present only then
+	Rule *string `json:"rule,omitempty"`
+
+	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+	State LookupState `json:"state"`
+
+	// Tree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time.
+	Tree *LookupTree `json:"tree,omitempty"`
+
+	// Version The version taken, or the named one; absent when none is known
+	Version *string `json:"version,omitempty"`
+}
+
+// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+type LookupState string
+
+// LookupLicence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
+type LookupLicence struct {
+	// Expression Printable characters only, at most 200 and three dots; present when stated
+	Expression *string            `json:"expression,omitempty"`
+	State      LookupLicenceState `json:"state"`
+}
+
+// LookupLicenceState defines model for LookupLicence.State.
+type LookupLicenceState string
+
+// LookupPublisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
+type LookupPublisher struct {
+	// Name Printable characters only, at most 100 and three dots; present when named
+	Name  *string              `json:"name,omitempty"`
+	State LookupPublisherState `json:"state"`
+}
+
+// LookupPublisherState defines model for LookupPublisher.State.
+type LookupPublisherState string
+
+// LookupRequest One package to look up
+type LookupRequest struct {
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// Name The package name as typed; a longer name reads as malformed
+	Name string `json:"name"`
+
+	// Project The project the package would be added to, absent for an add without a project
+	Project *string `json:"project,omitempty"`
+
+	// Version An exact version; absent for the newest version the instance accepts; a longer version reads as malformed
+	Version *string `json:"version,omitempty"`
+}
+
+// LookupTree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time.
+type LookupTree struct {
+	CveDatabase time.Time `json:"cveDatabase"`
+
+	// Cves At most 500
+	Cves []Cve `json:"cves"`
+
+	// Hidden Those the project's latest crossing does not hold, the first 200 with their date and publisher
+	Hidden  []AddedPackage `json:"hidden"`
+	Missing []MissingPeer  `json:"missing"`
+	Peers   []PeerConflict `json:"peers"`
+
+	// Total The packages it pulls in
+	Total int `json:"total"`
+}
+
+// MissingPeer A peer that added packages name and the project lacks.
+type MissingPeer struct {
+	AskedBy []string `json:"askedBy"`
+	Peer    string   `json:"peer"`
+	Range   string   `json:"range"`
+
+	// Version The newest accepted version in the range; absent when none is
+	Version *string `json:"version,omitempty"`
+}
+
+// PeerConflict A peer an added package names that the project holds outside the range it accepts.
+type PeerConflict struct {
+	// Accepting The newest accepted release that takes the project's version; absent when none does
+	Accepting  *string `json:"accepting,omitempty"`
+	Dependency string  `json:"dependency"`
+
+	// Moves The peer and the project's dependencies that move with it to needed
+	Moves *[]Pin `json:"moves,omitempty"`
+
+	// Needed The newest accepted peer version in the range; absent when none is
+	Needed         *string `json:"needed,omitempty"`
+	Peer           string  `json:"peer"`
+	ProjectVersion string  `json:"projectVersion"`
+
+	// Range Printable characters only, at most 256
+	Range   string `json:"range"`
+	Version string `json:"version"`
+}
+
+// Pin A package at an exact version.
+type Pin struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
 // PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 type PipAnalysisResult struct {
+	// Add What an add's analysis found. Absent from an update and from every analysis written before adds.
+	Add *AddResult `json:"add,omitempty"`
+
 	// Advisories What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date.
 	Advisories *map[string]Advisory `json:"advisories,omitempty"`
 
@@ -766,7 +1027,7 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, or carries a yanked release. `yanked` is for a pip export only: an npm export refuses it.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
 	Dependencies []string   `json:"dependencies"`
@@ -786,6 +1047,9 @@ type ReviewPolicy struct {
 
 	// MajorJump reason lets the selection cross with a reason written for it; refuse stops it.
 	MajorJump ReviewRule `json:"majorJump"`
+
+	// PeerMismatch What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds.
+	PeerMismatch *ReviewRule `json:"peerMismatch,omitempty"`
 
 	// ProposeOtherMajors Whether an analysis proposes versions outside the current line.
 	ProposeOtherMajors bool `json:"proposeOtherMajors"`
@@ -882,6 +1146,18 @@ type CreateProjectMultipartBody struct {
 	// Requirements Requirements files of a pip project, repeated. Each part's filename is the file name.
 	Requirements *[]openapi_types.File `json:"requirements,omitempty"`
 }
+
+// QueueAnalysisParams defines parameters for QueueAnalysis.
+type QueueAnalysisParams struct {
+	// Retry Id of the analysis this one retries.
+	Retry *string `form:"retry,omitempty" json:"retry,omitempty"`
+}
+
+// QueueAddJSONRequestBody defines body for QueueAdd for application/json ContentType.
+type QueueAddJSONRequestBody = AddRequest
+
+// LookupPackageJSONRequestBody defines body for LookupPackage for application/json ContentType.
+type LookupPackageJSONRequestBody = LookupRequest
 
 // CreateProjectMultipartRequestBody defines body for CreateProject for multipart/form-data ContentType.
 type CreateProjectMultipartRequestBody CreateProjectMultipartBody
@@ -1034,6 +1310,9 @@ func (t *Event_Data) UnmarshalJSON(b []byte) error {
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// QueueAdd Queue the analysis of packages added alone or to a project
+	// (POST /adds)
+	QueueAdd(w http.ResponseWriter, r *http.Request)
 	// GetInstance How this instance was deployed and what it has prepared
 	// (GET /instance)
 	GetInstance(w http.ResponseWriter, r *http.Request)
@@ -1043,6 +1322,9 @@ type ServerInterface interface {
 	// WatchJob Server-sent events of the running job
 	// (GET /jobs/current/events)
 	WatchJob(w http.ResponseWriter, r *http.Request)
+	// LookupPackage Look up the version of a package the instance would take, with its facts
+	// (POST /lookups)
+	LookupPackage(w http.ResponseWriter, r *http.Request)
 	// ListProjects List projects with their last analysis and export
 	// (GET /projects)
 	ListProjects(w http.ResponseWriter, r *http.Request, params ListProjectsParams)
@@ -1057,7 +1339,7 @@ type ServerInterface interface {
 	GetProject(w http.ResponseWriter, r *http.Request, projectId ProjectId)
 	// QueueAnalysis Queue an analysis for the project
 	// (POST /projects/{projectId}/analyses)
-	QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId)
+	QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, params QueueAnalysisParams)
 	// DeleteAnalysis Delete an analysis
 	// (DELETE /projects/{projectId}/analyses/{analysisId})
 	DeleteAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
@@ -1108,6 +1390,20 @@ type ServerInterfaceWrapper struct {
 
 type MiddlewareFunc func(http.Handler) http.Handler
 
+// QueueAdd operation middleware
+func (siw *ServerInterfaceWrapper) QueueAdd(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.QueueAdd(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetInstance operation middleware
 func (siw *ServerInterfaceWrapper) GetInstance(w http.ResponseWriter, r *http.Request) {
 
@@ -1141,6 +1437,20 @@ func (siw *ServerInterfaceWrapper) WatchJob(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.WatchJob(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LookupPackage operation middleware
+func (siw *ServerInterfaceWrapper) LookupPackage(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LookupPackage(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1264,8 +1574,24 @@ func (siw *ServerInterfaceWrapper) QueueAnalysis(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params QueueAnalysisParams
+
+	// ------------- Optional query parameter "retry" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "retry", r.URL.Query(), &params.Retry, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "retry"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "retry", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.QueueAnalysis(w, r, projectId)
+		siw.Handler.QueueAnalysis(w, r, projectId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1820,11 +2146,52 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance", wrapper.GetInstance)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance/logo", wrapper.GetInstanceLogo)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/signing-key", wrapper.GetSigningKey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/lookups", wrapper.LookupPackage)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/adds", wrapper.QueueAdd)
 
 	return m
 }
 
 type ProblemApplicationProblemPlusJSONResponse Problem
+
+type QueueAddRequestObject struct {
+	Body *QueueAddJSONRequestBody
+}
+
+type QueueAddResponseObject interface {
+	VisitQueueAddResponse(w http.ResponseWriter) error
+}
+
+type QueueAdd201JSONResponse AddAnswer
+
+func (response QueueAdd201JSONResponse) VisitQueueAddResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type QueueAdddefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response QueueAdddefaultApplicationProblemPlusJSONResponse) VisitQueueAddResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type GetInstanceRequestObject struct {
 }
@@ -2022,6 +2389,45 @@ func (response WatchJobdefaultApplicationProblemPlusJSONResponse) VisitWatchJobR
 	return err
 }
 
+type LookupPackageRequestObject struct {
+	Body *LookupPackageJSONRequestBody
+}
+
+type LookupPackageResponseObject interface {
+	VisitLookupPackageResponse(w http.ResponseWriter) error
+}
+
+type LookupPackage200JSONResponse Lookup
+
+func (response LookupPackage200JSONResponse) VisitLookupPackageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupPackagedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response LookupPackagedefaultApplicationProblemPlusJSONResponse) VisitLookupPackageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListProjectsRequestObject struct {
 	Params ListProjectsParams
 }
@@ -2174,6 +2580,7 @@ func (response GetProjectdefaultApplicationProblemPlusJSONResponse) VisitGetProj
 
 type QueueAnalysisRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
+	Params    QueueAnalysisParams
 }
 
 type QueueAnalysisResponseObject interface {
@@ -2721,6 +3128,9 @@ func (response GetSigningKeydefaultApplicationProblemPlusJSONResponse) VisitGetS
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// QueueAdd Queue the analysis of packages added alone or to a project
+	// (POST /adds)
+	QueueAdd(ctx context.Context, request QueueAddRequestObject) (QueueAddResponseObject, error)
 	// GetInstance How this instance was deployed and what it has prepared
 	// (GET /instance)
 	GetInstance(ctx context.Context, request GetInstanceRequestObject) (GetInstanceResponseObject, error)
@@ -2730,6 +3140,9 @@ type StrictServerInterface interface {
 	// WatchJob Server-sent events of the running job
 	// (GET /jobs/current/events)
 	WatchJob(ctx context.Context, request WatchJobRequestObject) (WatchJobResponseObject, error)
+	// LookupPackage Look up the version of a package the instance would take, with its facts
+	// (POST /lookups)
+	LookupPackage(ctx context.Context, request LookupPackageRequestObject) (LookupPackageResponseObject, error)
 	// ListProjects List projects with their last analysis and export
 	// (GET /projects)
 	ListProjects(ctx context.Context, request ListProjectsRequestObject) (ListProjectsResponseObject, error)
@@ -2825,6 +3238,37 @@ type strictHandler struct {
 	options     StrictHTTPServerOptions
 }
 
+// QueueAdd operation middleware
+func (sh *strictHandler) QueueAdd(w http.ResponseWriter, r *http.Request) {
+	var request QueueAddRequestObject
+
+	var body QueueAddJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.QueueAdd(ctx, request.(QueueAddRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "QueueAdd")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(QueueAddResponseObject); ok {
+		if err := validResponse.VisitQueueAddResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetInstance operation middleware
 func (sh *strictHandler) GetInstance(w http.ResponseWriter, r *http.Request) {
 	var request GetInstanceRequestObject
@@ -2890,6 +3334,37 @@ func (sh *strictHandler) WatchJob(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(WatchJobResponseObject); ok {
 		if err := validResponse.VisitWatchJobResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LookupPackage operation middleware
+func (sh *strictHandler) LookupPackage(w http.ResponseWriter, r *http.Request) {
+	var request LookupPackageRequestObject
+
+	var body LookupPackageJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.LookupPackage(ctx, request.(LookupPackageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LookupPackage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LookupPackageResponseObject); ok {
+		if err := validResponse.VisitLookupPackageResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3007,10 +3482,11 @@ func (sh *strictHandler) GetProject(w http.ResponseWriter, r *http.Request, proj
 }
 
 // QueueAnalysis operation middleware
-func (sh *strictHandler) QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId) {
+func (sh *strictHandler) QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, params QueueAnalysisParams) {
 	var request QueueAnalysisRequestObject
 
 	request.ProjectId = projectId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.QueueAnalysis(ctx, request.(QueueAnalysisRequestObject))

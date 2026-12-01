@@ -263,6 +263,15 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 			add(lock)
 		}
 	}
+	if e.Analysis.Result.Add != nil {
+		// Each probe is closed, so an add ships its taken probes alone;
+		// findings.csv still compares with the combined resolve, so an
+		// analysis without one stops here, before any download.
+		if _, err := e.combinedLockfile(); err != nil {
+			emitFailedStep(emit, "package-list", time.Since(start), err)
+			return nil, err
+		}
+	}
 	if e.Request.IncludeProject {
 		lock, err := e.readLockfile(filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml"))
 		if err != nil {
@@ -724,6 +733,28 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 	if err := archive.CheckReview(review, archive.NPM); err != nil {
 		return fmt.Errorf("jobs: the import would keep the review out: %w", err)
 	}
+	ships := map[string]bool{}
+	for _, s := range shipped {
+		ships[s.Name+"@"+s.Version] = true
+	}
+	var unshipped []string
+	for _, a := range review.Added {
+		if key := a.Name + "@" + a.Version; !ships[key] {
+			unshipped = append(unshipped, key)
+		}
+	}
+	if len(unshipped) > 0 {
+		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship: no probe the selection takes holds it; analyse the project again", strings.Join(unshipped, ", "))
+	}
+	if add := e.Analysis.Result.Add; add != nil {
+		projectKeys, err := e.projectKeys()
+		if err != nil {
+			return err
+		}
+		if unsigned := unsignedNew(projectKeys, e.Request.Selection, review.Added, shipped); len(unsigned) > 0 {
+			return fmt.Errorf("jobs: the archive ships %s, which the project did not hold and the review does not sign", strings.Join(unsigned, ", "))
+		}
+	}
 	if e.Review.CVEWithoutFix == policy.Refuse {
 		if err := e.checkShippedWithoutFix(); err != nil {
 			return err
@@ -764,6 +795,31 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 		return fmt.Errorf("jobs: write %s: %w", archive.SignatureFile, err)
 	}
 	return nil
+}
+
+// unsignedNew is each shipped name@version that is neither the
+// project's, nor a version the selection takes, nor signed: the
+// selection signs a named package or a move's jump itself.
+func unsignedNew(projectKeys []string, selection map[string][]string, signed []archive.ReviewAdded, shipped []shippedPackage) []string {
+	known := map[string]bool{}
+	for _, key := range projectKeys {
+		known[key] = true
+	}
+	for name, versions := range selection {
+		for _, v := range versions {
+			known[name+"@"+v] = true
+		}
+	}
+	for _, a := range signed {
+		known[a.Name+"@"+a.Version] = true
+	}
+	var out []string
+	for _, s := range shipped {
+		if key := s.Name + "@" + s.Version; !known[key] {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // writeTrivyReports scans the exported set as its own CycloneDX document,
@@ -817,9 +873,20 @@ func (e *Export) writeFindingsCSV() error {
 	if err != nil {
 		return fmt.Errorf("jobs: parse candidates.trivy.json: %w", err)
 	}
-	ix := rank.NewIndex(findings)
-
 	platform := npm.Platform{OS: e.Project.Target.OS, CPU: e.Project.Target.CPU, Libc: e.Project.Target.Libc}
+	// An add's candidates resolve with the add, so its current versions
+	// have no candidate lockfile: each compares with what the project
+	// held, its own lockfile and scan, none for an add with no project.
+	var held, combined []string
+	if e.Analysis.Result.Add != nil {
+		if held, findings, err = e.heldFindings(platform, findings); err != nil {
+			return err
+		}
+		if combined, err = e.combinedKeys(platform); err != nil {
+			return err
+		}
+	}
+	ix := rank.NewIndex(findings)
 	names := sortedKeys(e.Request.Selection)
 	var deps []report.DependencyResolution
 	for _, name := range names {
@@ -828,14 +895,20 @@ func (e *Export) writeFindingsCSV() error {
 			continue
 		}
 		current := currentVersionOf(e.Analysis.Result, name)
-		currentKeys, err := e.lockfileKeys(platform, name, current)
-		if err != nil {
-			return err
+		var currentKeys []string
+		if e.Analysis.Result.Add == nil {
+			currentKeys, err = e.lockfileKeys(platform, name, current)
+			if err != nil {
+				return err
+			}
 		}
 		for _, version := range versions {
 			selectedKeys, err := e.lockfileKeys(platform, name, version)
 			if err != nil {
 				return err
+			}
+			if e.Analysis.Result.Add != nil {
+				currentKeys = heldIn(held, combined, selectedKeys, name, current)
 			}
 			deps = append(deps, report.DependencyResolution{
 				Name: name, CurrentVersion: current, SelectedVersion: version,
@@ -855,6 +928,115 @@ func (e *Export) writeFindingsCSV() error {
 	return writeErr
 }
 
+// heldIn is what an add's selected tree compares with: the moved
+// dependency at its current version, and each held key of a name the
+// tree holds that the combined lockfile no longer holds, and each held
+// key the tree itself holds, which reads as the project held it. A held
+// version the add keeps through another dependency still ships, so its
+// findings are neither fixed nor remaining there; nor are a held
+// package's outside the tree.
+func heldIn(held, combined, selected []string, name, current string) []string {
+	names := map[string]bool{name: true}
+	for _, key := range selected {
+		names[key[:max(strings.LastIndex(key, "@"), 0)]] = true
+	}
+	kept, tree := map[string]bool{}, map[string]bool{}
+	for _, key := range combined {
+		kept[key] = true
+	}
+	for _, key := range selected {
+		tree[key] = true
+	}
+	var out []string
+	for _, key := range held {
+		if key == name+"@"+current || tree[key] || names[key[:max(strings.LastIndex(key, "@"), 0)]] && !kept[key] {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// combinedLockfile reads an add's combined lockfile. An analysis without
+// one cannot tell what its add ships, so the export refuses it.
+func (e *Export) combinedLockfile() ([]npm.LockPackage, error) {
+	path := filepath.Join(e.Analysis.Dir, "combined", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("jobs: the analysis has no combined resolve of the project with the add, so what the add ships is unknown; analyse the project again")
+	}
+	return e.readLockfile(path)
+}
+
+// combinedKeys reads the keys of an add's combined lockfile.
+func (e *Export) combinedKeys(platform npm.Platform) ([]string, error) {
+	pkgs, err := e.combinedLockfile()
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, p := range platform.Filter(pkgs) {
+		keys = append(keys, p.Key())
+	}
+	return keys, nil
+}
+
+// projectKeys reads the keys of an add's before-lockfile, none for an
+// add with no project.
+func (e *Export) projectKeys() ([]string, error) {
+	path := filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	pkgs, err := e.readLockfile(path)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(pkgs))
+	for i, p := range pkgs {
+		keys[i] = p.Key()
+	}
+	return keys, nil
+}
+
+// heldFindings reads an add's before-lockfile and its scan: the keys
+// the project held and findings with the held packages' own added, each
+// package scanned once. An add with no
+// project has neither.
+func (e *Export) heldFindings(platform npm.Platform, findings []rank.Finding) ([]string, []rank.Finding, error) {
+	path := filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, findings, nil
+	}
+	pkgs, err := e.readLockfile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := []string{}
+	for _, p := range platform.Filter(pkgs) {
+		keys = append(keys, p.Key())
+	}
+	f, err := openRegularFile(filepath.Join(e.Analysis.Dir, "project.trivy.json"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("jobs: read project.trivy.json: %w", err)
+	}
+	defer f.Close()
+	before, err := rank.ReadTrivyJSON(f)
+	if err != nil {
+		return nil, nil, fmt.Errorf("jobs: parse project.trivy.json: %w", err)
+	}
+	scanned := map[string]bool{}
+	for _, f := range findings {
+		scanned[f.Package+"@"+f.Version] = true
+	}
+	for _, f := range before {
+		if !scanned[f.Package+"@"+f.Version] {
+			findings = append(findings, f)
+		}
+	}
+	return keys, findings, nil
+}
+
+// lockfileKeys reads the platform's keys of a candidate's lockfile,
+// without each package drop reports.
 func (e *Export) lockfileKeys(platform npm.Platform, name, version string) ([]string, error) {
 	pkgs, err := e.readLockfile(e.candidateLockfilePath(name, version))
 	if err != nil {

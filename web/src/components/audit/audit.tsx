@@ -10,7 +10,7 @@ import { Term } from "@/components/ui/term"
 import { monthRange, type Audit } from "@/import/api/queries"
 import { cn } from "@/lib/utils"
 
-import { auditCsv, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, SEVERITIES, type AuditRow } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, SEVERITIES, type AuditRow, type Carried } from "./audit-csv"
 
 export { carriedWords, counted, monthRange }
 
@@ -120,8 +120,6 @@ function Result({ row }: { row: AuditRow }) {
   )
 }
 
-type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
-
 /** One carried item: what crossed with it on the left, its reason in full on the right, and no author. */
 function Item({ item }: { item: Carried }) {
   return (
@@ -131,17 +129,15 @@ function Item({ item }: { item: Carried }) {
         <span className="mt-0.5 flex flex-wrap gap-x-2 text-[13px] text-muted">
           {item.kind === "cve" ? (
             <>
-              {plural(item.ids?.length || 1, "known CVE")}
+              {carriedLabel(item)}
               {(item.ids ?? []).map((id) => (
                 <span key={id} className="font-mono text-xs text-ink-2">
                   {id}
                 </span>
               ))}
             </>
-          ) : item.kind === "jump" ? (
-            `major jump · ${plural(item.moves || 1, "package")}`
           ) : (
-            "yanked release"
+            <span className="min-w-0 wrap-break-word">{carriedLabel(item)}</span>
           )}
         </span>
       </div>

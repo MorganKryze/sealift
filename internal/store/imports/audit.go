@@ -117,12 +117,21 @@ func capCarried(a *Audited, budget int) int {
 func carriedBytes(items []Carried) int {
 	n := 0
 	for _, c := range items {
-		n += 64 + len(c.Kind) + len(c.Subject) + len(c.Reason)
+		n += 64 + len(c.Kind) + len(c.Subject) + jsonLen(c.Reason)
 		for _, id := range c.IDs {
 			n += 16 + len(id)
 		}
+		if p := c.Peer; p != nil {
+			n += 48 + len(p.Name) + jsonLen(p.Range) + len(p.ProjectVersion)
+		}
 	}
 	return n
+}
+
+// jsonLen is the length of s once JSON escapes it: <, > and & take six
+// bytes each, a quote or a backslash two.
+func jsonLen(s string) int {
+	return len(s) + 5*strings.Count(s, "<") + 5*strings.Count(s, ">") + 5*strings.Count(s, "&") + strings.Count(s, `"`) + strings.Count(s, `\`)
 }
 
 // Census counts the imports of every user and finds when the oldest was

@@ -51,6 +51,8 @@ type VersionMeta struct {
 	Engines          Engines                    `json:"engines"`
 	Scripts          map[string]json.RawMessage `json:"scripts"`
 	PeerDependencies map[string]string          `json:"peerDependencies"`
+	License          json.RawMessage            `json:"license"`
+	Licenses         json.RawMessage            `json:"licenses"`
 	NPMUser          struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
@@ -69,6 +71,41 @@ func (v VersionMeta) HasInstallScript() bool {
 		}
 	}
 	return false
+}
+
+// Licence returns the licence the version states: the string, the type
+// of the old {type, url} object, or the ids of an array under license or
+// the legacy licenses joined with OR. It returns "" when the version
+// states none.
+func (v VersionMeta) Licence() string {
+	if s := licenceOf(v.License); s != "" {
+		return s
+	}
+	return licenceOf(v.Licenses)
+}
+
+func licenceOf(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var old struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &old) == nil {
+		return old.Type
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return ""
+	}
+	var ids []string
+	for _, item := range list {
+		if id := licenceOf(item); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, " OR ")
 }
 
 // HasProvenance reports whether the registry lists attestations for the version.
@@ -135,9 +172,18 @@ func (d *Deprecation) UnmarshalJSON(b []byte) error {
 // in November 2026, the largest one measured.
 const maxPackument = 256 << 20
 
-// errTooLarge reports a registry document over maxPackument. It is not
+// ErrTooLarge reports a registry document over maxPackument. It is not
 // retried: the registry would send the same document again.
-var errTooLarge = fmt.Errorf("document over the %d MiB bound", maxPackument>>20)
+var ErrTooLarge = fmt.Errorf("document over the %d MiB bound", maxPackument>>20)
+
+// StatusError is a registry answer other than 200 or 404. URL holds no
+// credentials.
+type StatusError struct {
+	URL, Status string
+	Code        int
+}
+
+func (e *StatusError) Error() string { return "GET " + e.URL + ": " + e.Status }
 
 // maxTarball bounds a package tarball, which sealift writes to disk before
 // checking its integrity. The largest public tarballs run a few hundred MiB,
@@ -170,7 +216,7 @@ func (c *Client) Packument(ctx context.Context, name string) (Packument, error) 
 			_, err = io.Copy(io.Discard, lr)
 		}
 		if lr.N == 0 {
-			return errTooLarge
+			return ErrTooLarge
 		}
 		return err
 	})
@@ -245,7 +291,7 @@ func (c *Client) do(ctx context.Context, u, accept string, fn func(io.Reader) er
 			}
 		}
 		err = c.try(ctx, u, accept, fn)
-		if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrIntegrity) || errors.Is(err, errTooLarge) || errors.Is(err, errTarballTooLarge) || ctx.Err() != nil {
+		if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrIntegrity) || errors.Is(err, ErrTooLarge) || errors.Is(err, errTarballTooLarge) || ctx.Err() != nil {
 			return err
 		}
 	}
@@ -271,7 +317,7 @@ func (c *Client) try(ctx context.Context, u, accept string, fn func(io.Reader) e
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrNotFound
 	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("GET %s: %s", redactUserinfo(u), resp.Status)
+		return &StatusError{URL: redactUserinfo(u), Status: resp.Status, Code: resp.StatusCode}
 	}
 	return fn(resp.Body)
 }

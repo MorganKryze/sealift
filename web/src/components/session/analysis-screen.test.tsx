@@ -278,7 +278,7 @@ describe("a stopped analysis", () => {
     const cause = screen.getByRole("alert")
     expect(within(cause).getByText("No answer from registry.npmjs.org")).toBeInTheDocument()
     fireEvent.click(within(cause).getByRole("button", { name: "Retry" }))
-    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal"))
+    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID))
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(await screen.findByText("See your administrators")).toBeInTheDocument()
   })
@@ -307,7 +307,7 @@ describe("a stopped analysis", () => {
     const actions = [...container.querySelectorAll("a, button")].slice(-2).map((element) => element.textContent)
     expect(actions).toEqual(["Replace package.json", "Start again"])
     fireEvent.click(screen.getByRole("button", { name: "Start again" }))
-    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal"))
+    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID))
   })
 
   it("offers Start again after an interruption", () => {

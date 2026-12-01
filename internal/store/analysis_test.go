@@ -342,3 +342,100 @@ func TestAnalysesWithRandomSuffixesListBySecond(t *testing.T) {
 		t.Fatalf("Analyses() ids = %v, want %v", ids, want)
 	}
 }
+
+func TestAnalysisInfoReadsAddJSONWithTheAnalysis(t *testing.T) {
+	s := openTestStore(t)
+	dir := writeAnalysisDir(t, s, "20261201T080000Z", `{"state":"done"}`)
+	add := `{"alone":true,"packages":[{"name":"zod","version":"3.23.8"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "add.json"), []byte(add), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.AnalysisInfo("proj-1", "20261201T080000Z")
+	if err != nil {
+		t.Fatalf("AnalysisInfo: %v", err)
+	}
+	if string(info.Add) != add {
+		t.Fatalf("Add = %s, want %s", info.Add, add)
+	}
+}
+
+func TestAnalysisInfoReadsAnAnalysisWrittenBeforeAddsWithNoAdd(t *testing.T) {
+	s := openTestStore(t)
+	dir := writeAnalysisDir(t, s, "20261127T080000Z", `{"state":"done"}`)
+	before := snapshotDir(t, dir)
+	got, err := s.Analyses("proj-1")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Analyses = %+v, %v; want the one analysis", got, err)
+	}
+	if got[0].Add != nil || got[0].State != Done {
+		t.Fatalf("analysis = %+v, want done with no add", got[0])
+	}
+	if after := snapshotDir(t, dir); !slices.Equal(before, after) {
+		t.Errorf("reading changed the directory: %q, then %q", before, after)
+	}
+}
+
+// snapshotDir lists every file under dir with its content.
+func snapshotDir(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := os.ReadFile(path)
+		files = append(files, path+"="+string(data))
+		return rerr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestWriteAddWritesAddJSONWholeBeforeTheJobStarts(t *testing.T) {
+	s := openTestStore(t)
+	pending, err := s.NewDir("analyses", "proj-1")
+	if err != nil {
+		t.Fatalf("NewDir: %v", err)
+	}
+	add := []byte(`{"alone":false,"packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if err := s.WriteAdd(pending.Path(), add); err != nil {
+		t.Fatalf("WriteAdd: %v", err)
+	}
+	entries, _ := os.ReadDir(pending.Path())
+	if len(entries) != 1 || entries[0].Name() != "add.json" {
+		t.Fatalf("the pending directory holds %v, want add.json alone, no temporary file", entries)
+	}
+	if got, _ := os.ReadFile(filepath.Join(pending.Path(), "add.json")); string(got) != string(add) {
+		t.Fatalf("add.json = %s, want %s", got, add)
+	}
+}
+
+func TestWriteAddReplacesAddJSONByARename(t *testing.T) {
+	s := openTestStore(t)
+	pending, err := s.NewDir("analyses", "proj-1")
+	if err != nil {
+		t.Fatalf("NewDir: %v", err)
+	}
+	path := filepath.Join(pending.Path(), "add.json")
+	witness := filepath.Join(pending.Path(), "witness")
+	if err := os.WriteFile(path, []byte("before"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, witness); err != nil {
+		t.Fatal(err)
+	}
+	add := []byte(`{"alone":true,"packages":[{"name":"zod","version":"3.23.8"}]}`)
+	if err := s.WriteAdd(pending.Path(), add); err != nil {
+		t.Fatalf("WriteAdd: %v", err)
+	}
+	// A write in place would change the file the witness links to; a
+	// rename gives add.json a new file and leaves the old one whole.
+	if got, _ := os.ReadFile(witness); string(got) != "before" {
+		t.Fatalf("the old add.json reads %q, want it untouched by a rename", got)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(add) {
+		t.Fatalf("add.json = %s, want %s", got, add)
+	}
+}

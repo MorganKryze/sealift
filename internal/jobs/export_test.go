@@ -37,6 +37,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/rank"
 )
 
 // --- test helpers ---
@@ -2087,5 +2088,235 @@ func TestExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
 				t.Errorf("review.cveDatabase = %q, want no key", got)
 			}
 		})
+	}
+}
+
+func TestExportSignsTheReviewOfAnAddWithItsPeerReason(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addMoveResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.1.0"}},
+		jumpReason("We move to react 19.", "react-dom"),
+		peerReason("React follows in the next release.", "react-dom"))
+	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
+		t.Fatalf("CheckReasons = %v, want the add queued", problems)
+	}
+	if err := exp.writeManifest(shippedAdded(exp), report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+		t.Fatalf("writeManifest = %v, want the add's review signed", err)
+	}
+	var m report.Manifest
+	if err := json.Unmarshal(readFile(t, filepath.Join(exportDir, "manifest.json")), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil || len(m.Review.Peers) != 1 || m.Review.Peers[0].Dependency != "react-dom" || m.Review.Peers[0].Reason != "React follows in the next release." {
+		t.Errorf("review = %+v, want the react-dom peer conflict with its reason", m.Review)
+	}
+}
+
+func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
+	h := newTestHarness(t)
+	dir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	widgets10 := npm.LockPackage{Name: "widgets", Version: "1.0.0", Integrity: sriOf([]byte("widgets-1.0.0"))}
+	widgets11 := npm.LockPackage{Name: "widgets", Version: "1.1.0", Integrity: sriOf(h.widgets)}
+	gadget := npm.LockPackage{Name: "@scope/gadget", Version: "2.1.0", Integrity: sriOf(h.gadget21)}
+	helper := npm.LockPackage{Name: "helper", Version: "3.0.0", Integrity: sriOf(h.helper)}
+	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), widgets10, helper)
+	writeLockfile(t, filepath.Join(dir, "candidates", "widgets@1.1.0", "pnpm-lock.yaml"), widgets11, helper)
+	// The added package's probe holds it alone: the project's packages
+	// outside it are neither fixed nor remaining there.
+	writeLockfile(t, filepath.Join(dir, "candidates", "@scope", "gadget@2.1.0", "pnpm-lock.yaml"), gadget)
+	writeLockfile(t, filepath.Join(dir, "combined", "pnpm-lock.yaml"), widgets11, gadget)
+	for name, body := range map[string]string{
+		"project.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-WIDGET-OLD", "PkgName": "widgets", "InstalledVersion": "1.0.0", "FixedVersion": "1.1.0", "Severity": "HIGH", "Title": "widgets bug"},
+    {"VulnerabilityID": "CVE-HELPER", "PkgName": "helper", "InstalledVersion": "3.0.0", "Severity": "LOW", "Title": "helper bug"}
+  ]}]}`,
+		"candidates.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-GADGET-NEW", "PkgName": "@scope/gadget", "InstalledVersion": "2.1.0", "Severity": "MEDIUM", "Title": "gadget new bug"},
+    {"VulnerabilityID": "CVE-HELPER", "PkgName": "helper", "InstalledVersion": "3.0.0", "Severity": "LOW", "Title": "helper bug"}
+  ]}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, dir, exportDir, false)
+	exp.Analysis.Result = Result{
+		Dependencies: []DependencyResult{
+			{Name: "@scope/gadget", Candidates: []Candidate{{Version: "2.1.0"}}},
+			{Name: "widgets", Current: "1.0.0", Candidates: []Candidate{{Version: "1.1.0"}}},
+		},
+		Add: &AddResult{Packages: []AddedPackage{{Name: "@scope/gadget", Version: "2.1.0"}}},
+	}
+	exp.Request = request(map[string][]string{"@scope/gadget": {"2.1.0"}, "widgets": {"1.1.0"}})
+	if err := exp.writeFindingsCSV(); err != nil {
+		t.Fatalf("writeFindingsCSV: %v", err)
+	}
+	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
+	for _, want := range []string{
+		"@scope/gadget,,2.1.0,@scope/gadget,2.1.0,CVE-GADGET-NEW,medium,introduced",
+		"widgets,1.0.0,1.1.0,helper,3.0.0,CVE-HELPER,low,remaining",
+		"widgets,1.0.0,1.1.0,widgets,1.0.0,CVE-WIDGET-OLD,high,fixed",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("findings.csv lacks %q:\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, "helper,3.0.0,CVE-HELPER"); n != 1 {
+		t.Errorf("findings.csv holds %d helper rows, want one, in the widgets tree:\n%s", n, got)
+	}
+	if n := strings.Count(got, "\n@scope/gadget,"); n != 1 {
+		t.Errorf("findings.csv holds %d gadget rows, want its own CVE only:\n%s", n, got)
+	}
+}
+
+func TestHeldInKeepsOnlyTheHeldVersionsTheAddNoLongerHolds(t *testing.T) {
+	held := []string{"express@4.18.0", "lodash@3.10.1", "lodash@4.17.20", "qs@6.0.0"}
+	// The add keeps lodash 3.10.1 through another dependency and moves
+	// 4.17.20 to 4.17.21; only the moved version can read fixed.
+	combined := []string{"express@4.21.0", "lodash@3.10.1", "lodash@4.17.21", "qs@6.0.0"}
+	selected := []string{"express@4.21.0", "lodash@4.17.21"}
+	got := heldIn(held, combined, selected, "express", "4.18.0")
+	if want := []string{"express@4.18.0", "lodash@4.17.20"}; !slices.Equal(got, want) {
+		t.Errorf("heldIn = %q, want %q", got, want)
+	}
+}
+
+func TestHeldInReadsAHeldPackageTheAddStillHoldsAsTheProjectHeldIt(t *testing.T) {
+	held := []string{"express@4.18.0", "debug@2.6.9", "lodash@4.17.20"}
+	combined := []string{"express@4.21.0", "debug@2.6.9", "lodash@4.17.21"}
+	selected := []string{"express@4.21.0", "debug@2.6.9", "lodash@4.17.21"}
+	ix := rank.NewIndex([]rank.Finding{
+		{ID: "CVE-DEBUG", Package: "debug", Version: "2.6.9", Severity: rank.High},
+		{ID: "CVE-LODASH", Package: "lodash", Version: "4.17.20", Severity: rank.High, FixedVersion: "4.17.21"},
+	})
+	rows := report.FindingsRows(ix, []report.DependencyResolution{{
+		Name: "express", CurrentVersion: "4.18.0", SelectedVersion: "4.21.0",
+		CurrentKeys: heldIn(held, combined, selected, "express", "4.18.0"), SelectedKeys: selected,
+	}})
+	got := map[string]rank.Status{}
+	for _, r := range rows {
+		got[r.VulnerabilityID] = r.Status
+	}
+	if got["CVE-DEBUG"] != rank.Remaining {
+		t.Errorf("debug 2.6.9's CVE reads %q, want %q: the project held it", got["CVE-DEBUG"], rank.Remaining)
+	}
+	if got["CVE-LODASH"] != rank.Fixed {
+		t.Errorf("the moved lodash's CVE reads %q, want %q", got["CVE-LODASH"], rank.Fixed)
+	}
+}
+
+func TestExportRefusesASignedAddedPackageItDoesNotShipWithTheCauseAndRemedy(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addMoveResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.1.0"}},
+		jumpReason("We move to react 19.", "react-dom"),
+		peerReason("React follows in the next release.", "react-dom"))
+	err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "no probe the selection takes holds it") || !strings.Contains(err.Error(), "analyse the project again") {
+		t.Errorf("writeManifest = %v, want the cause named with its remedy", err)
+	}
+}
+
+func TestExportRefusesToShipANewPackageItsReviewDoesNotSign(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	// zod's tree also holds css-box-model, which the add records via
+	// react-beautiful-dnd, left out.
+	shipped := append(shippedAdded(exp), shippedPackage{LockPackage: npm.LockPackage{Name: "css-box-model", Version: "1.2.1"}})
+	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "css-box-model@1.2.1") {
+		t.Errorf("writeManifest = %v, want css-box-model@1.2.1 refused: shipped, new and unsigned", err)
+	}
+}
+
+func TestExportRefusesToShipANewPackageTheAddNeverRecorded(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	shipped := append(shippedAdded(exp), shippedPackage{LockPackage: npm.LockPackage{Name: "unrecorded", Version: "1.0.0"}})
+	err := exp.writeManifest(shipped, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "unrecorded@1.0.0") {
+		t.Errorf("writeManifest = %v, want unrecorded@1.0.0 refused: shipped, new and unsigned", err)
+	}
+}
+
+func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
+	h := newTestHarness(t)
+	dir := filepath.Join(t.TempDir(), "analyses", "20261201T080000Z")
+	pkg := func(name, version string) npm.LockPackage {
+		return npm.LockPackage{Name: name, Version: version, Integrity: sriOf([]byte(name + version))}
+	}
+	// zod's probe holds the react move it peers on, which the selection
+	// leaves out, so react ships with zod; only the combined resolve
+	// places stray, which no probe ships.
+	writeLockfile(t, filepath.Join(dir, "candidates", "zod@3.23.8", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("react", "19.0.0"))
+	writeLockfile(t, filepath.Join(dir, "combined", "pnpm-lock.yaml"), pkg("zod", "3.23.8"), pkg("stray", "1.0.0"))
+	writeLockfile(t, filepath.Join(dir, "project", "pnpm-lock.yaml"), pkg("react", "18.3.1"))
+	for name, body := range map[string]string{
+		"project.trivy.json": `{"SchemaVersion": 2, "Results": []}`,
+		"candidates.trivy.json": `{"SchemaVersion": 2, "Results": [{"Vulnerabilities": [
+    {"VulnerabilityID": "CVE-REACT", "PkgName": "react", "InstalledVersion": "19.0.0", "Severity": "HIGH", "Title": "react bug"},
+    {"VulnerabilityID": "CVE-STRAY", "PkgName": "stray", "InstalledVersion": "1.0.0", "Severity": "LOW", "Title": "stray bug"}
+  ]}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exportDir := filepath.Join(t.TempDir(), "exports", "20261201T090000Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, dir, exportDir, false)
+	exp.Analysis.Result = Result{
+		Dependencies: []DependencyResult{
+			{Name: "zod", Candidates: []Candidate{{Version: "3.23.8"}}},
+			{Name: "react", Current: "18.3.1", Candidates: []Candidate{{Version: "19.0.0"}}},
+		},
+		Add: &AddResult{Packages: []AddedPackage{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}},
+	}
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}})
+	if err := exp.writeFindingsCSV(); err != nil {
+		t.Fatalf("writeFindingsCSV: %v", err)
+	}
+	got := string(readFile(t, filepath.Join(exportDir, "findings.csv")))
+	if !strings.Contains(got, "zod,,3.23.8,react,19.0.0,CVE-REACT,high,introduced") {
+		t.Errorf("findings.csv lacks the CVE of react, which zod's probe ships:\n%s", got)
+	}
+	if strings.Contains(got, "CVE-STRAY") {
+		t.Errorf("findings.csv lists stray, which no probe ships:\n%s", got)
 	}
 }

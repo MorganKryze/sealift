@@ -380,3 +380,31 @@ func TestDownloadErrorNamesNoRegistryCredentials(t *testing.T) {
 		t.Errorf("error %q lacks the status", err)
 	}
 }
+
+func TestVersionMetaReadsTheLicenceAsTheRegistryStatesIt(t *testing.T) {
+	tests := []struct {
+		name, doc, want string
+	}{
+		{"a string", `{"license": "MIT"}`, "MIT"},
+		{"an expression of five identifiers", `{"license": "(MIT OR Apache-2.0) AND BSD-3-Clause AND ISC AND 0BSD"}`, "(MIT OR Apache-2.0) AND BSD-3-Clause AND ISC AND 0BSD"},
+		{"the old object form", `{"license": {"type": "BSD-2-Clause", "url": "https://example.com/l"}}`, "BSD-2-Clause"},
+		{"absent", `{}`, ""},
+		{"null", `{"license": null}`, ""},
+		{"a number", `{"license": 3}`, ""},
+		{"the legacy licenses array", `{"licenses": [{"type": "MIT", "url": "u"}, {"type": "Apache-2.0"}]}`, "MIT OR Apache-2.0"},
+		{"an array under license", `{"license": ["MIT", {"type": "ISC"}]}`, "MIT OR ISC"},
+		{"an array of one", `{"licenses": [{"type": "BSD-3-Clause"}]}`, "BSD-3-Clause"},
+		{"an empty array", `{"licenses": []}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var v VersionMeta
+			if err := json.Unmarshal([]byte(tt.doc), &v); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got := v.Licence(); got != tt.want {
+				t.Errorf("Licence() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

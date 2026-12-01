@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Audit } from "@/import/api/queries"
 
-import { auditCsv, csvCell } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedWords, csvCell } from "./audit-csv"
 
 // Los Angeles sits west of UTC, so a time early in a UTC day falls on the day before.
 vi.hoisted(() => {
@@ -171,5 +171,50 @@ describe("auditCsv", () => {
       expect(cells[3].quoted).toBe(false)
       for (const c of cells.slice(8, 18)) expect(c).toMatchObject({ quoted: false, value: expect.stringMatching(/^\d+$/) })
     }
+  })
+})
+
+const PEER_REASON = "Runs on react 19 in our tests."
+const peerItem = (subject = "react-beautiful-dnd@13.1.1") => ({
+  kind: "peer" as const, subject, reason: PEER_REASON,
+  peer: { name: "react", range: "^16.8.5 || ^17.0.0 || ^18.0.0", projectVersion: "19.1.0" },
+})
+
+describe("a carried peer conflict", () => {
+  it("counts a carried peer conflict among the row's items", () => {
+    const one = row()
+    one.review.carried = [...(one.review.carried ?? []), peerItem()]
+    expect(carriedWords(one)).toBe("1 known CVE, 2 major jumps, 1 peer conflict")
+    const two = row()
+    two.review.carried = [peerItem(), peerItem("legacy-grid@2.0.0")]
+    expect(carriedWords(two)).toBe("2 peer conflicts")
+  })
+
+  it("labels a peer conflict with its peer, range and the project's version", () => {
+    expect(carriedLabel(peerItem())).toBe("peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0")
+    expect(carriedLabel({ kind: "peer", subject: "a@1.0.0", reason: "r" })).toBe("peer conflict")
+    expect(carriedLabel({ kind: "jump", subject: "React 19", moves: 3, reason: "r" })).toBe("major jump · 3 packages")
+    expect(carriedLabel({ kind: "yanked", subject: "idna@3.10", reason: "r" })).toBe("yanked release")
+    expect(carriedLabel({ kind: "cve", subject: "xlsx@0.18.5", ids: ["CVE-2023-30533"], reason: "r" })).toBe("1 known CVE")
+  })
+
+  it("writes a carried peer conflict with its reason", () => {
+    const r = row()
+    r.review.carried = [peerItem()]
+    const cells = parse(csv([r]).text)[1]
+    expect(cells.at(-1)?.value).toBe(`Peer conflict in react-beautiful-dnd@13.1.1 (react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0): ${PEER_REASON}`)
+    expect(parse(csv([r]).text)[2].at(-1)?.value).toBe("1 peer conflict")
+  })
+
+  it("keeps a peer conflict inside the row's cap", () => {
+    const r = row()
+    const cves = Array.from({ length: 49 }, (_, i) => ({ kind: "cve" as const, subject: `dep-${i}@1.0.0`, ids: ["CVE-2026-0001"], reason: "kept" }))
+    r.review.carried = [...cves, peerItem()]
+    r.review.carriedMore = 3
+    const lines = (parse(csv([r]).text)[1].at(-1)?.value ?? "").split("\n")
+    expect(lines).toHaveLength(51)
+    expect(lines[49]).toBe(`Peer conflict in react-beautiful-dnd@13.1.1 (react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0): ${PEER_REASON}`)
+    expect(lines[50]).toBe("and 3 more, listed on the report")
+    expect(carriedWords(r)).toBe("49 known CVEs, 1 peer conflict, and 3 more carried items")
   })
 })

@@ -54,3 +54,6 @@
 #   # reason or refuse: an archive that holds a CVE no version fixes
 #   # needs a reason, or is refused.
 #   cveWithoutFix: reason
+#   # reason or refuse: an add that keeps a package whose peer range
+#   # excludes the project's version needs a reason, or is refused.
+#   peerMismatch: reason

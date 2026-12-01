@@ -2413,3 +2413,23 @@ func TestPipExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
 		}
 	}
 }
+
+func TestPipExportRefusesAnAddWhoseArchiveAndReviewDisagree(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	e := f.newPipExport(t)
+	e.Analysis.Result = pipAddResult()
+	e.Reasons = []Reason{pipReason(CVEWithoutFixReason, "Only our own client calls it.", "httpx")}
+	wheel := func(name, version string) pipWheelFile {
+		return pipWheelFile{PipPackage: PipPackage{Name: name, Version: version, Wheel: &PipWheel{File: name + "-" + version + "-py3-none-any.whl", Sha256: strings.Repeat("ab", 32)}}}
+	}
+	err := e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
+	if err == nil || !strings.Contains(err.Error(), "anyio@4.7.0") {
+		t.Errorf("writeManifest = %v, want anyio@4.7.0 refused: signed, not shipped", err)
+	}
+	e.Analysis.Result.Add.Packages = e.Analysis.Result.Add.Packages[:1]
+	e.Analysis.Result.Add.Packages = append(e.Analysis.Result.Add.Packages, AddedPackage{Name: "anyio", Version: "4.7.0", Via: "httpx"})
+	err = e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("anyio", "4.7.0"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
+	if err != nil {
+		t.Errorf("writeManifest = %v, want the add signed: every new wheel signed, every signed one shipped", err)
+	}
+}

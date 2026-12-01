@@ -39,6 +39,7 @@ type AnalysisInfo struct {
 	CreatedAt    time.Time
 	Result       json.RawMessage
 	PipResult    json.RawMessage
+	Add          json.RawMessage // add.json for an add; nil for an update and for every analysis before adds
 	TrivyVersion string
 	TrivyDBDate  time.Time
 	PnpmVersion  string
@@ -152,8 +153,8 @@ func (s *Store) jobInfos(projectID, kind string) ([]AnalysisInfo, error) {
 	return infos, nil
 }
 
-// readAnalysisInfo reads status.json, ranking.json and pip-result.json
-// under dir. A missing
+// readAnalysisInfo reads status.json, ranking.json, pip-result.json and
+// add.json under dir. A missing
 // or unreadable status.json is not fatal: the analysis ID still carries a
 // creation time, and the caller can show state Interrupted for a directory
 // this process cannot otherwise explain.
@@ -188,6 +189,9 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 	}
 	if info.PipResult, err = readOptional(dir, "pip-result.json"); err != nil {
 		return info, fmt.Errorf("store: read pip-result.json for %s: %w", id, err)
+	}
+	if info.Add, err = readOptional(dir, "add.json"); err != nil {
+		return info, fmt.Errorf("store: read add.json for %s: %w", id, err)
 	}
 	return info, nil
 }
@@ -224,6 +228,13 @@ func (s *Store) deleteJobDir(projectID, kind, id string) error {
 		return fmt.Errorf("store: delete %s: %w", dir, err)
 	}
 	return nil
+}
+
+// WriteAdd writes add.json into dir, a pending analysis directory, whole:
+// through a temporary file and a rename, so a reader finds all of it or
+// none.
+func (s *Store) WriteAdd(dir string, add json.RawMessage) error {
+	return atomicWriteFile(filepath.Join(dir, "add.json"), add, fileMode)
 }
 
 // ProjectManifest opens the package.json a project was created from, as

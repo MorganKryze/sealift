@@ -35,6 +35,11 @@ var ErrNoProjectScan = errors.New("jobs: no readable project scan")
 // leaves out the current tree: the archive would hold no package at all.
 var ErrNothingToExport = errors.New("jobs: the export selects no version and leaves out the current project, so it would pack nothing")
 
+// ErrAddProjectTree reports an add's export asked to ship the project tree.
+// An add asks reasons only for what it brings, so the project's own
+// packages would cross unchecked.
+var ErrAddProjectTree = errors.New("jobs: an add's export packs the packages the add brings and their trees, never the project tree")
+
 // ErrInvalidSelection reports a QueueExport call whose selection names one
 // or more versions the analysis did not resolve. Bad holds every
 // offending "name@version" entry: a validation failure lists every
@@ -102,6 +107,10 @@ type Service struct {
 	// Review holds the policy's review rules, copied into each analysis
 	// the Service queues. Set it before the first one.
 	Review policy.Review
+	// PipTarget is the policy's pip target, which a pip add with no
+	// project resolves for; the zero value takes store.DefaultPipTarget.
+	// Set it before the first add or lookup.
+	PipTarget store.PipTarget
 
 	mu          sync.Mutex
 	uv          runner.Uv   // nil until SetPip
@@ -120,6 +129,19 @@ type Service struct {
 	// afterNewDir, when set by a test, runs once a queued job has its
 	// directory and before the service tracks it.
 	afterNewDir func()
+	// beforeSubmit, when set by a test, runs as QueueAdd submits its job,
+	// with the pending directory.
+	beforeSubmit func(dir string)
+	// afterFinalize, when set by a test, runs once a job's directory is
+	// committed and the job is no longer tracked, with its store id.
+	afterFinalize func(id string)
+
+	// lookups bounds the lookups that run at once (see Lookup). now, the
+	// clock of their age rule, and lookupLimit, their time bound, are set
+	// by tests; time.Now and lookupTimeout apply when they are not.
+	lookups     lookupSlots
+	now         func() time.Time
+	lookupLimit time.Duration
 }
 
 // NewService builds a Service and registers it as the queue's finalize
@@ -158,6 +180,16 @@ func (s *Service) SetPip(uv runner.Uv, index *pip.Client) {
 // committing that directory, on every path including failure and
 // cancellation.
 func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
+	return s.queueAnalysis(projectID, "")
+}
+
+// RetryAnalysis queues the analysis analysisID of project again: its add,
+// moves included, when it is an add that stopped, an update otherwise.
+func (s *Service) RetryAnalysis(projectID, analysisID string) (store.AnalysisInfo, error) {
+	return s.queueAnalysis(projectID, analysisID)
+}
+
+func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, error) {
 	unlock := s.lockProject(projectID)
 	defer unlock()
 	s.queueing.RLock()
@@ -172,6 +204,15 @@ func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
 	s.mu.Unlock()
 	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
 		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
+	}
+	if retry != "" {
+		add, err := s.stoppedAdd(projectID, retry)
+		if err != nil {
+			return store.AnalysisInfo{}, err
+		}
+		if add != nil {
+			return s.queueAddLocked(project, *add)
+		}
 	}
 
 	pending, err := s.store.NewDir("analyses", projectID)
@@ -283,8 +324,16 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
 		return store.ExportInfo{}, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
 	}
+	if result.Add != nil && req.IncludeProject {
+		return store.ExportInfo{}, ErrAddProjectTree
+	}
 	if bad := ValidateSelection(result, req.Selection); len(bad) > 0 {
 		return store.ExportInfo{}, &ErrInvalidSelection{Bad: bad}
+	}
+	if result.Add != nil {
+		if err := addSelectionProblem(result, req.Selection); err != nil {
+			return store.ExportInfo{}, err
+		}
 	}
 	if !req.IncludeProject && !selectsAnyVersion(req.Selection) {
 		return store.ExportInfo{}, ErrNothingToExport
@@ -581,6 +630,9 @@ func (s *Service) finalize(info FinalizeInfo) error {
 		delete(s.byProjectID, tj.projectID)
 	}
 	s.mu.Unlock()
+	if s.afterFinalize != nil {
+		s.afterFinalize(tj.storeID)
+	}
 	return err
 }
 

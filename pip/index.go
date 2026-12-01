@@ -1,11 +1,14 @@
 package pip
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -17,15 +20,33 @@ import (
 )
 
 const (
-	maxPageBytes   = 32 << 20
-	requestTimeout = 60 * time.Second
-	simpleJSON     = "application/vnd.pypi.simple.v1+json"
+	maxPageBytes = 32 << 20
+	// maxProvenanceBytes and maxMetadataBytes bound a PEP 740 provenance
+	// and a core metadata file: PyPI's run a few KiB.
+	maxProvenanceBytes = 1 << 20
+	maxMetadataBytes   = 1 << 20
+	requestTimeout     = 60 * time.Second
+	simpleJSON         = "application/vnd.pypi.simple.v1+json"
 )
 
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ErrNotFound reports that the index does not know the project.
 var ErrNotFound = errors.New("pip: not found on the index")
+
+// ErrRefused reports an address, or a redirect to one, that the client
+// does not request.
+var ErrRefused = errors.New("pip: refused")
+
+// ErrTooLarge reports an answer over its bound in bytes.
+var ErrTooLarge = errors.New("pip: the index's answer is larger than its bound")
+
+// StatusError is an index answer other than 200 or 404.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("pip: the index answered status %d", e.Code)
+}
 
 // IndexFile is one file of a release as the index lists it.
 type IndexFile struct {
@@ -35,6 +56,15 @@ type IndexFile struct {
 	Yanked                bool
 	YankedReason          string
 	UploadTime            time.Time // zero when the index gives none
+	Provenance            string    // the PEP 740 address, "" when none
+	ProvenanceKey         bool      // the page carries the provenance key
+	Metadata              bool      // the index serves the core metadata
+}
+
+// Release is one version of a project with the files the index lists for it.
+type Release struct {
+	Version string
+	Files   []IndexFile
 }
 
 // Client reads the JSON simple API of a package index.
@@ -47,15 +77,21 @@ type simplePage struct {
 	Meta struct {
 		APIVersion string `json:"api-version"`
 	} `json:"meta"`
-	Files []struct {
-		Filename       string            `json:"filename"`
-		URL            string            `json:"url"`
-		Hashes         map[string]string `json:"hashes"`
-		RequiresPython string            `json:"requires-python"`
-		Yanked         json.RawMessage   `json:"yanked"`
-		Size           int64             `json:"size"`
-		UploadTime     string            `json:"upload-time"`
-	} `json:"files"`
+	Files []pageFile `json:"files"`
+}
+
+type pageFile struct {
+	Filename       string            `json:"filename"`
+	URL            string            `json:"url"`
+	Hashes         map[string]string `json:"hashes"`
+	RequiresPython string            `json:"requires-python"`
+	Yanked         json.RawMessage   `json:"yanked"`
+	Size           int64             `json:"size"`
+	UploadTime     string            `json:"upload-time"`
+	Provenance     json.RawMessage   `json:"provenance"`
+	CoreMetadata   json.RawMessage   `json:"core-metadata"`
+	// The name PEP 658 first gave the core metadata key.
+	DistInfoMetadata json.RawMessage `json:"data-dist-info-metadata"`
 }
 
 // Files lists the files the index publishes for one version of a project,
@@ -68,55 +104,269 @@ func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, 
 		return nil, fmt.Errorf("pip: %q is not a valid version", version)
 	}
 	norm := Normalize(name)
-	pageURL, err := url.Parse(strings.TrimSuffix(c.Index, "/") + "/" + norm + "/")
-	if err != nil {
-		return nil, fmt.Errorf("pip: index URL: %w", err)
-	}
-	body, err := c.get(ctx, pageURL.String())
+	pageURL, pg, err := c.page(ctx, norm)
 	if err != nil {
 		return nil, err
 	}
-	var pg simplePage
-	if err := json.Unmarshal(body, &pg); err != nil {
-		return nil, fmt.Errorf("pip: the page for %s is not valid JSON: %w", norm, err)
-	}
-	if v, _, _ := strings.Cut(pg.Meta.APIVersion, "."); v != "1" {
-		return nil, fmt.Errorf("pip: the page for %s has api-version %q, only 1.x is read", norm, pg.Meta.APIVersion)
-	}
-
 	var out []IndexFile
 	for _, e := range pg.Files {
 		if !fileIsRelease(e.Filename, norm, version) {
 			continue
 		}
-		f := IndexFile{Filename: e.Filename, Size: e.Size, RequiresPython: e.RequiresPython}
-		if e.URL == "" {
-			return nil, fmt.Errorf("pip: %s has no url", e.Filename)
-		}
-		ref, err := url.Parse(e.URL)
+		f, err := readFile(pageURL, e)
 		if err != nil {
-			return nil, fmt.Errorf("pip: %s has an unreadable url", e.Filename)
-		}
-		abs := pageURL.ResolveReference(ref)
-		if abs.Scheme != "http" && abs.Scheme != "https" {
-			return nil, fmt.Errorf("pip: %s has a url that is not http or https", e.Filename)
-		}
-		if abs.User != nil {
-			return nil, fmt.Errorf("pip: %s has a url with credentials", e.Filename)
-		}
-		abs.Fragment = ""
-		f.URL = abs.String()
-		f.Sha256 = strings.ToLower(e.Hashes["sha256"])
-		if !sha256RE.MatchString(f.Sha256) {
-			return nil, fmt.Errorf("pip: %s has no valid sha256", e.Filename)
-		}
-		f.Yanked, f.YankedReason = readYanked(e.Yanked)
-		if t, err := time.Parse(time.RFC3339Nano, e.UploadTime); err == nil {
-			f.UploadTime = t
+			return nil, err
 		}
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// Releases lists every release of a project the index publishes, newest
+// first, each with its files. A file whose name gives no version of the
+// project is left out. A file the page describes badly, such as an old
+// sdist with an md5 hash only, is logged and left out: its release stays
+// listed, with no files when none other is usable.
+func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
+	if !ValidName(name) {
+		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
+	}
+	norm := Normalize(name)
+	pageURL, pg, err := c.page(ctx, norm)
+	if err != nil {
+		return nil, err
+	}
+	byVersion := map[string]int{}
+	var out []Release
+	for _, e := range pg.Files {
+		version, ok := releaseVersion(e.Filename, norm)
+		if !ok {
+			continue
+		}
+		key, _ := canonicalVersion(version)
+		i, seen := byVersion[key]
+		if !seen {
+			i = len(out)
+			byVersion[key] = i
+			out = append(out, Release{Version: version})
+		}
+		f, err := readFile(pageURL, e)
+		if err != nil {
+			slog.Warn("pip: file left out", "project", norm, "err", err)
+			continue
+		}
+		out[i].Files = append(out[i].Files, f)
+	}
+	slices.SortStableFunc(out, func(a, b Release) int { return CompareVersions(b.Version, a.Version) })
+	return out, nil
+}
+
+// page reads and decodes the simple page of a normalized project name.
+func (c *Client) page(ctx context.Context, norm string) (*url.URL, simplePage, error) {
+	var pg simplePage
+	pageURL, err := url.Parse(strings.TrimSuffix(c.Index, "/") + "/" + norm + "/")
+	if err != nil {
+		return nil, pg, fmt.Errorf("pip: index URL: %w", err)
+	}
+	body, err := c.get(ctx, pageURL.String())
+	if err != nil {
+		return nil, pg, err
+	}
+	if err := json.Unmarshal(body, &pg); err != nil {
+		return nil, pg, fmt.Errorf("pip: the page for %s is not valid JSON: %w", norm, err)
+	}
+	if v, _, _ := strings.Cut(pg.Meta.APIVersion, "."); v != "1" {
+		return nil, pg, fmt.Errorf("pip: the page for %s has api-version %q, only 1.x is read", norm, pg.Meta.APIVersion)
+	}
+	return pageURL, pg, nil
+}
+
+// readFile checks one entry of a page and resolves its addresses against
+// the page's.
+func readFile(pageURL *url.URL, e pageFile) (IndexFile, error) {
+	f := IndexFile{Filename: e.Filename, Size: e.Size, RequiresPython: e.RequiresPython}
+	if e.URL == "" {
+		return f, fmt.Errorf("pip: %s has no url", e.Filename)
+	}
+	ref, err := url.Parse(e.URL)
+	if err != nil {
+		return f, fmt.Errorf("pip: %s has an unreadable url", e.Filename)
+	}
+	abs := pageURL.ResolveReference(ref)
+	if abs.Scheme != "http" && abs.Scheme != "https" {
+		return f, fmt.Errorf("pip: %s has a url that is not http or https", e.Filename)
+	}
+	if abs.User != nil {
+		return f, fmt.Errorf("pip: %s has a url with credentials", e.Filename)
+	}
+	abs.Fragment = ""
+	f.URL = abs.String()
+	f.Sha256 = strings.ToLower(e.Hashes["sha256"])
+	if !sha256RE.MatchString(f.Sha256) {
+		return f, fmt.Errorf("pip: %s has no valid sha256", e.Filename)
+	}
+	f.Yanked, f.YankedReason = readYanked(e.Yanked)
+	if t, err := time.Parse(time.RFC3339Nano, e.UploadTime); err == nil {
+		f.UploadTime = t
+	}
+	// A provenance address the page gives in another form, or one that
+	// does not parse, reads as no key: the publisher is then not known.
+	var prov *string
+	if len(e.Provenance) > 0 && json.Unmarshal(e.Provenance, &prov) == nil {
+		if prov == nil {
+			f.ProvenanceKey = true
+		} else if ref, err := url.Parse(*prov); err == nil && *prov != "" {
+			f.Provenance, f.ProvenanceKey = pageURL.ResolveReference(ref).String(), true
+		}
+	}
+	f.Metadata = servesMetadata(e.CoreMetadata) || servesMetadata(e.DistInfoMetadata)
+	return f, nil
+}
+
+// servesMetadata reads a PEP 658 key: true or a hash object.
+func servesMetadata(raw json.RawMessage) bool {
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	var hashes map[string]string
+	return json.Unmarshal(raw, &hashes) == nil && hashes != nil
+}
+
+// releaseVersion returns the version a wheel or source distribution of
+// the project names, and false for any other file.
+func releaseVersion(file, norm string) (string, bool) {
+	if w, err := ParseWheelName(file); err == nil {
+		return w.Version, Normalize(w.Name) == norm && IsExactVersion(w.Version)
+	}
+	for _, ext := range []string{".tar.gz", ".zip"} {
+		stem, ok := strings.CutSuffix(file, ext)
+		if !ok || len(file) > maxFileNameBytes || strings.ContainsAny(file, "/\\") {
+			continue
+		}
+		for i := 0; i < len(stem); i++ {
+			if stem[i] == '-' && Normalize(stem[:i]) == norm && IsExactVersion(stem[i+1:]) {
+				return stem[i+1:], true
+			}
+		}
+	}
+	return "", false
+}
+
+// Licence returns the licence a file's core metadata states:
+// License-Expression, else License, else "". It reads the metadata at the
+// file's own address, held to the rule a download is held to, and errs
+// when the index serves none or answers with a header block that carries
+// no Metadata-Version, such as a proxy's sign-in page.
+func (c *Client) Licence(ctx context.Context, f IndexFile) (string, error) {
+	if !f.Metadata {
+		return "", fmt.Errorf("pip: the index serves no core metadata for %s", f.Filename)
+	}
+	u, err := url.Parse(f.URL + ".metadata")
+	if err != nil {
+		return "", fmt.Errorf("pip: %s has an unreadable url", f.Filename)
+	}
+	if why := urlRefusal(u); why != "" {
+		return "", fmt.Errorf("%w: the core metadata of %s has a url that %s", ErrRefused, f.Filename, why)
+	}
+	body, err := c.fetch(ctx, u.String(), "*/*", "", maxMetadataBytes, urlRefusal)
+	if err != nil {
+		return "", fmt.Errorf("pip: the core metadata of %s: %w", f.Filename, err)
+	}
+	headers := metadataHeaders(body)
+	if headers["metadata-version"] == "" {
+		return "", fmt.Errorf("pip: the core metadata of %s has no Metadata-Version", f.Filename)
+	}
+	if v := headers["license-expression"]; v != "" {
+		return v, nil
+	}
+	return headers["license"], nil
+}
+
+// metadataHeaders reads the header block of a core metadata file, up to
+// the first blank line, keyed by lower-case name; a repeated header keeps
+// its first value. A continuation line joins its header with a space, less
+// the "|" the format may put after its indent.
+func metadataHeaders(body []byte) map[string]string {
+	out := map[string]string{}
+	last := ""
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	sc.Buffer(nil, maxMetadataBytes+1)
+	for sc.Scan() {
+		line := strings.TrimSuffix(sc.Text(), "\r")
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if last != "" {
+				more := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "|"))
+				out[last] = strings.TrimSpace(out[last] + " " + more)
+			}
+			continue
+		}
+		name, value, ok := strings.Cut(line, ":")
+		last = ""
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(name))
+		if _, seen := out[key]; seen {
+			continue
+		}
+		out[key], last = strings.TrimSpace(value), key
+	}
+	return out
+}
+
+// Publisher returns the repository a file's PEP 740 provenance attests.
+// A page that carries the key as null gives no repository and attested
+// false; a page with no such key, a provenance it cannot read or one that
+// names no repository is an error. It refuses an address whose scheme and
+// host are not the index's before any request.
+func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attested bool, err error) {
+	if !f.ProvenanceKey {
+		return "", false, fmt.Errorf("pip: the index serves no provenance key for %s", f.Filename)
+	}
+	if f.Provenance == "" {
+		return "", false, nil
+	}
+	index, err := url.Parse(c.Index)
+	if err != nil {
+		return "", false, fmt.Errorf("pip: index URL: %w", err)
+	}
+	onIndex := func(u *url.URL) string {
+		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
+			return "is not on the index's host"
+		}
+		return ""
+	}
+	u, err := url.Parse(f.Provenance)
+	if err != nil {
+		return "", false, fmt.Errorf("pip: the provenance of %s has an unreadable url", f.Filename)
+	}
+	if why := onIndex(u); why != "" {
+		return "", false, fmt.Errorf("%w: the provenance of %s has a url that %s", ErrRefused, f.Filename, why)
+	}
+	body, err := c.fetch(ctx, u.String(), "application/vnd.pypi.integrity.v1+json, application/json", "", maxProvenanceBytes, onIndex)
+	if err != nil {
+		return "", false, fmt.Errorf("pip: the provenance of %s: %w", f.Filename, err)
+	}
+	var prov struct {
+		Bundles []struct {
+			Publisher struct {
+				Repository string `json:"repository"`
+			} `json:"publisher"`
+		} `json:"attestation_bundles"`
+	}
+	if err := json.Unmarshal(body, &prov); err != nil {
+		return "", false, fmt.Errorf("pip: the provenance of %s is not valid JSON: %w", f.Filename, err)
+	}
+	for _, b := range prov.Bundles {
+		if b.Publisher.Repository != "" {
+			return b.Publisher.Repository, true, nil
+		}
+	}
+	return "", false, fmt.Errorf("pip: the provenance of %s names no repository", f.Filename)
 }
 
 func readYanked(raw json.RawMessage) (bool, string) {
@@ -132,16 +382,34 @@ func readYanked(raw json.RawMessage) (bool, string) {
 }
 
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
+	return c.fetch(ctx, u, simpleJSON, simpleJSON, maxPageBytes, nil)
+}
+
+// fetch reads u within limit bytes and requestTimeout. wantType, when
+// set, is the only media type it accepts. redirect, when set, says why a
+// redirect may not be followed, or returns "".
+func (c *Client) fetch(ctx context.Context, u, accept, wantType string, limit int64, redirect func(*url.URL) string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("pip: index request: %w", err)
 	}
-	req.Header.Set("Accept", simpleJSON)
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{}
+	req.Header.Set("Accept", accept)
+	hc := http.Client{}
+	if c.HTTP != nil {
+		hc = *c.HTTP
+	}
+	if redirect != nil {
+		hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("more than 10 redirects")
+			}
+			if why := redirect(req.URL); why != "" {
+				return fmt.Errorf("%w: a redirect to a url that %s", ErrRefused, why)
+			}
+			return nil
+		}
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -152,17 +420,17 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrNotFound
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("pip: the index answered status %d", resp.StatusCode)
+		return nil, &StatusError{Code: resp.StatusCode}
 	}
-	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != simpleJSON {
+	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); wantType != "" && mt != wantType {
 		return nil, fmt.Errorf("pip: the index answered %q, not the JSON simple API", mt)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPageBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("pip: reading the index page: %w", err)
+		return nil, fmt.Errorf("pip: reading the index's answer: %w", err)
 	}
-	if len(body) > maxPageBytes {
-		return nil, errors.New("pip: the index page is larger than 32 MiB")
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%w of %d MiB", ErrTooLarge, limit>>20)
 	}
 	return body, nil
 }
@@ -395,4 +663,153 @@ func compareRelease(a, b []int) int {
 
 func hasPrefix(v, prefix []int) bool {
 	return len(v) >= len(prefix) && slices.Equal(v[:len(prefix)], prefix)
+}
+
+// CompareVersions orders two PEP 440 versions: -1, 0 or 1. A string that
+// is not a version sorts below every version.
+func CompareVersions(a, b string) int {
+	va, okA := parseVersion(a)
+	vb, okB := parseVersion(b)
+	if !okA || !okB {
+		return boolCompare(okA, okB)
+	}
+	if c := compareNumber(va.epoch, vb.epoch); c != 0 {
+		return c
+	}
+	for i := 0; i < max(len(va.release), len(vb.release)); i++ {
+		x, y := "0", "0"
+		if i < len(va.release) {
+			x = va.release[i]
+		}
+		if i < len(vb.release) {
+			y = vb.release[i]
+		}
+		if c := compareNumber(x, y); c != 0 {
+			return c
+		}
+	}
+	if c := va.preRank() - vb.preRank(); c != 0 {
+		return sign(c)
+	}
+	if va.pre != "" {
+		if c := strings.Compare(va.pre, vb.pre); c != 0 {
+			return c // a, b and rc sort as text
+		}
+		if c := compareNumber(va.preN, vb.preN); c != 0 {
+			return c
+		}
+	}
+	if c := boolCompare(va.post != "", vb.post != ""); c != 0 {
+		return c
+	}
+	if c := compareNumber(va.post, vb.post); c != 0 {
+		return c
+	}
+	if c := boolCompare(va.dev == "", vb.dev == ""); c != 0 {
+		return c
+	}
+	return compareNumber(va.dev, vb.dev)
+}
+
+// PreRelease reports whether a PEP 440 version is a pre-release or a
+// development release.
+func PreRelease(v string) bool {
+	p, ok := parseVersion(v)
+	return ok && (p.pre != "" || p.dev != "")
+}
+
+// Major returns the first release number of a PEP 440 version, after its
+// epoch when it has one, and "" for a string that is not a version.
+func Major(v string) string {
+	p, ok := parseVersion(v)
+	switch {
+	case !ok:
+		return ""
+	case p.epoch != "0":
+		return p.epoch + "!" + p.release[0]
+	default:
+		return p.release[0]
+	}
+}
+
+// version holds the parts of a PEP 440 version, each number without its
+// leading zeros; post and dev are "" when absent and "0" when present
+// with no number.
+type version struct {
+	epoch     string
+	release   []string
+	pre, preN string // pre is a, b or rc
+	post, dev string
+}
+
+// preRank places a version before its pre-releases (a development
+// release of the final), among them, or after them.
+func (v version) preRank() int {
+	switch {
+	case v.pre != "":
+		return 1
+	case v.post == "" && v.dev != "":
+		return 0
+	default:
+		return 2
+	}
+}
+
+func parseVersion(s string) (version, bool) {
+	if len(s) > maxVersionBytes {
+		return version{}, false
+	}
+	m := versionRE.FindStringSubmatch(strings.ToLower(s))
+	if m == nil {
+		return version{}, false
+	}
+	v := version{epoch: number(m[1])}
+	for _, seg := range strings.Split(m[2], ".") {
+		v.release = append(v.release, number(seg))
+	}
+	if m[3] != "" {
+		v.pre = map[string]string{"alpha": "a", "a": "a", "beta": "b", "b": "b", "preview": "rc", "pre": "rc", "c": "rc", "rc": "rc"}[m[3]]
+		v.preN = number(m[4])
+	}
+	switch {
+	case m[5] != "":
+		v.post = number(m[5])
+	case m[6] != "":
+		v.post = number(m[7])
+	}
+	if m[8] != "" {
+		v.dev = number(m[9])
+	}
+	return v, true
+}
+
+// compareNumber orders two decimal strings with no leading zeros, of any
+// length; "" sorts below every number.
+func compareNumber(a, b string) int {
+	if len(a) != len(b) {
+		return sign(len(a) - len(b))
+	}
+	return strings.Compare(a, b)
+}
+
+func boolCompare(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
+}
+
+func sign(n int) int {
+	switch {
+	case n > 0:
+		return 1
+	case n < 0:
+		return -1
+	default:
+		return 0
+	}
 }

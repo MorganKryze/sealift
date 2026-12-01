@@ -177,6 +177,10 @@ func (s *Store) CreatePipProject(name string, files []RequirementsFile, target P
 	names := make([]string, len(files))
 	for i, f := range files {
 		names[i] = f.Name
+		if !localName(f.Name) || strings.Contains(f.Name, "..") {
+			_ = os.RemoveAll(dir)
+			return Project{}, fmt.Errorf("%w: a file name must stay inside requirements/", ErrInvalidRequirements)
+		}
 		if err := atomicWriteFile(filepath.Join(dir, "requirements", f.Name), f.Data, fileMode); err != nil {
 			_ = os.RemoveAll(dir)
 			return Project{}, err
@@ -232,6 +236,9 @@ func (s *Store) reserveProjectDir(base string) (id, dir string, err error) {
 			return "", "", fmt.Errorf("store: generate project id: %w", err)
 		}
 		candidate := base + "-" + suffix
+		if !localName(candidate) || strings.Contains(candidate, "..") {
+			return "", "", fmt.Errorf("store: %q cannot name a project directory", base)
+		}
 		candidateDir := filepath.Join(s.root, "projects", candidate)
 		if err := os.Mkdir(candidateDir, dirMode); err != nil {
 			if os.IsExist(err) {

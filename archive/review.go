@@ -53,6 +53,11 @@ type Review struct {
 	// Yanked is left out when the set carries no yanked release, so such a
 	// review, npm's among them, keeps the bytes it had before the list.
 	Yanked []ReviewYanked `json:"yanked,omitempty"`
+	Added  []ReviewAdded  `json:"added,omitempty"`
+	// Peers are the peer conflicts an add carries, each with its reason.
+	// An update's review has none, so it keeps the bytes it had before
+	// the list.
+	Peers []ReviewPeer `json:"peers,omitempty"`
 	// Dropped names the optional fields the import read and dropped for
 	// breaking their rule, "review.project" and "review.cveDatabase", so
 	// the caller can log them. It is never written.
@@ -118,6 +123,31 @@ type ReviewYanked struct {
 	Version     string `json:"version"`
 	IndexReason string `json:"indexReason,omitempty"`
 	Reason      string `json:"reason"`
+}
+
+// ReviewAdded is a package an add brings: one it names, or a hidden one
+// whose Via names the package the add names, or the dependency it moves,
+// that brings it.
+type ReviewAdded struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Via     string `json:"via,omitempty"`
+}
+
+// maxRangeBytes bounds a peer conflict's range, as the manifest bounds
+// its other text.
+const maxRangeBytes = 256
+
+// ReviewPeer is a peer conflict an add carries: the package and the
+// version it takes, the peer whose range excludes the version the project
+// holds, and the reason given for carrying it.
+type ReviewPeer struct {
+	Dependency     string `json:"dependency"`
+	Version        string `json:"version"`
+	Peer           string `json:"peer"`
+	Range          string `json:"range"`
+	ProjectVersion string `json:"projectVersion"`
+	Reason         string `json:"reason"`
 }
 
 // maxIndexReasonRunes bounds the index's reason for a yanked release, as
@@ -230,6 +260,8 @@ type rawReview struct {
 	Jumps  []ReviewJump   `json:"jumps"`
 	Left   []ReviewCVE    `json:"left"`
 	Yanked []ReviewYanked `json:"yanked"`
+	Added  []ReviewAdded  `json:"added"`
+	Peers  []ReviewPeer   `json:"peers"`
 	// Unchanged is a pointer so a negative count is told apart from none.
 	Unchanged *int `json:"unchanged"`
 }
@@ -265,7 +297,7 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 	for _, l := range []struct {
 		name string
 		n    int
-	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}} {
+	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}, {"added", len(raw.Added)}, {"peers", len(raw.Peers)}} {
 		if l.n > maxReviewEntries {
 			return nil, fmt.Sprintf("review.%s holds more than %d entries", l.name, maxReviewEntries)
 		}
@@ -345,6 +377,32 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 		}
 	}
 	r.Yanked = raw.Yanked
+	names := map[string]bool{}
+	for _, a := range raw.Added {
+		if a.Via == "" {
+			names[a.Name] = true
+		}
+	}
+	for _, u := range r.Updates {
+		names[u.Name] = true
+	}
+	for _, j := range r.Jumps {
+		for _, m := range j.Packages {
+			names[m.Name] = true
+		}
+	}
+	for i, a := range raw.Added {
+		if problem := rules.added(fmt.Sprintf("review.added[%d]", i), a, names); problem != "" {
+			return nil, problem
+		}
+	}
+	r.Added = raw.Added
+	for i, p := range raw.Peers {
+		if problem := rules.peer(fmt.Sprintf("review.peers[%d]", i), p); problem != "" {
+			return nil, problem
+		}
+	}
+	r.Peers = raw.Peers
 	return r, ""
 }
 
@@ -405,6 +463,43 @@ func (rules nameRules) yanked(at string, y ReviewYanked) string {
 		return at + ".indexReason " + rule
 	}
 	if rule := reasonRule(y.Reason); rule != "" {
+		return at + ".reason " + rule
+	}
+	return ""
+}
+
+// added reads a package an add brings. A hidden one's via names a package
+// of names: one the add names, or a dependency the review moves.
+func (rules nameRules) added(at string, a ReviewAdded, names map[string]bool) string {
+	problem := firstProblem(rules.packageName(at+".name", a.Name), rules.exactVersion(at+".version", a.Version))
+	if problem == "" && a.Via != "" {
+		problem = rules.packageName(at+".via", a.Via)
+		if problem == "" && !names[a.Via] {
+			problem = at + ".via names no added package"
+		}
+	}
+	return problem
+}
+
+// peer reads a peer conflict: its range is text of at most maxRangeBytes,
+// and may be empty, as npm's range for any version is.
+func (rules nameRules) peer(at string, p ReviewPeer) string {
+	problem := firstProblem(
+		rules.packageName(at+".dependency", p.Dependency),
+		rules.exactVersion(at+".version", p.Version),
+		rules.packageName(at+".peer", p.Peer),
+		rules.exactVersion(at+".projectVersion", p.ProjectVersion),
+	)
+	if problem != "" {
+		return problem
+	}
+	if len(p.Range) > maxRangeBytes {
+		return fmt.Sprintf("%s.range is longer than %d bytes", at, maxRangeBytes)
+	}
+	if err := checkText(at+".range", p.Range); err != nil {
+		return err.Error()
+	}
+	if rule := reasonRule(p.Reason); rule != "" {
 		return at + ".reason " + rule
 	}
 	return ""

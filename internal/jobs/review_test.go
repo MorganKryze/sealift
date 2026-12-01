@@ -14,6 +14,7 @@ import (
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/npm"
 	"github.com/MorganKryze/sealift/rank"
 )
@@ -960,5 +961,618 @@ func TestSignsTheProjectsNameInTheReview(t *testing.T) {
 				t.Errorf("the import read %+v, %q, want the project %q", m.Review, m.ReviewProblem, tc.read)
 			}
 		})
+	}
+}
+
+// addReviewResult is an add to a react 19 project: react-beautiful-dnd,
+// whose peer range stops at react 18 and which brings css-box-model, new
+// to the project, with a CVE no version fixes; and zod, whose tree holds
+// minimist, which the project held before the add with a CVE no version
+// fixes.
+func addReviewResult() Result {
+	return Result{
+		Dependencies: []DependencyResult{
+			{
+				Name: "react-beautiful-dnd", Current: "", Best: "13.1.1", Vector: Vector{}, CVEs: []CVE{},
+				Candidates: []Candidate{{Version: "13.1.1", CVEs: []CVE{
+					{ID: "CVE-2025-1111", Severity: "HIGH", Package: "css-box-model@1.2.1", FixedIn: ""},
+				}}},
+			},
+			{
+				Name: "zod", Current: "", Best: "3.23.8", Vector: Vector{}, CVEs: []CVE{},
+				Candidates: []Candidate{{Version: "3.23.8", CVEs: []CVE{
+					{ID: "CVE-2021-44906", Severity: "CRITICAL", Package: "minimist@1.2.5", FixedIn: ""},
+				}}},
+			},
+		},
+		Add: &AddResult{
+			Packages: []AddedPackage{
+				{Name: "react-beautiful-dnd", Version: "13.1.1"},
+				{Name: "zod", Version: "3.23.8"},
+				{Name: "css-box-model", Version: "1.2.1", Via: "react-beautiful-dnd", CVEs: []CVE{
+					{ID: "CVE-2025-1111", Severity: "HIGH", Package: "css-box-model@1.2.1", FixedIn: ""},
+				}},
+			},
+			Peers: []PeerConflict{{
+				Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react",
+				Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0",
+			}},
+			Unchanged: 4,
+			Held:      []string{"minimist@1.2.5"},
+		},
+	}
+}
+
+func peerReason(text string, deps ...string) Reason {
+	return Reason{Kind: PeerMismatchReason, Dependencies: deps, Text: text}
+}
+
+const (
+	dndPeerAsked = "react-beautiful-dnd 13.1.1 does not accept react 19.1.0 as its peer and needs a reason"
+	dndCVEAsked  = "react-beautiful-dnd 13.1.1 keeps CVE-2025-1111, which no version fixes, and needs a reason"
+)
+
+func TestCheckReasonsAsksAReasonForAPeerConflictAnAddedPackageBrings(t *testing.T) {
+	r := addReviewResult()
+	sel := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
+	dndCVE := cveReason("Drag handles only.", "react-beautiful-dnd")
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE), askReasons()), []string{dndPeerAsked})
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE, peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd")), askReasons()), nil)
+
+	// A CVE reason or a jump reason is not a peer reason.
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE, jumpReason("Runs on react 19.", "react-beautiful-dnd")), askReasons()), []string{
+		dndPeerAsked,
+		"reason 2 (major-jump) covers nothing the selection takes",
+	})
+
+	// Two conflicts of one package ask one reason.
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react-dom", Range: "^18.0.0", ProjectVersion: "19.1.0"})
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE), askReasons()), []string{
+		dndPeerAsked,
+		"react-beautiful-dnd 13.1.1 does not accept react-dom 19.1.0 as its peer and needs a reason",
+	})
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE, peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd")), askReasons()), nil)
+}
+
+func TestCheckReasonsAsksAReasonForACVEWithNoFixAHiddenDependencyNewToTheProjectBrings(t *testing.T) {
+	r := addReviewResult()
+	sel := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
+	dndPeer := peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd")
+	assertProblems(t, CheckReasons(r, request(sel, dndPeer), askReasons()), []string{dndCVEAsked})
+	assertProblems(t, CheckReasons(r, request(sel, dndPeer, cveReason("Drag handles only.", "react-beautiful-dnd")), askReasons()), nil)
+}
+
+func TestCheckReasonsAsksNoneForAMismatchACVEWithNoFixOrAYankedReleaseTheProjectAlreadyHeld(t *testing.T) {
+	r := addReviewResult()
+	// zod's tree holds minimist 1.2.5, which the project held before the
+	// add, and a conflict on a package the add does not bring.
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "legacy-grid", Version: "2.0.0", Peer: "react", Range: "^17.0.0", ProjectVersion: "19.1.0"})
+	sel := map[string][]string{"zod": {"3.23.8"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), nil)
+	// A reason for what the project held covers nothing.
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("Known.", "zod")), askReasons()),
+		[]string{"reason 1 (cve-without-fix) covers nothing the selection takes"})
+	// An npm add has no yanked release: a yanked reason has an unknown kind.
+	assertProblems(t, CheckReasons(r, request(sel, Reason{Kind: YankedReason, Dependencies: []string{"zod"}, Text: "Known."}), askReasons()),
+		[]string{"reason 1 has an unknown kind"})
+}
+
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnTheVersionAMoveTakesEvenWhenTheProjectHeldIt(t *testing.T) {
+	r := addReviewResult()
+	// The add moves lodash to 4.17.21, a version the project already
+	// held elsewhere in its tree; the CVE sits on the selected key itself.
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "lodash", Current: "4.17.20", Vector: Vector{}, CVEs: []CVE{},
+		Candidates: []Candidate{{Version: "4.17.21", CVEs: []CVE{
+			{ID: "CVE-2099-7777", Severity: "HIGH", Package: "lodash@4.17.21", FixedIn: ""},
+		}}},
+	})
+	r.Add.Held = append(r.Add.Held, "lodash@4.17.21")
+	sel := map[string][]string{"lodash": {"4.17.21"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), []string{
+		"lodash 4.17.21 keeps CVE-2099-7777, which no version fixes, and needs a reason",
+	})
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("Not reachable.", "lodash")), askReasons()), nil)
+
+	review := ReviewOf(r, request(sel, cveReason("Not reachable.", "lodash")), nil)
+	want := archive.ReviewCVE{Dependency: "lodash", Version: "4.17.21", ID: "CVE-2099-7777", Severity: "HIGH", Package: "lodash", Reason: "Not reachable."}
+	if !slices.Contains(review.Left, want) {
+		t.Errorf("left = %+v, want %+v signed with its reason", review.Left, want)
+	}
+}
+
+func TestCheckReasonsRefusesAProjectTreeCVEWithNoFixNoDependencyPlacesBesideAnAdd(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"zod": {"3.23.8"}})
+	req.IncludeProject = true
+	req.ProjectFindings = []rank.Finding{{ID: "CVE-2021-44906", Package: "minimist", Version: "1.2.5", Severity: rank.Critical}}
+	req.ProjectHolders = map[string][]string{"minimist@1.2.5": {"lodash"}}
+	assertProblems(t, CheckReasons(r, req, askReasons()), []string{
+		"the project tree keeps minimist 1.2.5 with CVE-2021-44906, which no version fixes, and no direct dependency's tree in the lockfile holds it, so it cannot cross",
+	})
+}
+
+func TestCheckReasonsAsksAMajorJumpReasonForTheMoves(t *testing.T) {
+	r := addReviewResult()
+	r.Dependencies = append(r.Dependencies,
+		DependencyResult{Name: "react", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0", Family: "react 19", Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{}}}},
+		DependencyResult{Name: "react-dom", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0", Family: "react 19", Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{}}}},
+	)
+	r.Families = []Family{{Name: "react 19", Members: []string{"react", "react-dom"}}}
+	sel := map[string][]string{"zod": {"3.23.8"}, "react": {"19.1.0"}, "react-dom": {"19.1.0"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), []string{
+		"react 18.3.1 to 19.1.0 leaves major 18 and needs a reason",
+		"react-dom 18.3.1 to 19.1.0 leaves major 18 and needs a reason",
+	})
+	assertProblems(t, CheckReasons(r, request(sel, jumpReason("We move to react 19.", "react", "react-dom")), askReasons()), nil)
+	assertProblems(t, CheckReasons(r, request(sel, jumpReason("We move to react 19.", "react", "react-dom")), policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.AskReason}), []string{
+		"review.majorJump is refuse: react 18.3.1 to 19.1.0 cannot cross",
+		"review.majorJump is refuse: react-dom 18.3.1 to 19.1.0 cannot cross",
+	})
+}
+
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnTheVersionAMoveTakes(t *testing.T) {
+	r := addReviewResult()
+	// A move is no entry of Add.Packages: the version it takes is new to
+	// the project all the same.
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0",
+		Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{
+			{ID: "CVE-2025-2222", Severity: "MEDIUM", Package: "react@19.1.0", FixedIn: ""},
+		}}},
+	})
+	sel := map[string][]string{"react": {"19.1.0"}}
+	jump := jumpReason("We move to react 19.", "react")
+	reason := cveReason("No server rendering.", "react")
+	assertProblems(t, CheckReasons(r, request(sel, jump), askReasons()),
+		[]string{"react 19.1.0 keeps CVE-2025-2222, which no version fixes, and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel, jump, reason), askReasons()), nil)
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.AskReason}
+	assertProblems(t, CheckReasons(r, request(sel, jump, reason), refuse),
+		[]string{"review.cveWithoutFix is refuse: react 19.1.0 keeps CVE-2025-2222, which no version fixes, and cannot cross"})
+}
+
+func TestCheckReasonsRefusesAPeerConflictUnderRefuseWhateverItsReasonWithTheFact(t *testing.T) {
+	r := addReviewResult()
+	sel := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}
+	dndCVE := cveReason("Drag handles only.", "react-beautiful-dnd")
+	fact := []string{"review.peerMismatch is refuse: no react-beautiful-dnd release accepts react 19.1.0"}
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE), refuse), fact)
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE, peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd")), refuse), fact)
+
+	// A release that accepts the project's version exists: the fact names
+	// the version the add took.
+	r.Add.Peers[0].Accepting = "12.2.0"
+	assertProblems(t, CheckReasons(r, request(sel, dndCVE), refuse),
+		[]string{"review.peerMismatch is refuse: react-beautiful-dnd 13.1.1 does not accept react 19.1.0"})
+
+	// Leaving the package out is the way through.
+	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), refuse), nil)
+}
+
+func TestCheckReasonsAsksNothingForAPeerConflictOfAVersionTheSelectionLeavesOut(t *testing.T) {
+	r := addReviewResult()
+	// Each of two versions carries its own conflict; the selection takes
+	// 12.2.0 only.
+	r.Dependencies[0].Candidates = append(r.Dependencies[0].Candidates, Candidate{Version: "12.2.0", CVEs: []CVE{}})
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-beautiful-dnd", Version: "12.2.0", Peer: "react-dom", Range: "^16.8.5 || ^17.0.0", ProjectVersion: "19.1.0"})
+	// The hidden css-box-model ships with whichever version is taken, and
+	// its CVE would ask too; this test reads the peers alone.
+	r.Add.Packages = slices.DeleteFunc(r.Add.Packages, func(p AddedPackage) bool { return p.Via != "" })
+	sel := map[string][]string{"react-beautiful-dnd": {"12.2.0"}}
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"react-beautiful-dnd 12.2.0 does not accept react-dom 19.1.0 as its peer and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel), refuse),
+		[]string{"review.peerMismatch is refuse: no react-beautiful-dnd release accepts react-dom 19.1.0"})
+
+	// A version with no conflict of its own asks nothing for another's.
+	r.Add.Peers = r.Add.Peers[:1]
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()), nil)
+	assertProblems(t, CheckReasons(r, request(sel), refuse), nil)
+}
+
+func TestCheckReasonsRefusesAPeerReasonThatIsMissingRepeatedOrCoversNothing(t *testing.T) {
+	r := addReviewResult()
+	dnd := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
+	dndCVE := cveReason("Drag handles only.", "react-beautiful-dnd")
+	for _, tc := range []struct {
+		name      string
+		selection map[string][]string
+		reasons   []Reason
+		want      []string
+	}{
+		{"missing", dnd, []Reason{dndCVE}, []string{dndPeerAsked}},
+		{
+			"repeated", dnd,
+			[]Reason{dndCVE, peerReason("Runs on react 19.", "react-beautiful-dnd"), peerReason("Again.", "react-beautiful-dnd")},
+			[]string{"reason 3 (peer-mismatch) covers nothing the selection takes"},
+		},
+		{
+			"for a package with no conflict", map[string][]string{"zod": {"3.23.8"}},
+			[]Reason{peerReason("Runs on react 19.", "zod")},
+			[]string{"reason 1 (peer-mismatch) covers nothing the selection takes"},
+		},
+		{
+			"for a package left out", map[string][]string{"zod": {"3.23.8"}},
+			[]Reason{peerReason("Runs on react 19.", "react-beautiful-dnd")},
+			[]string{"reason 1 (peer-mismatch) covers nothing the selection takes"},
+		},
+		{
+			"naming two packages", dnd,
+			[]Reason{dndCVE, peerReason("Runs on react 19.", "react-beautiful-dnd", "zod")},
+			[]string{dndPeerAsked, "reason 2 (peer-mismatch) names 2 packages, and a peer-mismatch reason covers one"},
+		},
+		{
+			"for a package the analysis does not hold", dnd,
+			[]Reason{dndCVE, peerReason("Runs on react 19.", "react-beautiful-dnd"), peerReason("Runs on react 19.", "left-pad")},
+			[]string{"reason 3 (peer-mismatch) names a dependency the analysis does not hold"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertProblems(t, CheckReasons(r, request(tc.selection, tc.reasons...), askReasons()), tc.want)
+		})
+	}
+
+	// An update has no peer conflict to cover.
+	assertProblems(t, CheckReasons(fixableResult(), request(map[string][]string{"express": {"4.20.0"}}, peerReason("Runs on react 19.", "express")), askReasons()),
+		[]string{"reason 1 (peer-mismatch) covers nothing the selection takes"})
+}
+
+func TestCheckReasonsReadsAnAddedPackageWithNoCurrentVersionAsNotHeld(t *testing.T) {
+	r := addReviewResult()
+	sel := map[string][]string{"zod": {"3.23.8"}}
+	// zod 3.23.8 is no jump out of a version the project held.
+	assertProblems(t, CheckReasons(r, request(sel), policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.AskReason, PeerMismatch: policy.Refuse}), nil)
+	req := request(sel)
+	req.IncludeProject = true
+	assertProblems(t, CheckReasons(r, req, askReasons()), nil)
+	// An added package left out of the selection is not kept at a version
+	// the project held: it asks nothing.
+	assertProblems(t, CheckReasons(r, request(map[string][]string{}), askReasons()), nil)
+}
+
+// addMoveResult is addReviewResult with react-dom moved from 18.3.1 to
+// 19.1.0, whose peer range asks react 19 while the project holds 18.3.1.
+func addMoveResult() Result {
+	r := addReviewResult()
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react-dom", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0",
+		Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{}}},
+	})
+	r.Add.Peers = append(r.Add.Peers, PeerConflict{Dependency: "react-dom", Version: "19.1.0", Peer: "react", Range: "^19.1.0", ProjectVersion: "18.3.1"})
+	return r
+}
+
+func TestReviewOfSignsThePeerReasonOfTheOneMoveAnAddTakes(t *testing.T) {
+	r := addMoveResult()
+	req := request(map[string][]string{"react-dom": {"19.1.0"}},
+		jumpReason("Major bump.", "react-dom"),
+		peerReason("  React follows in the next release.  ", "react-dom"))
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	wantPeers := []archive.ReviewPeer{{Dependency: "react-dom", Version: "19.1.0", Peer: "react", Range: "^19.1.0", ProjectVersion: "18.3.1", Reason: "React follows in the next release."}}
+	if !reflect.DeepEqual(got.Peers, wantPeers) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, wantPeers)
+	}
+	wantJumps := []archive.ReviewJump{{Packages: []archive.ReviewMove{{Name: "react-dom", From: "18.3.1", To: "19.1.0"}}, Reason: "Major bump."}}
+	if !reflect.DeepEqual(got.Jumps, wantJumps) {
+		t.Errorf("jumps = %+v, want %+v", got.Jumps, wantJumps)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsOnlyWhatTheAddedPackagesBring(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}},
+		cveReason("Drag handles only.", "react-beautiful-dnd"),
+		peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	// An added package leaves no line: it is no jump, update, kept or
+	// unchanged dependency.
+	if len(got.Jumps) > 0 || len(got.Updates) > 0 || len(got.Kept) > 0 || got.Unchanged != 0 {
+		t.Errorf("jumps = %+v, updates = %+v, kept = %+v, unchanged = %d, want none", got.Jumps, got.Updates, got.Kept, got.Unchanged)
+	}
+	// zod's tree holds minimist 1.2.5, which the project held: the add
+	// signs none of its CVEs.
+	wantLeft := []archive.ReviewCVE{{Dependency: "react-beautiful-dnd", Version: "13.1.1", ID: "CVE-2025-1111", Severity: "HIGH", Package: "css-box-model", Reason: "Drag handles only."}}
+	if !reflect.DeepEqual(got.Left, wantLeft) {
+		t.Errorf("left = %+v, want %+v", got.Left, wantLeft)
+	}
+	wantPeers := []archive.ReviewPeer{{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."}}
+	if !reflect.DeepEqual(got.Peers, wantPeers) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, wantPeers)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsAMoveWithinItsLineAsAnUpdate(t *testing.T) {
+	r := addReviewResult()
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react", Current: "18.2.0", Vector: Vector{}, Best: "18.3.1",
+		CVEs:       []CVE{{ID: "CVE-2025-3333", Severity: "LOW", Package: "react@18.2.0", FixedIn: "18.3.1"}},
+		Candidates: []Candidate{{Version: "18.3.1", CVEs: []CVE{}}},
+	})
+	req := request(map[string][]string{"react": {"18.3.1"}})
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	wantUpdates := []archive.ReviewUpdate{{Name: "react", From: "18.2.0", To: "18.3.1", Fixed: [5]int{0, 0, 0, 1, 0}}}
+	if !reflect.DeepEqual(got.Updates, wantUpdates) {
+		t.Errorf("updates = %+v, want %+v", got.Updates, wantUpdates)
+	}
+	if len(got.Jumps) > 0 || len(got.Peers) > 0 || got.Unchanged != 0 {
+		t.Errorf("jumps = %+v, peers = %+v, unchanged = %d, want none", got.Jumps, got.Peers, got.Unchanged)
+	}
+}
+
+func TestReviewOfFitsAPeerRangeToTheImportsRule(t *testing.T) {
+	long := strings.Repeat("^1.0.0 || ", 25) + "^2.0.0" + "..."
+	for name, tc := range map[string]struct{ rng, want string }{
+		"a range cut by the analysis":  {long, long[:253] + "..."},
+		"a range with no-break spaces": {"^16.8.5\u00a0||\u202f^18.0.0\u2028", "^16.8.5 || ^18.0.0 "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := addReviewResult()
+			r.Add.Peers[0].Range = tc.rng
+			req := request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}},
+				cveReason("Drag handles only.", "react-beautiful-dnd"),
+				peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+			got := ReviewOf(r, req, nil)
+			if len(got.Peers) != 1 || got.Peers[0].Range != tc.want {
+				t.Fatalf("peers = %+v, want the range %q", got.Peers, tc.want)
+			}
+			if err := archive.CheckReview(got, archive.NPM); err != nil {
+				t.Errorf("the import would keep this review out: %v", err)
+			}
+		})
+	}
+}
+
+func TestReviewOfWritesNoPeersIntoAnUpdatesReview(t *testing.T) {
+	sel, reasons := reviewSelection()
+	data, err := json.Marshal(ReviewOf(reviewResult(), request(sel, reasons...), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"peers"`) {
+		t.Errorf("review = %s, holds a peers key", data)
+	}
+}
+
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnAPackageTheProjectNeverHeld(t *testing.T) {
+	r := addReviewResult()
+	// The probe resolves foo 1.5.0 under zod, while the project pins foo
+	// 1.0.0: foo 1.5.0 is no added package and was never held.
+	r.Dependencies[1].Candidates[0].CVEs = append(r.Dependencies[1].Candidates[0].CVEs,
+		CVE{ID: "CVE-2025-3333", Severity: "HIGH", Package: "foo@1.5.0", FixedIn: ""})
+	r.Add.Held = append(r.Add.Held, "foo@1.0.0")
+	sel := map[string][]string{"zod": {"3.23.8"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2025-3333, which no version fixes, and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("No parser input.", "zod")), askReasons()), nil)
+}
+
+func TestCheckReasonsAsksAReasonForEveryCVEWithNoFixWhenTheAddRecordsNoHeldPackages(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Held = nil
+	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and needs a reason"})
+}
+
+func TestCheckReasonsRefusesAHeldCVEWithNoFixInASelectedTreeUnderRefuse(t *testing.T) {
+	r := addReviewResult()
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.AskReason}
+	assertProblems(t, CheckReasons(r, request(map[string][]string{"zod": {"3.23.8"}}), refuse),
+		[]string{"review.cveWithoutFix is refuse: zod 3.23.8 keeps CVE-2021-44906, which no version fixes, and cannot cross"})
+}
+
+// bothAddedSelected selects both packages addReviewResult adds, with the
+// reasons they need.
+func bothAddedSelected() ExportRequest {
+	return request(map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}},
+		cveReason("Drag handles only.", "react-beautiful-dnd"),
+		peerReason("Runs on react 19 in our tests.", "react-beautiful-dnd"))
+}
+
+func TestReviewOfSignsEachPackageTheAddBringsWithTheOneThatBringsAHiddenOne(t *testing.T) {
+	r, req := addReviewResult(), bothAddedSelected()
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	want := []archive.ReviewAdded{
+		{Name: "react-beautiful-dnd", Version: "13.1.1"},
+		{Name: "zod", Version: "3.23.8"},
+		{Name: "css-box-model", Version: "1.2.1", Via: "react-beautiful-dnd"},
+	}
+	if !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want %+v", got.Added, want)
+	}
+	if err := archive.CheckReview(got, archive.NPM); err != nil {
+		t.Errorf("the import would keep this review out: %v", err)
+	}
+}
+
+func TestReviewOfSignsEachPeerConflictCarriedWithItsReason(t *testing.T) {
+	got := ReviewOf(addReviewResult(), bothAddedSelected(), nil)
+	want := []archive.ReviewPeer{{Dependency: "react-beautiful-dnd", Version: "13.1.1", Peer: "react", Range: "^16.8.5 || ^17.0.0 || ^18.0.0", ProjectVersion: "19.1.0", Reason: "Runs on react 19 in our tests."}}
+	if !reflect.DeepEqual(got.Peers, want) {
+		t.Errorf("peers = %+v, want %+v", got.Peers, want)
+	}
+}
+
+func TestReviewOfSignsNoneOfARemovedPackageAndWhatOnlyItBrings(t *testing.T) {
+	r := addReviewResult()
+	req := request(map[string][]string{"zod": {"3.23.8"}})
+	if problems := CheckReasons(r, req, askReasons()); len(problems) > 0 {
+		t.Fatalf("the selection should pass: %q", problems)
+	}
+	got := ReviewOf(r, req, nil)
+	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}}; !reflect.DeepEqual(got.Added, want) {
+		t.Errorf("added = %+v, want zod alone: react-beautiful-dnd and css-box-model left with it", got.Added)
+	}
+	if len(got.Peers) != 0 {
+		t.Errorf("peers = %+v, want none once react-beautiful-dnd is out", got.Peers)
+	}
+}
+
+func TestAddedOfKeepsAHiddenPackageAMoveBringsWhileTheMoveIsTaken(t *testing.T) {
+	add := &AddResult{Packages: []AddedPackage{
+		{Name: "zod", Version: "3.23.8"},
+		{Name: "scheduler", Version: "0.25.0", Via: "react-dom"},
+	}}
+	got := addedOf(add, map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.0.0"}})
+	if len(got) != 2 || got[1].Via != "react-dom" {
+		t.Errorf("added = %+v, want scheduler under the move", got)
+	}
+	if got := addedOf(add, map[string][]string{"zod": {"3.23.8"}}); len(got) != 1 {
+		t.Errorf("added = %+v, want zod alone once the move is out", got)
+	}
+}
+
+// An analysis may record a hidden package without its via: it is never
+// signed as a package the add names.
+func TestReviewOfNeverSignsAHiddenPackageWithoutAViaAsNamed(t *testing.T) {
+	r := addReviewResult()
+	r.Add.Packages = append(r.Add.Packages, AddedPackage{Name: "stray", Version: "1.0.0", Publisher: Publisher{State: notAvailable}, CVEs: []CVE{}})
+	for name, sel := range map[string]map[string][]string{
+		"with zod":        {"zod": {"3.23.8"}},
+		"with zod out":    {"react-beautiful-dnd": {"13.1.1"}},
+		"with both taken": bothAddedSelected().Selection,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ReviewOf(r, request(sel, bothAddedSelected().Reasons...), nil)
+			if slices.ContainsFunc(got.Added, func(a archive.ReviewAdded) bool { return a.Name == "stray" }) {
+				t.Errorf("added = %+v, want no stray signed as named", got.Added)
+			}
+		})
+	}
+}
+
+// signedAdd writes the manifest of an add's export named project and
+// returns it as the import reads it.
+func signedAdd(t *testing.T, project string) (report.Manifest, []byte) {
+	t.Helper()
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Project.Name = project
+	exp.Analysis.Result = addReviewResult()
+	exp.Request = bothAddedSelected()
+	if err := exp.writeManifest(shippedAdded(exp), report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+		t.Fatalf("writeManifest = %v, want the add's review signed", err)
+	}
+	data := readFile(t, filepath.Join(exportDir, "manifest.json"))
+	var m report.Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil {
+		t.Fatal("the manifest carries no review")
+	}
+	if err := archive.CheckReview(*m.Review, archive.NPM); err != nil {
+		t.Fatalf("the import would keep the signed review out: %v", err)
+	}
+	return m, data
+}
+
+func TestExportSignsTheCrossingsNameAsTheReviewsProjectForAddOnly(t *testing.T) {
+	m, _ := signedAdd(t, "react-beautiful-dnd +1")
+	if m.Review.Project != "react-beautiful-dnd +1" || len(m.Review.Added) != 3 {
+		t.Errorf("review = %+v, want the crossing's name and the three packages", m.Review)
+	}
+}
+
+func TestExportOfAnAddKeepsTheManifestsFormatVersion(t *testing.T) {
+	_, data := signedAdd(t, "zod")
+	var m struct {
+		FormatVersion int `json:"formatVersion"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil || m.FormatVersion != 2 {
+		t.Errorf("formatVersion = %d (%v), want 2 as an update's", m.FormatVersion, err)
+	}
+}
+
+func TestReviewOfWritesNoListIntoAnUpdatesReview(t *testing.T) {
+	r := Result{Dependencies: []DependencyResult{{
+		Name: "widgets", Current: "1.0.0", Best: "1.1.0", CVEs: []CVE{},
+		Candidates: []Candidate{{Version: "1.1.0", CVEs: []CVE{}}},
+	}}}
+	data, err := json.Marshal(ReviewOf(r, request(map[string][]string{"widgets": {"1.1.0"}}), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"added"`) || strings.Contains(string(data), `"peers"`) {
+		t.Errorf("an update's review = %s, want no added and no peers key", data)
+	}
+}
+
+// shippedAdded is what an export of exp ships of the packages its review
+// signs as added, so writeManifest finds each one in the archive.
+func shippedAdded(exp *Export) []shippedPackage {
+	var out []shippedPackage
+	for _, a := range addedOf(exp.Analysis.Result.Add, exp.Request.Selection) {
+		out = append(out, shippedPackage{LockPackage: npm.LockPackage{Name: a.Name, Version: a.Version}})
+	}
+	return out
+}
+
+func TestReviewOfSignsANamedPackageOnlyAtTheVersionTheSelectionTakes(t *testing.T) {
+	req := request(map[string][]string{"zod": {"3.22.0"}, "react-beautiful-dnd": {"13.1.1"}})
+	got := ReviewOf(addReviewResult(), req, nil)
+	for _, a := range got.Added {
+		if a.Name == "zod" {
+			t.Errorf("added = %+v, want no zod: the selection takes 3.22.0, the add brings 3.23.8", got.Added)
+		}
+	}
+	if len(got.Added) != 2 {
+		t.Errorf("added = %+v, want react-beautiful-dnd and css-box-model", got.Added)
+	}
+}
+
+// combinedOnlyResult is an add of zod whose combined resolve alone places
+// stray, with a CVE no version fixes that zod's probe never scanned.
+func combinedOnlyResult() Result {
+	return Result{
+		Dependencies: []DependencyResult{{
+			Name: "zod", Best: "3.23.8", CVEs: []CVE{},
+			Candidates: []Candidate{{Version: "3.23.8", CVEs: []CVE{}}},
+		}},
+		Add: &AddResult{Packages: []AddedPackage{
+			{Name: "zod", Version: "3.23.8", CVEs: []CVE{}},
+			{Name: "stray", Version: "1.0.0", Via: "zod", CVEs: []CVE{{ID: "CVE-2026-77", Severity: "HIGH", Package: "stray@1.0.0"}}},
+		}, Peers: []PeerConflict{}},
+	}
+}
+
+func TestAddAsksAReasonForACVEOnAPackageOnlyTheCombinedResolvePlaces(t *testing.T) {
+	r, sel := combinedOnlyResult(), map[string][]string{"zod": {"3.23.8"}}
+	assertProblems(t, CheckReasons(r, request(sel), askReasons()),
+		[]string{"zod 3.23.8 keeps CVE-2026-77, which no version fixes, and needs a reason"})
+	refuse := askReasons()
+	refuse.CVEWithoutFix = policy.Refuse
+	assertProblems(t, CheckReasons(r, request(sel, cveReason("Unused path.", "zod")), refuse),
+		[]string{"review.cveWithoutFix is refuse: zod 3.23.8 keeps CVE-2026-77, which no version fixes, and cannot cross"})
+	got := ReviewOf(r, request(sel, cveReason("Unused path.", "zod")), nil)
+	want := archive.ReviewCVE{Dependency: "zod", Version: "3.23.8", ID: "CVE-2026-77", Severity: "HIGH", Package: "stray", Reason: "Unused path."}
+	if !slices.Contains(got.Left, want) {
+		t.Errorf("left = %+v, want %+v", got.Left, want)
 	}
 }

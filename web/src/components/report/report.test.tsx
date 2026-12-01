@@ -344,6 +344,84 @@ describe("Report", () => {
     expect(screen.getAllByText(new RegExp(evil.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toHaveLength(2)
   })
 
+  it("lists Packages added with hidden ones under their package, 15 then Show all", () => {
+    const named = Array.from({ length: 20 }, (_, i) => ({ name: `added-${String(i).padStart(2, "0")}`, version: "1.0.0" }))
+    const hidden = ["hid-a", "hid-b", "hid-c"].map((name) => ({ name, version: "2.0.0", via: "added-00" }))
+    render(<Report report={report({ review: { ...report().review, signed: signed({ added: [...named, ...hidden] }) } })} />)
+    const region = block("Packages added")
+    const table = within(region).getByRole("table")
+    const rows = () => within(table).getAllByRole("row").map((r) => [...r.children].map(text).join(" "))
+    // 15 packages before Show all, the via row aside: it names no package.
+    expect(rows()).toHaveLength(17)
+    expect(rows().slice(0, 7)).toEqual(["Package Version", "added-00 1.0.0", "via added-00 · 3 packages", "hid-a 2.0.0", "hid-b 2.0.0", "hid-c 2.0.0", "added-01 1.0.0"])
+    // A via row heads its own row group only, never the named rows after it.
+    const group = within(table).getByRole("rowheader", { name: "via added-00 · 3 packages" }).closest("tbody")
+    expect(group && [...group.rows].map((r) => [...r.children].map(text).join(" "))).toEqual(["via added-00 · 3 packages", "hid-a 2.0.0", "hid-b 2.0.0", "hid-c 2.0.0"])
+    const all = within(region).getByRole("button", { name: "Show all 23" })
+    expect(all).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(all)
+    expect(rows()).toHaveLength(25)
+    expect(rows().at(-1)).toBe("added-19 1.0.0")
+    expect(all).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("lists a hidden package brought by a moved dependency under its own via after the named ones", () => {
+    const jumps = [{ family: "React 19", packages: [{ name: "react-dom", from: "18.3.1", to: "19.1.0" }], reason: REASON }]
+    const added = [
+      { name: "chart-kit", version: "1.0.0" },
+      { name: "scheduler", version: "0.26.0", via: "react-dom" },
+      { name: "chart-core", version: "1.0.0", via: "chart-kit" },
+      { name: "tslib", version: "2.8.1", via: "package-01" },
+      { name: "date-fns", version: "4.1.0" },
+    ]
+    render(<Report report={report({ review: { ...report().review, signed: signed({ added, jumps }) } })} />)
+    const region = block("Packages added")
+    expect(within(region).getByRole("heading", { name: "2 packages added" })).toBeInTheDocument()
+    expect(within(region).getByText("and 3 hidden packages")).toBeInTheDocument()
+    const rows = within(within(region).getByRole("table")).getAllByRole("row").map((r) => [...r.children].map(text).join(" "))
+    expect(rows).toEqual([
+      "Package Version", "chart-kit 1.0.0", "via chart-kit · 1 package", "chart-core 1.0.0", "date-fns 4.1.0",
+      "via react-dom · 1 package", "scheduler 0.26.0", "via package-01 · 1 package", "tslib 2.8.1",
+    ])
+  })
+
+  it("shows each peer conflict with its reason in full", () => {
+    const long = (n: number) => `${n} ${"p".repeat(298)}`
+    const peers: NonNullable<Signed["peers"]> = [
+      { dependency: "react-beautiful-dnd", version: "13.1.1", peer: "react", range: "^16.8.5 || ^17.0.0 || ^18.0.0", projectVersion: "19.1.0", reason: long(1) },
+      { dependency: "react-beautiful-dnd", version: "13.1.1", peer: "react-dom", range: "^18.0.0", projectVersion: "19.1.0", reason: long(2) },
+      { dependency: "legacy-grid", version: "2.0.0", peer: "react", range: "^17.0.0", projectVersion: "19.1.0", reason: long(3) },
+    ]
+    render(<Report report={report({ review: { ...report().review, signed: signed({ peers }) } })} />)
+    const region = block(/peer conflicts/)
+    expect(block("Result")).toContainElement(region)
+    const entries = [...region.querySelectorAll("[data-peer]")]
+    expect(entries).toHaveLength(3)
+    expect(text(entries[0])).toContain("react-beautiful-dnd 13.1.1")
+    expect(text(entries[0])).toContain("peer react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.1.0")
+    expect(text(entries[0])).toContain(long(1))
+    expect(text(entries[1])).toContain("peer react-dom ^18.0.0, project 19.1.0")
+    expect(text(entries[2])).toContain("legacy-grid 2.0.0")
+    expect(text(entries[2])).toContain(long(3))
+  })
+
+  it("renders a peer's range and reason as text", () => {
+    const evil = "<img src=x onerror=alert(1)><b>bold</b>"
+    const peers = [{ dependency: "a", version: "1.0.0", peer: "react", range: `<i>${evil}</i>`, projectVersion: "19.1.0", reason: evil }]
+    const added = [{ name: "a", version: "1.0.0" }]
+    const { container } = render(<Report report={report({ review: { ...report().review, signed: signed({ peers, added }) } })} />)
+    expect(container.querySelector("img, b:not([class]), i")).toBeNull()
+    expect(text(block(/peer conflict/))).toContain(`peer react <i>${evil}</i>, project 19.1.0`)
+    expect(text(block(/peer conflict/))).toContain(evil)
+  })
+
+  it("shows no Packages added block for an update", () => {
+    render(<Report report={report()} />)
+    expect(screen.queryByRole("region", { name: "Packages added" })).toBeNull()
+    expect(screen.queryByRole("region", { name: /peer conflict/ })).toBeNull()
+    expect(screen.queryByText(/\b(add|added|update)\b/i, { selector: "h1, h1 + p" })).toBeNull()
+  })
+
   it("reads the report again every 5 s while queued or running", () => {
     expect(reportPollInterval(report({ outcome: "queued" }))).toBe(5000)
     expect(reportPollInterval(report({ outcome: "running" }))).toBe(5000)

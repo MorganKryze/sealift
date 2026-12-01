@@ -32,6 +32,9 @@ type PipAnalysis struct {
 	Project  store.Project
 	Settings store.Settings
 	Dir, ID  string // the pending analyses/<id> directory and its id
+	Add      *Add   // the add this analysis takes; nil for an update
+
+	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 }
 
 // Kind identifies this job to the queue, as an npm analysis does.
@@ -54,6 +57,7 @@ type PipResult struct {
 	Advisories map[string]Advisory  `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Previous   *PipPreviousCrossing `json:"previous,omitempty"`   // absent when none reads, and before crossings were compared
 	Removed    []PipRemoved         `json:"removed,omitempty"`    // the previous crossing's packages the set no longer holds
+	Add        *AddResult           `json:"add,omitempty"`        // an add's; absent for an update and before adds
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -153,6 +157,8 @@ type pipRun struct {
 	yanked     map[string]PipYanked       // by normalized name
 	blocking   []PipBlocking              // every package with no wheel the target can install
 	warnings   []string
+	before     Set                 // the set an add starts from; empty for an update
+	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -251,6 +257,17 @@ func (r *pipRun) stepValidate() error {
 		stored, err := r.a.Store.ProjectRequirements(r.a.Project.ID)
 		if err != nil {
 			return fmt.Errorf("read the requirements files: %w", err)
+		}
+		// An update starts from the project's set too: the files with
+		// the pins its adds brought. Files with problems stop below.
+		if r.a.Add != nil || !hasProblems(stored) {
+			lines, err := r.addLines(stored)
+			if err != nil {
+				return err
+			}
+			if len(lines) > 0 {
+				stored = append(stored, store.RequirementsFile{Name: addFile, Data: lines})
+			}
 		}
 		files := make([]pip.File, len(stored))
 		names := make([]string, len(stored))
@@ -405,11 +422,57 @@ func (r *pipRun) stepResolve() error {
 			return err
 		}
 		r.resolved = set
+		r.resolveVias(dir, input.Constraints, exempt)
 		if err := os.MkdirAll(filepath.Join(r.a.Dir, "project"), 0o770); err != nil {
 			return err
 		}
 		return writeNew(filepath.Join(r.a.Dir, "project", "requirements.lock"), res.Lock)
 	})
+}
+
+// resolveVias resolves each package a pip add of several packages names
+// on its own, held to the set just resolved, since uv names no parent:
+// each package a named one's resolution holds takes the first such name
+// as its via. A resolution that fails is logged and leaves its packages
+// to the first named package.
+func (r *pipRun) resolveVias(dir string, constraints []pip.Pin, exempt []string) {
+	if r.a.Add == nil || len(r.a.Add.Packages) < 2 {
+		return
+	}
+	held := slices.Clone(constraints)
+	for _, p := range r.resolved {
+		key := pip.Normalize(p.Name)
+		if !slices.ContainsFunc(held, func(c pip.Pin) bool { return c.Key == key }) {
+			held = append(held, pip.Pin{Name: key, Key: key, Version: p.Version})
+		}
+	}
+	slices.SortStableFunc(held, func(a, b pip.Pin) int { return strings.Compare(a.Key, b.Key) })
+	r.vias = map[string][]string{}
+	for _, named := range r.a.Add.Packages {
+		key := pip.Normalize(named.Name)
+		in := pip.Set{Requirements: []pip.Pin{{Name: key, Key: key, Version: named.Version}}, Constraints: held}
+		res, err := r.a.Uv.Compile(r.ctx, runner.CompileInput{
+			Bin:          r.uvBin,
+			Dir:          dir,
+			Requirements: in.RequirementsIn(),
+			Constraints:  in.ConstraintsTxt(),
+			Target:       r.a.Project.PipTarget,
+			Index:        r.a.Index.Index,
+			ExcludeNewer: r.releaseCut(),
+			Exempt:       exempt,
+			ExemptUntil:  r.start,
+		})
+		if err != nil {
+			r.log(fmt.Sprintf("uv: resolve %s==%s on its own: %v", named.Name, named.Version, err))
+			continue
+		}
+		for _, p := range res.Set {
+			k := pip.Normalize(p.Name) + "@" + p.Version
+			if !slices.Contains(r.vias[k], named.Name) {
+				r.vias[k] = append(r.vias[k], named.Name)
+			}
+		}
+	}
 }
 
 // stepScan scans the resolved set with Trivy, together with each version
@@ -489,6 +552,9 @@ func (r *pipRun) stepScan() error {
 		}
 		if len(advisories) > 0 {
 			result.Advisories = advisories
+		}
+		if r.a.Add != nil {
+			result.Add = r.addResult(result.Packages)
 		}
 		var outside []string
 		outsideFindings := 0
@@ -743,4 +809,14 @@ func (r *pipRun) neededBlocking(blocking []PipBlocking) error {
 		msg += "; the result lists every one"
 	}
 	return errors.New(msg)
+}
+
+// hasProblems reports whether the requirements files hold a problem.
+func hasProblems(stored []store.RequirementsFile) bool {
+	files := make([]pip.File, len(stored))
+	for i, f := range stored {
+		files[i] = pip.File{Name: f.Name, Data: f.Data}
+	}
+	_, problems := pip.ParseFiles(files)
+	return len(problems) > 0
 }

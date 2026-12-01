@@ -32,6 +32,9 @@ type Analysis struct {
 	Review   policy.Review
 	Dir      string // the pending analyses/<id> directory
 	ID       string
+	Add      *Add // the add this analysis takes; nil for an update
+
+	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 
 	pnpmCJS string // the pnpm of Project.Target, once prepare-tools installed it
 }
@@ -46,6 +49,7 @@ type Result struct {
 	Warnings     []string            `json:"warnings"`
 	Families     []Family            `json:"families"`             // sorted by name; a result without the key predates families
 	Advisories   map[string]Advisory `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
+	Add          *AddResult          `json:"add,omitempty"`        // an add's; absent for an update and before adds
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -96,6 +100,9 @@ type CVE struct {
 	Severity string `json:"severity"`
 	Package  string `json:"package,omitempty"` // name@version
 	FixedIn  string `json:"fixedIn"`           // as Trivy prints it, "" when no fix is known
+	// FixPublished says whether the registry or the index publishes a
+	// version FixedIn names; absent when not read, and outside a lookup.
+	FixPublished *bool `json:"fixPublished,omitempty"`
 }
 
 // Signal is one fact about a candidate version worth the user's attention.
@@ -416,6 +423,16 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 	trivyVersion, trivyDBDate, err = r.stepPrepareTools()
 	if err != nil {
 		return err
+	}
+
+	if a.Add != nil {
+		if err := r.runAdd(manifest); err != nil {
+			return err
+		}
+		if werr := a.Store.WriteJSON(filepath.Join(a.Dir, "ranking.json"), r.result); werr != nil {
+			return fmt.Errorf("jobs: write ranking.json: %w", werr)
+		}
+		return nil
 	}
 
 	projectPkgs, err := r.stepResolveProject(manifest)

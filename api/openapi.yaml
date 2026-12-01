@@ -221,6 +221,18 @@ paths:
       tags:
         - analyses
       summary: Queue an analysis for the project
+      description: >-
+        Queues an update of the project's set. With `retry`, it queues the
+        named analysis again: its add, moves included, when that analysis is
+        an add that failed, was cancelled or was interrupted, an update
+        otherwise.
+      parameters:
+        - name: retry
+          in: query
+          required: false
+          description: Id of the analysis this one retries.
+          schema:
+            type: string
       responses:
         "202":
           description: Analysis queued
@@ -323,7 +335,9 @@ paths:
       summary: Queue an export with a version selection
       description: >
         An npm export packs the selected versions and, with includeProject,
-        the project tree. A pip export packs every wheel the analysis
+        the project tree. An npm add's export packs the packages the add
+        brings and their trees, so includeProject on it answers 400. A pip
+        export packs every wheel the analysis
         recorded: it takes an empty selection and ignores includeProject. A
         selection for a pip analysis answers 400. A pip analysis that lists
         no package, or a package with no wheel, answers 409.
@@ -514,6 +528,62 @@ paths:
                 $ref: "#/components/schemas/SigningKey"
         default:
           $ref: "#/components/responses/Problem"
+  /lookups:
+    post:
+      operationId: lookupPackage
+      tags:
+        - lookups
+      summary: Look up the version of a package the instance would take, with its facts
+      description: >-
+        Reads the deployment's npm registry or package index for one package.
+        The name and the version are checked against the ecosystem's rules
+        before any request: a name or version that breaks them answers 200
+        with the state malformed and the rule. A lookup runs outside the job
+        queue, at most the resolve parallelism at once, and stops after 45
+        seconds; a source that does not answer gives not-available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LookupRequest"
+      responses:
+        "200":
+          description: What the registry or the index says of the package
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lookup"
+        default:
+          $ref: "#/components/responses/Problem"
+  /adds:
+    post:
+      operationId: queueAdd
+      tags:
+        - analyses
+      summary: Queue the analysis of packages added alone or to a project
+      description: >-
+        Checks every name and exact version against the ecosystem's rules,
+        then queues an analysis as for an update. With no project, it
+        creates one named after the packages ("zod", "zod +2") whose set is
+        empty. With a project, the add is a new crossing of it that starts
+        from its latest crossing; no stored file of the project changes. A
+        project with a job still queued or running answers 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddRequest"
+      responses:
+        "201":
+          description: The add's project and its queued analysis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddAnswer"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   parameters:
     ProjectId:
@@ -545,6 +615,342 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    LookupRequest:
+      type: object
+      description: One package to look up
+      properties:
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        project:
+          type: string
+          maxLength: 255
+          pattern: '^[A-Za-z0-9._-]+$'
+          description: >-
+            The project the package would be added to, absent for an add
+            without a project
+        name:
+          type: string
+          maxLength: 214
+          description: >-
+            The package name as typed; a longer name reads as malformed
+        version:
+          type: string
+          maxLength: 64
+          description: >-
+            An exact version; absent for the newest version the instance
+            accepts; a longer version reads as malformed
+      required:
+        - ecosystem
+        - name
+    Lookup:
+      type: object
+      description: >-
+        What the registry or the index says of a package. The instance
+        accepts the newest release at least the minimum release age old,
+        inside the named version's major, and a pre-release only when named.
+      properties:
+        name:
+          type: string
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        state:
+          type: string
+          description: >-
+            found; unknown when the source has no package of this name, or
+            not the named version; too-new when the named version is younger
+            than the minimum release age, or, with a name alone, when every
+            stable release is; malformed when the name or the version breaks
+            the ecosystem's rule; not-available when the source did not
+            answer in time, when the instance has no pip index, when the
+            named version has no date, or when the name alone has only
+            pre-releases or undated releases
+          enum:
+            - found
+            - unknown
+            - too-new
+            - malformed
+            - not-available
+        rule:
+          type: string
+          description: The rule a malformed name or version breaks, present only then
+        version:
+          type: string
+          description: The version taken, or the named one; absent when none is known
+        published:
+          type: string
+          format: date-time
+          description: When the version was published, absent when the source gives no date
+        accepted:
+          type: string
+          description: >-
+            The newest version the instance accepts, inside the named
+            version's major when there is one; absent when it accepts none
+        majors:
+          type: array
+          description: >-
+            The newest accepted version of each major, newest first, at most
+            20
+          items:
+            type: string
+        publisher:
+          $ref: "#/components/schemas/LookupPublisher"
+        licence:
+          $ref: "#/components/schemas/LookupLicence"
+        tree:
+          $ref: "#/components/schemas/LookupTree"
+      required:
+        - name
+        - ecosystem
+        - state
+        - publisher
+        - licence
+    Pin:
+      type: object
+      description: A package at an exact version.
+      properties:
+        name:
+          type: string
+          maxLength: 214
+        version:
+          type: string
+          maxLength: 64
+      required:
+        - name
+        - version
+    AddRequest:
+      type: object
+      description: >-
+        The packages of an add at the versions Check took, missing peers
+        included, and the project's dependencies moved to the peer version
+        they need.
+      properties:
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        project:
+          type: string
+          maxLength: 255
+          description: The project to add to; absent for an add with no project
+        packages:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Pin"
+        moves:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - ecosystem
+        - packages
+    AddAnswer:
+      type: object
+      properties:
+        project:
+          $ref: "#/components/schemas/Project"
+        analysis:
+          $ref: "#/components/schemas/Analysis"
+      required:
+        - project
+        - analysis
+    AddDoc:
+      type: object
+      description: >-
+        What an add's analysis takes, from its add.json. Absent from an
+        update and from every analysis written before adds.
+      properties:
+        alone:
+          type: boolean
+          description: True for an add with no project before it
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pin"
+        moves:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - alone
+        - packages
+    AddedPackage:
+      type: object
+      description: A package an add brings, named or hidden.
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        via:
+          type: string
+          description: The package the add names, or the dependency it moves, that brings a hidden one; absent for a named one
+        published:
+          type: string
+          description: RFC 3339 in UTC; absent when not read
+        publisher:
+          $ref: "#/components/schemas/LookupPublisher"
+        cves:
+          type: array
+          items:
+            $ref: "#/components/schemas/Cve"
+      required:
+        - name
+        - version
+        - publisher
+        - cves
+    PeerConflict:
+      type: object
+      description: >-
+        A peer an added package names that the project holds outside the
+        range it accepts.
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+        peer:
+          type: string
+        range:
+          type: string
+          description: Printable characters only, at most 256
+        projectVersion:
+          type: string
+        accepting:
+          type: string
+          description: The newest accepted release that takes the project's version; absent when none does
+        needed:
+          type: string
+          description: The newest accepted peer version in the range; absent when none is
+        moves:
+          type: array
+          description: The peer and the project's dependencies that move with it to needed
+          items:
+            $ref: "#/components/schemas/Pin"
+      required:
+        - dependency
+        - version
+        - peer
+        - range
+        - projectVersion
+    MissingPeer:
+      type: object
+      description: A peer that added packages name and the project lacks.
+      properties:
+        peer:
+          type: string
+        range:
+          type: string
+        version:
+          type: string
+          description: The newest accepted version in the range; absent when none is
+        askedBy:
+          type: array
+          items:
+            type: string
+      required:
+        - peer
+        - range
+        - askedBy
+    LookupTree:
+      type: object
+      description: >-
+        What the package brings to the project's set, or alone: absent when
+        pnpm, uv or the CVE database is not ready, when the resolve, a
+        packument or the scan fails, or when the tree does not resolve
+        within the lookup's time.
+      properties:
+        total:
+          type: integer
+          description: The packages it pulls in
+        hidden:
+          type: array
+          description: Those the project's latest crossing does not hold, the first 200 with their date and publisher
+          items:
+            $ref: "#/components/schemas/AddedPackage"
+        cves:
+          type: array
+          description: At most 500
+          items:
+            $ref: "#/components/schemas/Cve"
+        cveDatabase:
+          type: string
+          format: date-time
+        peers:
+          type: array
+          items:
+            $ref: "#/components/schemas/PeerConflict"
+        missing:
+          type: array
+          items:
+            $ref: "#/components/schemas/MissingPeer"
+      required:
+        - total
+        - hidden
+        - cves
+        - cveDatabase
+        - peers
+        - missing
+    AddResult:
+      type: object
+      description: >-
+        What an add's analysis found. Absent from an update and from every
+        analysis written before adds.
+      properties:
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/AddedPackage"
+        peers:
+          type: array
+          description: The peer conflicts no accepted release resolves
+          items:
+            $ref: "#/components/schemas/PeerConflict"
+        unchanged:
+          type: integer
+          description: The packages of the set the add leaves as they were
+      required:
+        - packages
+        - peers
+        - unchanged
+    LookupPublisher:
+      type: object
+      description: >-
+        For npm, the account the registry names as the version's publisher;
+        for pip, the repository the index's PEP 740 provenance names, as the
+        index says it, with no attestation checked by sealift. no-attestation
+        means the index serves provenance and holds none for the file;
+        not-available means the source did not answer for this fact.
+      properties:
+        state:
+          type: string
+          enum:
+            - named
+            - no-attestation
+            - not-available
+        name:
+          type: string
+          description: Printable characters only, at most 100 and three dots; present when named
+      required:
+        - state
+    LookupLicence:
+      type: object
+      description: >-
+        The licence as the registry states it (npm's license field, the core
+        metadata's License-Expression, else License); not-stated when the
+        version states none, not-available when the source did not answer.
+      properties:
+        state:
+          type: string
+          enum:
+            - stated
+            - not-stated
+            - not-available
+        expression:
+          type: string
+          description: Printable characters only, at most 200 and three dots; present when stated
+      required:
+        - state
     Problem:
       type: object
       description: RFC 9457 Problem Details for HTTP APIs
@@ -830,6 +1236,13 @@ components:
           $ref: "#/components/schemas/ReviewRule"
         yanked:
           $ref: "#/components/schemas/ReviewRule"
+        peerMismatch:
+          allOf:
+            - $ref: "#/components/schemas/ReviewRule"
+          description: >
+            What an add needs when a package it brings names a peer range
+            that excludes the project's version. Absent from an instance
+            older than adds.
       required:
         - proposeOtherMajors
         - majorJump
@@ -969,6 +1382,8 @@ components:
           format: date-time
         result:
           $ref: "#/components/schemas/AnalysisResult"
+        add:
+          $ref: "#/components/schemas/AddDoc"
         trivyVersion:
           type: string
           description: Trivy version the analysis used, absent when it did not record one
@@ -1028,6 +1443,11 @@ components:
             The package and version Trivy found it in, as name@version.
             Absent from an analysis written before it was kept.
           example: express@4.17.1
+        fixPublished:
+          type: boolean
+          description: >-
+            Whether the registry or the index publishes a version fixedIn
+            names; absent when not read, and outside a lookup's tree
         fixedIn:
           type: string
           description: >-
@@ -1137,6 +1557,8 @@ components:
       type: object
       description: What an analysis writes to candidates.json and ranking.json
       properties:
+        add:
+          $ref: "#/components/schemas/AddResult"
         target:
           $ref: "#/components/schemas/Target"
         before:
@@ -1230,6 +1652,8 @@ components:
         field an analysis from 0.7.0 lacks is absent from its answer, never
         read as empty or false.
       properties:
+        add:
+          $ref: "#/components/schemas/AddResult"
         target:
           $ref: "#/components/schemas/PipTarget"
         files:
@@ -1556,7 +1980,7 @@ components:
         includeProject:
           type: boolean
           default: false
-          description: Add the current project tree to an npm export. A pip export ignores it.
+          description: Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
         reasons:
           type: array
           description: >
@@ -1576,9 +2000,11 @@ components:
     Reason:
       type: object
       description: >
-        Why a selection takes a jump, keeps a CVE that no version fixes, or
-        carries a yanked release. `yanked` is for a pip export only: an npm
-        export refuses it.
+        Why a selection takes a jump, keeps a CVE that no version fixes,
+        carries a yanked release, or keeps a package the add brings or
+        moves whose peer range excludes the project's version. `yanked` is
+        for a pip export only: an npm export refuses it. `peer-mismatch` is
+        for an npm add only and names one package the add brings or moves.
       properties:
         kind:
           type: string
@@ -1586,6 +2012,7 @@ components:
             - major-jump
             - cve-without-fix
             - yanked
+            - peer-mismatch
         dependencies:
           type: array
           minItems: 1

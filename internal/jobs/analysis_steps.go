@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/MorganKryze/sealift/npm"
@@ -26,7 +27,25 @@ func (r *run) stepValidate() (npm.Manifest, error) {
 		if perr != nil {
 			return fmt.Errorf("parse package.json: %w", perr)
 		}
-		if problems := m.Validate(); len(problems) > 0 {
+		if r.a.Add == nil {
+			// An update starts from the project's set: the stored file
+			// with what its adds brought and moved.
+			set, serr := projectPinsOf(r.a.Store, r.a.Project)
+			if serr != nil {
+				return serr
+			}
+			m.Dependencies = withVersions(m, set.Versions).Dependencies
+			for _, w := range set.warnings() {
+				r.warn(w)
+			}
+		}
+		problems := m.Validate()
+		if r.a.Add != nil {
+			// An add brings its own packages: a set with none is the
+			// empty one an add with no project starts from.
+			problems = slices.DeleteFunc(problems, func(p npm.Problem) bool { return p.Field == "dependencies" && p.Name == "" })
+		}
+		if len(problems) > 0 {
 			for _, p := range problems {
 				r.log(formatProblem(p))
 			}
