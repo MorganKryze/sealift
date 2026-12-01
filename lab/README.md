@@ -257,7 +257,7 @@ Both adds start from **Add** on the connected side and end with a sealed archive
 2. Add to a project with a peer conflict. Create a project whose `package.json` holds `react` and `react-dom` 19.1.0, choose **Add to a project**, pick it and type `use-sync-external-store@1.2.2`, whose peer range stops at react 18. Check states the conflict with react 19.1.0. At Review, press **Decide**, then **Carry**, type a reason and record it; **Seal** opens. The sealed `manifest.json` holds the conflict in `review.peers`, with its range, the project's version and the reason.
 3. Import both. Upload each archive into alice's folder as step 3 of Cross the gap says and import it through the gateway; each import ends complete. Then import copies of both with the previous release's `sealift import` (`ghcr.io/morgankryze/sealift:0.8.0`) against a scratch hosted repository; each exits 0. Sign in as `bob` and open the second import's report: **Packages added** lists the package and the peer conflict quotes the signed reason. The month's **Audit** counts the peer conflict, and its CSV line holds the same reason.
 
-This ran on commit 184b1cd with `SEALIFT_IMAGE=sealift:dev`. A package whose peers name both react and react-dom could not be sealed from the screens on that commit: carry such a conflict through the API until the web sends one reason per package.
+This ran on commit 184b1cd with `SEALIFT_IMAGE=sealift:dev`. The later fixes to the add's Review are covered by the tests and the browser gate, not by a second lab run.
 
 ## Check a gateway that forwards another header
 

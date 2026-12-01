@@ -82,16 +82,16 @@ An add with no project shows no before figure and no unchanged group.
 | --- | --- |
 | A peer conflict | `1 peer conflict in the packages added`: the package and version, its peer range, the project's version, then either `use-sync-external-store 1.4.0 accepts react 19.1.0.` or `No use-sync-external-store release accepts react 19.1.0.` With Reason missing, **Remove** and **Decide** |
 | A known CVE with no fixed version | As in an update: Reason missing and **Decide** |
-| A yanked pip release | As in an update |
-| A major jump the conflict's choice made | As in an update |
+| A major jump, such as one the conflict's choice made | In a band of releases that need a reason, the fact, such as `react 18.3.1 to 19.2.0 leaves its major line.`, with Reason missing and **Decide** |
+| A yanked pip release | In the same band, such as `xlsx 0.18.5 is yanked.`, with Reason missing and **Decide** |
 
-A package with several peers in conflict, such as react and react-dom, takes one reason. **Decide** opens the panel with the peer dependency, the newest version and the publisher, then **Carry** with a reason or **Leave out**; the reason is signed with the archive and read at import. The row then reads Reason recorded. Review asks reasons only for what the add brings: a conflict or a CVE the project already held before the add asks none.
+A package with several peers in conflict, such as react and react-dom, takes one reason. **Decide** opens the panel with the peer dependency, the newest version and the publisher, then **Carry** with a reason or **Leave out**; the reason is signed with the archive and read at import. The row then reads Reason recorded. Review asks the instance which reasons the add needs, through the same rules the export applies, and asks those alone: a conflict or a CVE the project already held before the add asks none. A reason the instance finds wrong shows under Reasons to fix.
 
 Removing or leaving out a package takes it, and every hidden dependency only it brings, out of the add, and every figure follows.
 
 ### Refused
 
-Where the policy sets a rule to `refuse`, the item shows in a red Refused band with the fact alone, such as `No xlsx release on npm fixes these two.`, and one exit, **Remove xlsx**. A pip package, which Review cannot remove, reads Take xlsx out at Check, with **Back to Check**. [Settings](settings.md#review-rules) lists the rules, `review.peerMismatch` among them.
+Where the policy sets a rule to `refuse`, the item shows in a red Refused band with the instance's own words, such as `xlsx 0.18.5 keeps CVE-2023-30533 and CVE-2024-22363, which no version fixes, and cannot cross.`, and one exit, **Remove xlsx**. A pip package, which Review cannot remove, reads Take xlsx out at Check, with **Back to Check**. [Settings](settings.md#review-rules) lists the rules, `review.peerMismatch` among them.
 
 ### Seal
 
@@ -109,4 +109,4 @@ The import of an add's archive reads as an update's. Its report lists `Packages 
 
 ## Checked in the lab
 
-On commit 184b1cd, the lab added `zod` alone and `use-sync-external-store@1.2.2` to a react 19 project with its peer conflict carried, sealed both, and imported both complete with this branch's importer and with the 0.8.0 importer; the report and the audit showed the added packages and the reason as signed. That run sealed a package whose conflicts named both react and react-dom only through the API: the screens sent one reason per peer, which the server refused. The next commits send one reason per package. [The lab](../lab/README.md) gives the steps.
+On commit 184b1cd, the lab added `zod` alone and `use-sync-external-store@1.2.2` to a react 19 project with its peer conflict carried, sealed both, and imported both complete with this branch's importer and with the 0.8.0 importer; the report and the audit showed the added packages and the reason as signed. The later fixes, one reason per package for several peers in conflict and Review asking the instance which reasons it needs, are covered by the tests and the browser gate, not by a second lab run. [The lab](../lab/README.md) gives the steps.

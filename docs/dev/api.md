@@ -155,6 +155,7 @@ A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
 | Route | Purpose |
 | --- | --- |
 | `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, or when a tool the export needs is not ready (`tools-missing`). |
+| `POST /api/projects/{projectId}/analyses/{analysisId}/review-check` | What the export would say of the same body, without queueing or writing anything, below. |
 | `GET /api/projects/{projectId}/exports/{exportId}` | The export: state, steps, failure, and once done its files. |
 | `DELETE /api/projects/{projectId}/exports/{exportId}` | Delete the export and its files. |
 | `POST /api/projects/{projectId}/exports/{exportId}/cancel` | Cancel the export, running or queued. |
@@ -207,6 +208,10 @@ The server checks the reasons after the selection, whatever the client sends. A 
 ```
 
 A done export signs the reasons into the `review` of `manifest.json`. [Archive format](archive-format.md#the-review) describes it.
+
+### Checking a request before the export
+
+`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404. The add's Review sends exactly the reasons `needs` lists.
 
 ### pip exports
 
@@ -284,7 +289,7 @@ A done pip export signs the reasons into the `review` of `manifest.json`. [Archi
 | `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `ephemeral` and `idleMinutes`. |
 | `GET /api/instance/logo` | The logo the policy file names, as read at start, with its type. 404 when the policy names none. |
 
-`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `policy` and `brand` the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
+`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
 
 <!-- run -->
 <!-- expect: "ready":true -->
