@@ -145,7 +145,7 @@ The counts in this example are made up. Each count vector holds the number of CV
 
 ### Named and hidden packages
 
-An add's `added` holds two kinds of entry. A named package is one the add names: it has no `via`. The add lists it even when the project already resolved it at that version through another package, since the add pins it. A hidden package is one a named package or a move pulls in: it always has a `via`, and the export never signs it as named.
+An add's `added` holds two kinds of entry. A named package is one the add names: it has no `via`. The add lists it even when the project already resolved it at that version through another package, since the add pins it. A hidden package is one a named package or a move pulls in: it always has a `via`, and the export never signs it as named. A package the project held at another version, which the add moves, is a hidden package too. The archive ships every package `added` holds, and the export fails before it signs one the archive lacks.
 
 The `via` of a hidden package is set by these rules:
 
@@ -301,7 +301,7 @@ The audit reads `kept` and never `review.json`, so a month of imports costs one 
 | File | Format | Content |
 | --- | --- | --- |
 | `summary.md` | Markdown | Analysis date, Trivy and database versions, target; CVE counts for the whole project before, for the project once the selection applies (estimated from the analysis' per-dependency scans), and for the packages in the archive; the updated dependencies; the remaining critical and high CVEs; the non-blocking signals on the selected versions; the archive's size, sha256 and package count |
-| `findings.csv` | CSV with a header | One row per CVE and package: `dependency`, `current_version`, `selected_version`, `package`, `package_version`, `vulnerability_id`, `severity`, `status` (`fixed`, `remaining` or `introduced`), `fixed_version`, `title`. An add compares each selected version with the project's lockfile and scan from before the add: `current_version` is what the project held, empty for a package it lacked |
+| `findings.csv` | CSV with a header | One row per CVE and package: `dependency`, `current_version`, `selected_version`, `package`, `package_version`, `vulnerability_id`, `severity`, `status` (`fixed`, `remaining` or `introduced`), `fixed_version`, `title`. An add compares each selected version with the project's lockfile and scan from before the add, limited to the names that version's tree holds and the dependency it moves: `current_version` is what the project held, empty for a package it lacked |
 | `report.cdx.json` | CycloneDX JSON | The SBOM of the exported packages, from Trivy |
 | `report.trivy.json` | Trivy JSON, schema 2 | Trivy's scan of the exported packages |
 
