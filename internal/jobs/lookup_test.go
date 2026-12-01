@@ -32,17 +32,22 @@ type npmVersion struct {
 
 // fakeRegistry serves one packument per name and counts the requests.
 // A name it does not hold answers 404. hold, when set, runs before each
-// answer.
+// answer; status, when set, is the answer.
 type fakeRegistry struct {
 	packages map[string]map[string]npmVersion
 	hits     atomic.Int32
 	hold     func(r *http.Request)
+	status   int
 }
 
 func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.hits.Add(1)
 	if f.hold != nil {
 		f.hold(r)
+	}
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/")
 	versions, ok := f.packages[name]
@@ -71,9 +76,12 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // pipFile is one file of a fake index's page, with the provenance the
 // index serves for it: provenance "" leaves the key out, "null" sets it
-// to null, anything else is served at the file's provenance address.
+// to null, anything else is the repository served at the file's
+// provenance address. key, when set, is the page's provenance value as
+// raw JSON; answer, when set, is the provenance answer.
 type pipFile struct {
 	name, upload, provenance, metadata string
+	key, answer                        string
 }
 
 // fakeIndex serves the simple page of "demo", each file's core metadata
@@ -93,9 +101,11 @@ func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var entries []string
 		for _, file := range f.files {
 			e := fmt.Sprintf(`{"filename":%q,"url":"/files/%s","hashes":{"sha256":"%s"},"upload-time":%q`, file.name, file.name, strings.Repeat("a", 64), file.upload)
-			switch file.provenance {
-			case "":
-			case "null":
+			switch {
+			case file.key != "":
+				e += `,"provenance":` + file.key
+			case file.provenance == "":
+			case file.provenance == "null":
 				e += `,"provenance":null`
 			default:
 				e += fmt.Sprintf(`,"provenance":"/provenance/%s"`, file.name)
@@ -118,7 +128,11 @@ func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		name := strings.TrimPrefix(r.URL.Path, "/provenance/")
 		for _, file := range f.files {
-			if file.name == name {
+			switch {
+			case file.name != name:
+			case file.answer != "":
+				fmt.Fprint(w, file.answer)
+			default:
 				fmt.Fprintf(w, `{"version":1,"attestation_bundles":[{"publisher":{"kind":"GitHub","repository":%q},"attestations":[]}]}`, file.provenance)
 			}
 		}
@@ -170,6 +184,41 @@ func lookup(t *testing.T, svc *Service, req LookupRequest) Lookup {
 		t.Fatalf("Lookup(%+v): %v", req, err)
 	}
 	return got
+}
+
+// lookupWithin is lookup for a test whose lookup must answer within 10
+// seconds, so a lookup that waits with no bound fails the test instead of
+// holding it.
+func lookupWithin(t *testing.T, svc *Service, req LookupRequest) Lookup {
+	const d = 10 * time.Second
+	t.Helper()
+	done := make(chan Lookup, 1)
+	go func() {
+		got, _ := svc.Lookup(context.Background(), req)
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(d):
+		t.Fatalf("Lookup(%+v) still waits after %s", req, d)
+		return Lookup{}
+	}
+}
+
+// holdSlots sets the resolve parallelism to 1 and takes the one slot
+// until the test ends.
+func holdSlots(t *testing.T, svc *Service, st *store.Store) {
+	t.Helper()
+	set := st.Settings()
+	set.ResolveParallelism = 1
+	if err := st.UseSettings(set); err != nil {
+		t.Fatalf("UseSettings: %v", err)
+	}
+	if err := svc.lookups.acquire(context.Background(), 1); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	t.Cleanup(svc.lookups.release)
 }
 
 func TestLookupTakesTheNewestVersionAtLeastTheMinimumReleaseAgeOld(t *testing.T) {
@@ -363,6 +412,62 @@ func TestLookupSaysNotAvailableWhenTheIndexDoesNotAnswerNeverNoAttestation(t *te
 	got = lookup(t, down, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
 	if got.State != LookupNotAvailable || got.Publisher.State != "not-available" || got.Licence.State != "not-available" {
 		t.Errorf("an index that does not answer = %+v, want every fact not-available", got)
+	}
+}
+
+func TestLookupLogsWhyAReadGaveNoAnswerByKindWithoutItsAddress(t *testing.T) {
+	logged := captureWarnings(t)
+	wheel := func(f pipFile) []pipFile {
+		f.name, f.upload = "demo-1.0-py3-none-any.whl", "2026-01-01T00:00:00Z"
+		return []pipFile{f}
+	}
+	tests := []struct {
+		name  string
+		index *fakeIndex
+		limit time.Duration
+		want  string
+	}{
+		{"a provenance address off the index's host", &fakeIndex{files: wheel(pipFile{key: `"http://127.0.0.1:1/provenance/demo"`})}, 0, "step=provenance kind=address-refused"},
+		{"a provenance status", &fakeIndex{provenanceStatus: http.StatusServiceUnavailable, files: wheel(pipFile{provenance: "octo/demo"})}, 0, "step=provenance kind=status code=503"},
+		{"a provenance over its bound", &fakeIndex{files: wheel(pipFile{provenance: "octo/demo", answer: strings.Repeat(" ", 2<<20)})}, 0, "step=provenance kind=too-large"},
+		{"a provenance past the time", &fakeIndex{holdProvenance: true, files: wheel(pipFile{provenance: "octo/demo"})}, 500 * time.Millisecond, "step=provenance kind=timeout"},
+		{"a core metadata answer that is not one", &fakeIndex{files: wheel(pipFile{provenance: "null", metadata: "<html></html>\n"})}, 0, "step=metadata kind=unreadable"},
+	}
+	for _, tt := range tests {
+		svc, _ := newLookupService(t, nil, tt.index)
+		svc.lookupLimit = tt.limit
+		lookupWithin(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+		if want := "ecosystem=pip name=demo " + tt.want; !strings.Contains(logged(), want) {
+			t.Errorf("%s: the log holds no %q:\n%s", tt.name, want, logged())
+		}
+	}
+
+	down, _ := newLookupService(t, nil, nil)
+	down.SetPip(nil, &pip.Client{Index: unroutable + "/simple"})
+	lookupWithin(t, down, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if want := "ecosystem=pip name=demo step=page kind=unreachable"; !strings.Contains(logged(), want) {
+		t.Errorf("an index that does not answer: the log holds no %q:\n%s", want, logged())
+	}
+
+	reg := &fakeRegistry{status: http.StatusInternalServerError}
+	svc, st := newLookupService(t, reg, nil)
+	svc.reg.Registry = strings.Replace(svc.reg.Registry, "http://", "http://alice:s3cret@", 1)
+	lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if want := "ecosystem=npm name=zod step=packument kind=status code=500"; !strings.Contains(logged(), want) {
+		t.Errorf("a registry status: the log holds no %q:\n%s", want, logged())
+	}
+
+	holdSlots(t, svc, st)
+	svc.lookupLimit = 100 * time.Millisecond
+	lookupWithin(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if want := "ecosystem=npm name=zod step=slot kind=timeout"; !strings.Contains(logged(), want) {
+		t.Errorf("a slot wait past the time: the log holds no %q:\n%s", want, logged())
+	}
+
+	for _, secret := range []string{"s3cret", "alice", "127.0.0.1", "http"} {
+		if strings.Contains(logged(), secret) {
+			t.Errorf("the log holds %q:\n%s", secret, logged())
+		}
 	}
 }
 

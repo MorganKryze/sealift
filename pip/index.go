@@ -33,6 +33,20 @@ var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // ErrNotFound reports that the index does not know the project.
 var ErrNotFound = errors.New("pip: not found on the index")
 
+// ErrRefused reports an address, or a redirect to one, that the client
+// does not request.
+var ErrRefused = errors.New("pip: refused")
+
+// ErrTooLarge reports an answer over its bound in bytes.
+var ErrTooLarge = errors.New("pip: the index's answer is larger than its bound")
+
+// StatusError is an index answer other than 200 or 404.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("pip: the index answered status %d", e.Code)
+}
+
 // IndexFile is one file of a release as the index lists it.
 type IndexFile struct {
 	Filename, URL, Sha256 string // URL is absolute, http or https
@@ -249,7 +263,7 @@ func (c *Client) Licence(ctx context.Context, f IndexFile) (string, error) {
 		return "", fmt.Errorf("pip: %s has an unreadable url", f.Filename)
 	}
 	if why := urlRefusal(u); why != "" {
-		return "", fmt.Errorf("pip: the core metadata of %s has a url that %s", f.Filename, why)
+		return "", fmt.Errorf("%w: the core metadata of %s has a url that %s", ErrRefused, f.Filename, why)
 	}
 	body, err := c.fetch(ctx, u.String(), "*/*", "", maxMetadataBytes, urlRefusal)
 	if err != nil {
@@ -327,7 +341,7 @@ func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attes
 		return "", false, fmt.Errorf("pip: the provenance of %s has an unreadable url", f.Filename)
 	}
 	if why := onIndex(u); why != "" {
-		return "", false, fmt.Errorf("pip: the provenance of %s has a url that %s", f.Filename, why)
+		return "", false, fmt.Errorf("%w: the provenance of %s has a url that %s", ErrRefused, f.Filename, why)
 	}
 	body, err := c.fetch(ctx, u.String(), "application/vnd.pypi.integrity.v1+json, application/json", "", maxProvenanceBytes, onIndex)
 	if err != nil {
@@ -364,14 +378,8 @@ func readYanked(raw json.RawMessage) (bool, string) {
 }
 
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
-	body, err := c.fetch(ctx, u, simpleJSON, simpleJSON, maxPageBytes, nil)
-	if errors.Is(err, errTooLarge) {
-		return nil, errors.New("pip: the index page is larger than 32 MiB")
-	}
-	return body, err
+	return c.fetch(ctx, u, simpleJSON, simpleJSON, maxPageBytes, nil)
 }
-
-var errTooLarge = errors.New("pip: the answer is larger than its bound")
 
 // fetch reads u within limit bytes and requestTimeout. wantType, when
 // set, is the only media type it accepts. redirect, when set, says why a
@@ -394,7 +402,7 @@ func (c *Client) fetch(ctx context.Context, u, accept, wantType string, limit in
 				return errors.New("more than 10 redirects")
 			}
 			if why := redirect(req.URL); why != "" {
-				return fmt.Errorf("a redirect to a url that %s", why)
+				return fmt.Errorf("%w: a redirect to a url that %s", ErrRefused, why)
 			}
 			return nil
 		}
@@ -408,7 +416,7 @@ func (c *Client) fetch(ctx context.Context, u, accept, wantType string, limit in
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrNotFound
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("pip: the index answered status %d", resp.StatusCode)
+		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); wantType != "" && mt != wantType {
 		return nil, fmt.Errorf("pip: the index answered %q, not the JSON simple API", mt)
@@ -418,7 +426,7 @@ func (c *Client) fetch(ctx context.Context, u, accept, wantType string, limit in
 		return nil, fmt.Errorf("pip: reading the index's answer: %w", err)
 	}
 	if int64(len(body)) > limit {
-		return nil, errTooLarge
+		return nil, fmt.Errorf("%w of %d MiB", ErrTooLarge, limit>>20)
 	}
 	return body, nil
 }

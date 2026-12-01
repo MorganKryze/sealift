@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -152,7 +154,8 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	if s.lookups.acquire(ctx, s.store.Settings().ResolveParallelism) != nil {
+	if err := s.lookups.acquire(ctx, s.store.Settings().ResolveParallelism); err != nil {
+		logNoAnswer(req, "slot", err)
 		return out, nil
 	}
 	defer s.lookups.release()
@@ -197,6 +200,7 @@ func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, cut time.Tim
 		return
 	}
 	if err != nil {
+		logNoAnswer(req, "packument", err)
 		return
 	}
 	versions := make([]string, 0, len(p.Versions))
@@ -227,6 +231,7 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 		return
 	}
 	if err != nil {
+		logNoAnswer(req, "page", err)
 		return
 	}
 	named, exists := "", false
@@ -258,20 +263,60 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 	}
 	chosen := files[out.Version]
 	slices.SortStableFunc(chosen, func(a, b pip.IndexFile) int { return boolOrder(isWheel(b), isWheel(a)) })
-	if repo, attested, err := index.Publisher(ctx, chosen[0]); err == nil {
-		out.Publisher = Publisher{State: "no-attestation"}
-		if attested {
+	// A page with no provenance key, or no core metadata key, leaves its
+	// fact not available with no request: the index's own choice.
+	if chosen[0].ProvenanceKey {
+		repo, attested, err := index.Publisher(ctx, chosen[0])
+		switch {
+		case err != nil:
+			logNoAnswer(req, "provenance", err)
+		case attested:
 			out.Publisher = Publisher{State: "named", Name: cleanText(repo, publisherLimit)}
+		default:
+			out.Publisher = Publisher{State: "no-attestation"}
 		}
 	}
 	for _, f := range chosen {
 		if f.Metadata {
-			if licence, err := index.Licence(ctx, f); err == nil {
+			licence, err := index.Licence(ctx, f)
+			if err != nil {
+				logNoAnswer(req, "metadata", err)
+			} else {
 				out.Licence = statedLicence(licence)
 			}
 			break
 		}
 	}
+}
+
+// logNoAnswer records why a step of a lookup gave no answer, by kind. It
+// never logs the error itself, whose address may carry credentials. A
+// lookup its caller left is not recorded.
+func logNoAnswer(req LookupRequest, step string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	attrs := []any{"ecosystem", string(req.Ecosystem), "name", req.Name, "step", step}
+	var pipStatus *pip.StatusError
+	var npmStatus *npm.StatusError
+	var urlErr *url.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		attrs = append(attrs, "kind", "timeout")
+	case errors.Is(err, pip.ErrRefused):
+		attrs = append(attrs, "kind", "address-refused")
+	case errors.Is(err, pip.ErrTooLarge), errors.Is(err, npm.ErrTooLarge):
+		attrs = append(attrs, "kind", "too-large")
+	case errors.As(err, &pipStatus):
+		attrs = append(attrs, "kind", "status", "code", pipStatus.Code)
+	case errors.As(err, &npmStatus):
+		attrs = append(attrs, "kind", "status", "code", npmStatus.Code)
+	case errors.As(err, &urlErr):
+		attrs = append(attrs, "kind", "unreachable")
+	default:
+		attrs = append(attrs, "kind", "unreadable")
+	}
+	slog.Warn("jobs: a lookup step gave no answer", attrs...)
 }
 
 // settle sets the state, the version, its date, the accepted version and
