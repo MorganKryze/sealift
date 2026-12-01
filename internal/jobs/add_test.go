@@ -1736,11 +1736,28 @@ func TestSetTakesThePackagesTheSignedReviewListsNotAPackageAnotherTreeShips(t *t
 // bytes and the manifest the import reads.
 func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.Manifest) {
 	t.Helper()
+	exp, exportDir := addExport(t, selection)
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	data := readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz"))
+	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, m
+}
+
+// addExport builds an add's export: zod, and stray that only the
+// combined resolve places, via zod; chalk with ansi-styles; react's move.
+func addExport(t *testing.T, selection map[string][]string) (*Export, string) {
+	t.Helper()
 	h := newTestHarness(t)
 	h.extra = map[string][]byte{}
 	pkgs := map[string][]npm.LockPackage{}
 	for _, c := range []struct{ dep, name, version string }{
 		{"zod@3.23.8", "zod", "3.23.8"}, {"chalk@5.3.0", "chalk", "5.3.0"}, {"chalk@5.3.0", "ansi-styles", "6.2.1"}, {"react@19.0.0", "react", "19.0.0"},
+		{"combined", "stray", "1.0.0"},
 	} {
 		body := makeTarball(t, tarFile{"package/package.json", fmt.Sprintf(`{"name":%q,"version":%q}`, c.name, c.version)})
 		h.extra[fmt.Sprintf("/%s/-/%s-%s.tgz", c.name, c.name, c.version)] = body
@@ -1753,6 +1770,10 @@ func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.
 		t.Fatal(err)
 	}
 	for dep, list := range pkgs {
+		if dep == "combined" {
+			writeLockfile(t, filepath.Join(analysisDir, "combined", "pnpm-lock.yaml"), slices.Concat(pkgs["zod@3.23.8"], pkgs["chalk@5.3.0"], list)...)
+			continue
+		}
 		writeLockfile(t, filepath.Join(analysisDir, "candidates", dep, "pnpm-lock.yaml"), list...)
 	}
 	candidate := func(name, current, version string) DependencyResult {
@@ -1767,21 +1788,25 @@ func addExportRun(t *testing.T, selection map[string][]string) ([]byte, archive.
 		Dependencies: []DependencyResult{candidate("zod", "", "3.23.8"), candidate("chalk", "", "5.3.0"), react},
 		Add: &AddResult{Packages: []AddedPackage{
 			{Name: "zod", Version: "3.23.8"}, {Name: "chalk", Version: "5.3.0"}, {Name: "ansi-styles", Version: "6.2.1", Via: "chalk"},
+			{Name: "stray", Version: "1.0.0", Via: "zod"},
 		}, Peers: []PeerConflict{}},
 	}
 	exp.Request = request(selection, jumpReason("drei needs react 19.", "react"))
 	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
 		t.Fatalf("CheckReasons = %q, want the add sealed", problems)
 	}
-	if err := exp.Run(context.Background(), noopEmit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	data := readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz"))
-	m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
-	if err != nil {
+	return exp, exportDir
+}
+
+func TestAddExportRefusesToSignAnAddedPackageItDoesNotShip(t *testing.T) {
+	exp, _ := addExport(t, map[string][]string{"zod": {"3.23.8"}, "react": {"19.0.0"}})
+	if err := os.Remove(filepath.Join(exp.Analysis.Dir, "combined", "pnpm-lock.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	return data, m
+	err := exp.Run(context.Background(), noopEmit)
+	if err == nil || !strings.Contains(err.Error(), "stray@1.0.0") {
+		t.Errorf("Run = %v, want stray@1.0.0 refused: the review signs it and the archive lacks it", err)
+	}
 }
 
 func TestAddExportPacksTheAddedTreesAndTheMovesAndNothingTheAddRemoved(t *testing.T) {
@@ -1793,11 +1818,11 @@ func TestAddExportPacksTheAddedTreesAndTheMovesAndNothingTheAddRemoved(t *testin
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"react-19.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
-		t.Errorf("archive holds %v, want %v: chalk and ansi-styles left with chalk", names, want)
+	if want := []string{"react-19.0.0.tgz", "stray-1.0.0.tgz", "zod-3.23.8.tgz"}; !slices.Equal(names, want) {
+		t.Errorf("archive holds %v, want %v: stray, which only the combined resolve places, with zod; chalk and ansi-styles left with chalk", names, want)
 	}
-	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) {
-		t.Errorf("review = %+v (%q), want zod alone in added", m.Review, m.ReviewProblem)
+	if want := []archive.ReviewAdded{{Name: "zod", Version: "3.23.8"}, {Name: "stray", Version: "1.0.0", Via: "zod"}}; m.Review == nil || !reflect.DeepEqual(m.Review.Added, want) {
+		t.Errorf("review = %+v (%q), want zod and stray alone in added", m.Review, m.ReviewProblem)
 	}
 }
 
@@ -1808,8 +1833,8 @@ func TestAddExportSealsTheSameAddTwiceToTheSameSHA256(t *testing.T) {
 	if sha256.Sum256(first) != sha256.Sum256(second) || m1.Archive.SHA256 != m2.Archive.SHA256 {
 		t.Errorf("two seals of the same add gave %s and %s", m1.Archive.SHA256, m2.Archive.SHA256)
 	}
-	if m1.Review == nil || len(m1.Review.Added) != 3 {
-		t.Errorf("review = %+v, want the three packages the add brings", m1.Review)
+	if m1.Review == nil || len(m1.Review.Added) != 4 {
+		t.Errorf("review = %+v, want the four packages the add brings", m1.Review)
 	}
 }
 

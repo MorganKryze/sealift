@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -261,6 +262,23 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 				return nil, err
 			}
 			add(lock)
+		}
+	}
+	if a := e.Analysis.Result.Add; a != nil {
+		// The combined resolve may place a package no probe holds; the
+		// review signs it, so the archive ships it.
+		path := filepath.Join(e.Analysis.Dir, "combined", "pnpm-lock.yaml")
+		if _, err := os.Lstat(path); err == nil {
+			lock, err := e.readLockfile(path)
+			if err != nil {
+				emitFailedStep(emit, "package-list", time.Since(start), err)
+				return nil, err
+			}
+			signed := map[string]bool{}
+			for _, p := range addedOf(a, e.Request.Selection) {
+				signed[p.Name+"@"+p.Version] = true
+			}
+			add(slices.DeleteFunc(lock, func(p npm.LockPackage) bool { return !signed[p.Key()] }))
 		}
 	}
 	if e.Request.IncludeProject {
@@ -723,6 +741,19 @@ func (e *Export) writeManifest(shipped []shippedPackage, arch report.ArchiveMani
 	review.CVEDatabase = cveDatabaseDay(status.TrivyDBDate)
 	if err := archive.CheckReview(review, archive.NPM); err != nil {
 		return fmt.Errorf("jobs: the import would keep the review out: %w", err)
+	}
+	ships := map[string]bool{}
+	for _, s := range shipped {
+		ships[s.Name+"@"+s.Version] = true
+	}
+	var unshipped []string
+	for _, a := range review.Added {
+		if key := a.Name + "@" + a.Version; !ships[key] {
+			unshipped = append(unshipped, key)
+		}
+	}
+	if len(unshipped) > 0 {
+		return fmt.Errorf("jobs: the review signs %s, which the archive does not ship", strings.Join(unshipped, ", "))
 	}
 	if e.Review.CVEWithoutFix == policy.Refuse {
 		if err := e.checkShippedWithoutFix(); err != nil {

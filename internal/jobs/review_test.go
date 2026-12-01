@@ -1449,7 +1449,7 @@ func signedAdd(t *testing.T, project string) (report.Manifest, []byte) {
 	exp.Project.Name = project
 	exp.Analysis.Result = addReviewResult()
 	exp.Request = bothAddedSelected()
-	if err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+	if err := exp.writeManifest(shippedAdded(exp), report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
 		t.Fatalf("writeManifest = %v, want the add's review signed", err)
 	}
 	data := readFile(t, filepath.Join(exportDir, "manifest.json"))
@@ -1495,4 +1495,14 @@ func TestReviewOfWritesNoListIntoAnUpdatesReview(t *testing.T) {
 	if strings.Contains(string(data), `"added"`) || strings.Contains(string(data), `"peers"`) {
 		t.Errorf("an update's review = %s, want no added and no peers key", data)
 	}
+}
+
+// shippedAdded is what an export of exp ships of the packages its review
+// signs as added, so writeManifest finds each one in the archive.
+func shippedAdded(exp *Export) []shippedPackage {
+	var out []shippedPackage
+	for _, a := range addedOf(exp.Analysis.Result.Add, exp.Request.Selection) {
+		out = append(out, shippedPackage{LockPackage: npm.LockPackage{Name: a.Name, Version: a.Version}})
+	}
+	return out
 }

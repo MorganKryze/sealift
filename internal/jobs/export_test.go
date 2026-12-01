@@ -2106,7 +2106,7 @@ func TestExportSignsTheReviewOfAnAddWithItsPeerReason(t *testing.T) {
 	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
 		t.Fatalf("CheckReasons = %v, want the add queued", problems)
 	}
-	if err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+	if err := exp.writeManifest(shippedAdded(exp), report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
 		t.Fatalf("writeManifest = %v, want the add's review signed", err)
 	}
 	var m report.Manifest
