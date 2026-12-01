@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
 ### Added
 
 - Each import has a report at its own address, `/reports/<importer>/<import id>`, which any signed-in user can open, read only: the packages in Nexus, the known CVEs before and after by severity, each CVE left and each major jump with its reason, the changes and the archive's integrity. The import's page, its retry and its cancel stay the importer's. [Importing](docs/importing.md#an-imports-report) describes it.
@@ -347,7 +349,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/MorganKryze/sealift/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MorganKryze/sealift/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/MorganKryze/sealift/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/MorganKryze/sealift/compare/v0.6.1...v0.6.2
