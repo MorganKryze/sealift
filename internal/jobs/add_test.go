@@ -808,3 +808,31 @@ func TestQueueAddWritesAddJSONWholeBeforeItSubmitsTheJob(t *testing.T) {
 		t.Fatalf("add.json at the submit = %+v, want zod whole", seen)
 	}
 }
+
+func TestQueueAddRefusesAMoveThatBreaksARuleWithTheRule(t *testing.T) {
+	f, p := reactShop(t)
+	many := make([]Pin, 51)
+	for i := range many {
+		many[i] = Pin{Name: fmt.Sprintf("dep%d", i), Version: "1.0.0"}
+	}
+	project := strings.Repeat("x", 300)
+	for _, c := range []struct {
+		req  AddRequest
+		want string
+	}{
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: many}, "an add moves at most 50 dependencies; this one moves 51"},
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"Bad Name", "1.0.0"}}}, "Bad Name: An npm name is at most 214 characters"},
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"react", "^19.0.0"}}}, "react: An npm version is exact"},
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"react", "19.0.0"}, {"react", "19.0.0"}}}, "react is named twice"},
+		{AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}, Moves: []Pin{{"idna", "3.7"}}}, "a pip add moves no dependency"},
+		{AddRequest{Ecosystem: store.NPM, ProjectID: project, Packages: zod()}, fmt.Sprintf("no project %q", cleanText(project, shownProjectID))},
+	} {
+		_, _, err := f.svc.QueueAdd(c.req)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("QueueAdd(moves %d) = %v, want %q", len(c.req.Moves), err, c.want)
+		}
+	}
+	if infos, _ := f.st.Analyses(p.ID); len(infos) != 1 {
+		t.Errorf("analyses = %d, want the crossing alone", len(infos))
+	}
+}
