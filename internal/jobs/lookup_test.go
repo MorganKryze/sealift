@@ -415,6 +415,25 @@ func TestLookupSaysNotAvailableWhenTheIndexDoesNotAnswerNeverNoAttestation(t *te
 	}
 }
 
+func TestLookupSaysNotAvailableForAProvenanceWithNoRepositoryOrAKeyThatIsNoAddress(t *testing.T) {
+	tests := []struct{ name, key, answer string }{
+		{"bundles that name no repository", "", `{"version":1,"attestation_bundles":[{"publisher":{"kind":"GitHub"},"attestations":[]}]}`},
+		{"no bundle", "", `{"version":1,"attestation_bundles":[]}`},
+		{"a number for the key", "42", ""},
+		{"an object for the key", `{"url":"/provenance/demo"}`, ""},
+		{"an empty address", `""`, ""},
+	}
+	for _, tt := range tests {
+		index := &fakeIndex{files: []pipFile{
+			{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", provenance: "octo/demo", key: tt.key, answer: tt.answer},
+		}}
+		svc, _ := newLookupService(t, nil, index)
+		if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.State != LookupFound || got.Publisher != (Publisher{State: "not-available"}) {
+			t.Errorf("%s = %s %+v, want found with the publisher not-available", tt.name, got.State, got.Publisher)
+		}
+	}
+}
+
 func TestLookupLogsWhyAReadGaveNoAnswerByKindWithoutItsAddress(t *testing.T) {
 	logged := captureWarnings(t)
 	wheel := func(f pipFile) []pipFile {
