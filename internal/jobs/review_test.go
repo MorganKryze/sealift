@@ -1080,6 +1080,27 @@ func TestCheckReasonsAsksAMajorJumpReasonForTheMoves(t *testing.T) {
 	})
 }
 
+func TestCheckReasonsAsksAReasonForACVEWithNoFixOnTheVersionAMoveTakes(t *testing.T) {
+	r := addReviewResult()
+	// A move is no entry of Add.Packages: the version it takes is new to
+	// the project all the same.
+	r.Dependencies = append(r.Dependencies, DependencyResult{
+		Name: "react", Current: "18.3.1", Vector: Vector{}, CVEs: []CVE{}, Jump: "19.1.0",
+		Candidates: []Candidate{{Version: "19.1.0", CVEs: []CVE{
+			{ID: "CVE-2025-2222", Severity: "MEDIUM", Package: "react@19.1.0", FixedIn: ""},
+		}}},
+	})
+	sel := map[string][]string{"react": {"19.1.0"}}
+	jump := jumpReason("We move to react 19.", "react")
+	reason := cveReason("No server rendering.", "react")
+	assertProblems(t, CheckReasons(r, request(sel, jump), askReasons()),
+		[]string{"react 19.1.0 keeps CVE-2025-2222, which no version fixes, and needs a reason"})
+	assertProblems(t, CheckReasons(r, request(sel, jump, reason), askReasons()), nil)
+	refuse := policy.Review{MajorJump: policy.AskReason, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.AskReason}
+	assertProblems(t, CheckReasons(r, request(sel, jump, reason), refuse),
+		[]string{"review.cveWithoutFix is refuse: react 19.1.0 keeps CVE-2025-2222, which no version fixes, and cannot cross"})
+}
+
 func TestCheckReasonsRefusesAPeerConflictUnderRefuseWhateverItsReasonWithTheFact(t *testing.T) {
 	r := addReviewResult()
 	sel := map[string][]string{"react-beautiful-dnd": {"13.1.1"}}
