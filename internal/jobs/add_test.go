@@ -481,25 +481,63 @@ func TestUpdateOfAPipProjectKeepsItsAddedPins(t *testing.T) {
 	}
 }
 
-func TestRetryOfAFailedAddQueuesTheAddAgainWithItsMoves(t *testing.T) {
-	f, p := reactShop(t)
-	add := Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}}
-	crossing(t, p, "20260402T100000Z", &add)
-	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", "20260402T100000Z", "status.json"), []byte(`{"state":"failed"}`), 0o664); err != nil {
+// stopped marks the crossing id of p as ended in state.
+func stopped(t *testing.T, p store.Project, id string, state store.State) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", id, "status.json"), []byte(`{"state":"`+string(state)+`"}`), 0o664); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRetryOfAStoppedAddQueuesTheAddAgainWithItsMoves(t *testing.T) {
+	for _, state := range []store.State{store.Failed, store.Cancelled, store.Interrupted} {
+		t.Run(string(state), func(t *testing.T) {
+			f, p := reactShop(t)
+			add := Add{Packages: zod(), Moves: []Pin{{"react", "19.0.0"}, {"react-dom", "19.0.0"}}}
+			crossing(t, p, "20260402T100000Z", &add)
+			stopped(t, p, "20260402T100000Z", state)
+			ended := f.ended()
+			queued, err := f.svc.RetryAnalysis(p.ID, "20260402T100000Z")
+			if err != nil {
+				t.Fatalf("RetryAnalysis: %v", err)
+			}
+			var got Add
+			if err := json.Unmarshal(queued.Add, &got); err != nil || !reflect.DeepEqual(got, add) {
+				t.Fatalf("queued add = %s, want %+v", queued.Add, add)
+			}
+			r := resultOf(t, f.wait(t, ended, p.ID, queued.ID))
+			if len(r.Add.Packages) == 0 || r.Add.Packages[0].Name != "zod" {
+				t.Fatalf("add = %+v, want zod brought again", r.Add)
+			}
+		})
+	}
+}
+
+func TestRetryOfAStoppedUpdateQueuesAnUpdateWhenTheNewestIsAStoppedAdd(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", nil)
+	stopped(t, p, "20260402T100000Z", store.Failed)
+	crossing(t, p, "20260403T100000Z", &Add{Packages: zod()})
+	stopped(t, p, "20260403T100000Z", store.Cancelled)
 	ended := f.ended()
-	queued, err := f.svc.QueueAnalysis(p.ID)
+	queued, err := f.svc.RetryAnalysis(p.ID, "20260402T100000Z")
 	if err != nil {
-		t.Fatalf("QueueAnalysis: %v", err)
+		t.Fatalf("RetryAnalysis: %v", err)
 	}
-	var got Add
-	if err := json.Unmarshal(queued.Add, &got); err != nil || !reflect.DeepEqual(got, add) {
-		t.Fatalf("queued add = %s, want %+v", queued.Add, add)
+	if queued.Add != nil {
+		t.Fatalf("queued add = %s, want an update", queued.Add)
 	}
-	r := resultOf(t, f.wait(t, ended, p.ID, queued.ID))
-	if len(r.Add.Packages) == 0 || r.Add.Packages[0].Name != "zod" {
-		t.Fatalf("add = %+v, want zod brought again", r.Add)
+	if info := f.wait(t, ended, p.ID, queued.ID); info.Add != nil {
+		t.Fatalf("ran add %s, want an update", info.Add)
+	}
+}
+
+func TestAFailedAddLeavesAnAnalysisRequestAnUpdate(t *testing.T) {
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
+	stopped(t, p, "20260402T100000Z", store.Failed)
+	if info := updateOf(t, f, p); info.State != store.Done || info.Add != nil {
+		t.Fatalf("analysis = %s, add %s (%+v), want a done update", info.State, info.Add, info.Failure)
 	}
 }
 

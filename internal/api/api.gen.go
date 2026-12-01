@@ -1141,6 +1141,12 @@ type CreateProjectMultipartBody struct {
 	Requirements *[]openapi_types.File `json:"requirements,omitempty"`
 }
 
+// QueueAnalysisParams defines parameters for QueueAnalysis.
+type QueueAnalysisParams struct {
+	// Retry Id of the analysis this one retries.
+	Retry *string `form:"retry,omitempty" json:"retry,omitempty"`
+}
+
 // QueueAddJSONRequestBody defines body for QueueAdd for application/json ContentType.
 type QueueAddJSONRequestBody = AddRequest
 
@@ -1327,7 +1333,7 @@ type ServerInterface interface {
 	GetProject(w http.ResponseWriter, r *http.Request, projectId ProjectId)
 	// QueueAnalysis Queue an analysis for the project
 	// (POST /projects/{projectId}/analyses)
-	QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId)
+	QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, params QueueAnalysisParams)
 	// DeleteAnalysis Delete an analysis
 	// (DELETE /projects/{projectId}/analyses/{analysisId})
 	DeleteAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
@@ -1562,8 +1568,24 @@ func (siw *ServerInterfaceWrapper) QueueAnalysis(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params QueueAnalysisParams
+
+	// ------------- Optional query parameter "retry" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "retry", r.URL.Query(), &params.Retry, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "retry"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "retry", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.QueueAnalysis(w, r, projectId)
+		siw.Handler.QueueAnalysis(w, r, projectId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2552,6 +2574,7 @@ func (response GetProjectdefaultApplicationProblemPlusJSONResponse) VisitGetProj
 
 type QueueAnalysisRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
+	Params    QueueAnalysisParams
 }
 
 type QueueAnalysisResponseObject interface {
@@ -3453,10 +3476,11 @@ func (sh *strictHandler) GetProject(w http.ResponseWriter, r *http.Request, proj
 }
 
 // QueueAnalysis operation middleware
-func (sh *strictHandler) QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId) {
+func (sh *strictHandler) QueueAnalysis(w http.ResponseWriter, r *http.Request, projectId ProjectId, params QueueAnalysisParams) {
 	var request QueueAnalysisRequestObject
 
 	request.ProjectId = projectId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.QueueAnalysis(ctx, request.(QueueAnalysisRequestObject))

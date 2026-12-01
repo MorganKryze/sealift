@@ -115,7 +115,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queue an analysis for the project */
+        /**
+         * Queue an analysis for the project
+         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise.
+         */
         post: operations["queueAnalysis"];
         delete?: never;
         options?: never;
@@ -1335,7 +1338,10 @@ export interface operations {
     };
     queueAnalysis: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Id of the analysis this one retries. */
+                retry?: string;
+            };
             header?: never;
             path: {
                 projectId: components["parameters"]["ProjectId"];

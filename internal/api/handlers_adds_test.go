@@ -125,3 +125,40 @@ func TestQueueAddAnswers409WhileTheProjectIsBusy(t *testing.T) {
 		t.Fatalf("status = %d (%v), want 409", status, body)
 	}
 }
+
+func TestQueueAnalysisWithRetryQueuesTheStoppedAddAgain(t *testing.T) {
+	q := jobs.NewQueue(nil)
+	h := newTestHandlers(t, q)
+	t.Cleanup(q.Close)
+	srv := httptest.NewServer(Routes(h, testStatic()))
+	t.Cleanup(srv.Close)
+	hold := holdJob{started: make(chan struct{}), release: make(chan struct{})}
+	if _, err := q.Submit(hold); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-hold.started
+	defer close(hold.release)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(p.Dir, "analyses", "20260401T100000Z")
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"status.json": `{"state":"failed"}`, "add.json": `{"packages":[{"name":"zod","version":"3.23.8"}]}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := http.Post(srv.URL+"/api/projects/"+p.ID+"/analyses?retry=20260401T100000Z", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if add, _ := out["add"].(map[string]any); resp.StatusCode != http.StatusAccepted || add == nil {
+		t.Fatalf("answer = %d %v, want 202 with the add queued again", resp.StatusCode, out)
+	}
+}

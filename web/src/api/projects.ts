@@ -41,8 +41,10 @@ export async function getAnalysisLog(projectId: string, analysisId: string): Pro
   return response.text()
 }
 
-export function queueAnalysis(projectId: string): Promise<Analysis> {
-  return apiFetch<Analysis>(`/projects/${projectId}/analyses`, { method: "POST" })
+// With retry, the server queues that analysis again: a stopped add stays an add.
+export function queueAnalysis(projectId: string, retry?: string): Promise<Analysis> {
+  const query = retry ? `?retry=${encodeURIComponent(retry)}` : ""
+  return apiFetch<Analysis>(`/projects/${projectId}/analyses${query}`, { method: "POST" })
 }
 
 export function cancelAnalysis(projectId: string, analysisId: string): Promise<Analysis> {

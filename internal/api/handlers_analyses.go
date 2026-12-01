@@ -9,12 +9,18 @@ import (
 	"github.com/MorganKryze/sealift/internal/store"
 )
 
-// QueueAnalysis queues an analysis for the project.
+// QueueAnalysis queues an analysis for the project, or retries the one
+// the request names.
 func (h *Handlers) QueueAnalysis(_ context.Context, req QueueAnalysisRequestObject) (QueueAnalysisResponseObject, error) {
 	if missing := h.notReady(); missing != nil {
 		return QueueAnalysisdefaultApplicationProblemPlusJSONResponse(toolsMissingProblem(missing)), nil
 	}
-	info, err := h.Service.QueueAnalysis(req.ProjectId)
+	queue := h.Service.QueueAnalysis
+	if req.Params.Retry != nil {
+		retry := *req.Params.Retry
+		queue = func(projectID string) (store.AnalysisInfo, error) { return h.Service.RetryAnalysis(projectID, retry) }
+	}
+	info, err := queue(req.ProjectId)
 	if err != nil {
 		return QueueAnalysisdefaultApplicationProblemPlusJSONResponse(autoProblem("queue analysis", err)), nil
 	}

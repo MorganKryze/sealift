@@ -281,7 +281,7 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
     }
   }, [live, analysis.state, onNavigateStep])
 
-  const restart = useMutation({ mutationFn: () => queueAnalysis(projectId), onSuccess: onChanged })
+  const restart = useMutation({ mutationFn: () => queueAnalysis(projectId, analysis.id), onSuccess: onChanged })
   const restartError = restart.error instanceof ApiError ? restart.error : null
 
   async function cancelRun() {

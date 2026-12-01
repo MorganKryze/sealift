@@ -896,17 +896,16 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 	return store.AnalysisInfo{ID: pending.ID(), ProjectID: project.ID, State: store.Queued, CreatedAt: createdAt, Add: raw}, nil
 }
 
-// stoppedAdd is the add of project's latest analysis when that analysis
-// is an add that failed, was cancelled or was interrupted: queuing the
-// project again retries it.
-func (s *Service) stoppedAdd(projectID string) (*Add, error) {
-	infos, err := s.store.Analyses(projectID)
-	if err != nil || len(infos) == 0 || infos[0].Add == nil || infos[0].State == store.Done {
+// stoppedAdd is the add of project's analysis id when that analysis is
+// an add that failed, was cancelled or was interrupted.
+func (s *Service) stoppedAdd(projectID, id string) (*Add, error) {
+	info, err := s.store.AnalysisInfo(projectID, id)
+	if err != nil || info.Add == nil || !slices.Contains([]store.State{store.Failed, store.Cancelled, store.Interrupted}, info.State) {
 		return nil, err
 	}
 	var add Add
-	if err := json.Unmarshal(infos[0].Add, &add); err != nil {
-		slog.Warn("jobs: skip a damaged add.json", "project", projectID, "analysis", infos[0].ID, "error", err)
+	if err := json.Unmarshal(info.Add, &add); err != nil {
+		slog.Warn("jobs: skip a damaged add.json", "project", projectID, "analysis", id, "error", err)
 		return nil, nil
 	}
 	return &add, nil
