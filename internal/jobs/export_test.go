@@ -2177,3 +2177,15 @@ func TestExportOfAnAddComparesItsFindingsWithWhatTheProjectHeld(t *testing.T) {
 		t.Errorf("findings.csv holds %d gadget rows, want its own CVE only:\n%s", n, got)
 	}
 }
+
+func TestHeldInKeepsOnlyTheHeldVersionsTheAddNoLongerHolds(t *testing.T) {
+	held := []string{"express@4.18.0", "lodash@3.10.1", "lodash@4.17.20", "qs@6.0.0"}
+	// The add keeps lodash 3.10.1 through another dependency and moves
+	// 4.17.20 to 4.17.21; only the moved version can read fixed.
+	combined := []string{"express@4.21.0", "lodash@3.10.1", "lodash@4.17.21", "qs@6.0.0"}
+	selected := []string{"express@4.21.0", "lodash@4.17.21"}
+	got := heldIn(held, combined, selected, "express", "4.18.0")
+	if want := []string{"express@4.18.0", "lodash@4.17.20"}; !slices.Equal(got, want) {
+		t.Errorf("heldIn = %q, want %q", got, want)
+	}
+}

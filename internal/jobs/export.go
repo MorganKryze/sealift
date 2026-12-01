@@ -852,9 +852,12 @@ func (e *Export) writeFindingsCSV() error {
 	// An add's candidates resolve with the add, so its current versions
 	// have no candidate lockfile: each compares with what the project
 	// held, its own lockfile and scan, none for an add with no project.
-	var held []string
+	var held, combined []string
 	if e.Analysis.Result.Add != nil {
 		if held, findings, err = e.heldFindings(platform, findings); err != nil {
+			return err
+		}
+		if combined, err = e.combinedKeys(platform); err != nil {
 			return err
 		}
 	}
@@ -880,7 +883,7 @@ func (e *Export) writeFindingsCSV() error {
 				return err
 			}
 			if e.Analysis.Result.Add != nil {
-				currentKeys = heldIn(held, selectedKeys, name)
+				currentKeys = heldIn(held, combined, selectedKeys, name, current)
 			}
 			deps = append(deps, report.DependencyResolution{
 				Name: name, CurrentVersion: current, SelectedVersion: version,
@@ -900,22 +903,46 @@ func (e *Export) writeFindingsCSV() error {
 	return writeErr
 }
 
-// heldIn is what an add's selected tree compares with: the held keys of
-// the names the tree holds and of the moved dependency, which the
-// before-lockfile holds at its current version. A held package outside
-// the tree is neither fixed nor remaining there.
-func heldIn(held, selected []string, name string) []string {
+// heldIn is what an add's selected tree compares with: the moved
+// dependency at its current version, and each held key of a name the
+// tree holds that the combined lockfile no longer holds. A held version
+// the add keeps, through another dependency, still ships, so its
+// findings are neither fixed nor remaining there; nor are a held
+// package's outside the tree.
+func heldIn(held, combined, selected []string, name, current string) []string {
 	names := map[string]bool{name: true}
 	for _, key := range selected {
 		names[key[:max(strings.LastIndex(key, "@"), 0)]] = true
 	}
+	kept := map[string]bool{}
+	for _, key := range combined {
+		kept[key] = true
+	}
 	var out []string
 	for _, key := range held {
-		if names[key[:max(strings.LastIndex(key, "@"), 0)]] {
+		if key == name+"@"+current || names[key[:max(strings.LastIndex(key, "@"), 0)]] && !kept[key] {
 			out = append(out, key)
 		}
 	}
 	return out
+}
+
+// combinedKeys reads the keys of an add's combined lockfile, none when
+// the add resolved no combined set.
+func (e *Export) combinedKeys(platform npm.Platform) ([]string, error) {
+	path := filepath.Join(e.Analysis.Dir, "combined", "pnpm-lock.yaml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	pkgs, err := e.readLockfile(path)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, p := range platform.Filter(pkgs) {
+		keys = append(keys, p.Key())
+	}
+	return keys, nil
 }
 
 // heldFindings reads an add's before-lockfile and its scan: the keys
