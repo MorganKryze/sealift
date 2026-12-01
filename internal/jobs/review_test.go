@@ -1506,3 +1506,16 @@ func shippedAdded(exp *Export) []shippedPackage {
 	}
 	return out
 }
+
+func TestReviewOfSignsANamedPackageOnlyAtTheVersionTheSelectionTakes(t *testing.T) {
+	req := request(map[string][]string{"zod": {"3.22.0"}, "react-beautiful-dnd": {"13.1.1"}})
+	got := ReviewOf(addReviewResult(), req, nil)
+	for _, a := range got.Added {
+		if a.Name == "zod" {
+			t.Errorf("added = %+v, want no zod: the selection takes 3.22.0, the add brings 3.23.8", got.Added)
+		}
+	}
+	if len(got.Added) != 2 {
+		t.Errorf("added = %+v, want react-beautiful-dnd and css-box-model", got.Added)
+	}
+}
