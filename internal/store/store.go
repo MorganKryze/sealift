@@ -527,6 +527,13 @@ func (s *Store) openProjectFile(rel string) (*os.File, error) {
 	return f, nil
 }
 
+// localName reports whether name is one path element that stays inside
+// the directory it is joined to. The store checks it where it joins a
+// name, so no caller's validation is the only guard.
+func localName(name string) bool {
+	return name != "." && filepath.IsLocal(name) && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\\x00")
+}
+
 // validID refuses an identifier that could escape the directory it names.
 // Handlers pass path parameters straight through, so this is the last check
 // before a path join.
