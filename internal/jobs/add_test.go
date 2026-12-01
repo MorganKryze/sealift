@@ -2285,3 +2285,42 @@ func TestAddExportShipsATakenProbeThatHoldsAPackageTheProjectHeld(t *testing.T) 
 		t.Errorf("review = %+v, want loose-envify, the project's, unsigned", m.Review)
 	}
 }
+
+func TestSetLeavesOutAndWarnsOfAnAddWhoseExportManifestIsPastTheBound(t *testing.T) {
+	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()}, "lodash@4.17.21", "react@18.3.1", "zod@3.23.8")
+	path := filepath.Join(p.Dir, "exports", "20260402T100000Z", "manifest.json")
+	padded := append(bytes.Repeat([]byte(" "), archive.MaxManifestSize), readFile(t, path)...)
+	if err := os.WriteFile(path, padded, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if _, ok := set.Versions["zod"]; ok {
+		t.Errorf("versions = %v, want zod left out", set.Versions)
+	}
+	if got := set.warnings(); !slices.Equal(got, []string{want}) {
+		t.Errorf("warnings = %q, want %q once", got, want)
+	}
+}
+
+func TestSetWarnsOfACrossingWhoseHeldPackagesCannotBeRead(t *testing.T) {
+	const want = "The add of 2026-04-02 10:00 UTC is left out of the project's set: its record is damaged."
+	f, p := reactShop(t)
+	crossing(t, p, "20260402T100000Z", nil, "lodash@4.17.21", "react@18.3.1")
+	path := filepath.Join(p.Dir, "exports", "20260402T100000Z", "manifest.json")
+	padded := append(bytes.Repeat([]byte(" "), archive.MaxManifestSize), readFile(t, path)...)
+	if err := os.WriteFile(path, padded, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	set, err := f.svc.projectSet(p)
+	if err != nil {
+		t.Fatalf("projectSet: %v", err)
+	}
+	if got := set.warnings(); !slices.Contains(got, want) {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}

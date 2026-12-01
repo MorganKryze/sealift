@@ -270,9 +270,15 @@ func (s *Service) readSet(p store.Project, withResolved bool) (Set, error) {
 		} else if crossing != nil {
 			resolved, err := s.resolvedSet(p, *crossing)
 			if err != nil {
-				// Unread, every package of the add shows as new.
+				// Unread, every package of the add shows as new, and the
+				// review says why.
 				slog.Warn("jobs: skip what a damaged crossing resolved", "project", p.ID, "export", crossing.ID, "error", err)
 				resolved = map[string]bool{}
+				for i := range infos {
+					if infos[i].ID == crossing.AnalysisID && !slices.Contains(set.Damaged, infos[i].CreatedAt) {
+						set.Damaged = append(set.Damaged, infos[i].CreatedAt)
+					}
+				}
 			}
 			set.Resolved = resolved
 		}
@@ -317,7 +323,7 @@ func (s *Service) sealed(p store.Project, ids []string) (sealed map[string]map[s
 				Jumps   []archive.ReviewJump   `json:"jumps"`
 			} `json:"review"`
 		}
-		err = json.NewDecoder(f).Decode(&m)
+		err = json.NewDecoder(io.LimitReader(f, archive.MaxManifestSize+1)).Decode(&m)
 		f.Close()
 		if err != nil {
 			// One damaged crossing must not lock the project out of
