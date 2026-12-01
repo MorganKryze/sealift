@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -954,5 +956,48 @@ func TestPeerOffersNoPreReleaseTheDeveloperDidNotName(t *testing.T) {
 	got := lookupTree(t, f, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "drei"})
 	if len(got.Tree.Peers) != 1 || got.Tree.Peers[0].Accepting != "9.1.0" {
 		t.Fatalf("peers = %+v, want 9.1.0 accepting react 18, past 9.3.0-rc.1", got.Tree.Peers)
+	}
+}
+
+func TestLookupResolvesNoTreeWhenOneToolIsNotReady(t *testing.T) {
+	docs := map[string]string{"zod": packumentJSON("zod", release{"3.23.8", oldDate, "colinhacks", nil})}
+	npmZod, pipDemo := LookupRequest{Ecosystem: store.NPM, Name: "zod"}, LookupRequest{Ecosystem: store.Pip, Name: "demo"}
+	for _, c := range []struct {
+		missing string
+		path    func(root string, target store.Target) string
+		without []LookupRequest
+	}{
+		{"the CVE database", func(root string, _ store.Target) string { return filepath.Join(root, "trivy-cache", "db") }, []LookupRequest{npmZod, pipDemo}},
+		{"the target's pnpm", func(root string, target store.Target) string {
+			return filepath.Join(root, "tools", "pnpm", target.PnpmVer)
+		}, []LookupRequest{npmZod}},
+		{"the target's uv", func(root string, _ store.Target) string {
+			return filepath.Join(root, "tools", "uv", store.DefaultPipTarget.UvVer)
+		}, []LookupRequest{pipDemo}},
+	} {
+		t.Run(c.missing, func(t *testing.T) {
+			index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: oldDate}}}
+			f := newTreeFixture(t, docs, index)
+			f.ready(t)
+			f.uv.set = []runner.Resolved{{Name: "demo", Version: "1.0"}}
+			var installs atomic.Int32
+			tools := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				installs.Add(1)
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(tools.Close)
+			f.svc.tools.NPMRegistry, f.svc.tools.GitHubAPI, f.svc.tools.PipIndex = tools.URL, tools.URL, tools.URL
+			if err := os.RemoveAll(c.path(f.st.Root(), f.st.Settings().Target)); err != nil {
+				t.Fatal(err)
+			}
+			for _, req := range c.without {
+				if got := lookup(t, f.svc, req); got.State != LookupFound || got.Tree != nil {
+					t.Errorf("%s lookup = %s with tree %+v, want found with no tree", req.Ecosystem, got.State, got.Tree)
+				}
+			}
+			if len(f.pnpm.manifests) != 0 || len(f.uv.Calls()) != 0 || installs.Load() != 0 {
+				t.Errorf("pnpm ran %d times, uv %d, installs %d; want none without %s", len(f.pnpm.manifests), len(f.uv.Calls()), installs.Load(), c.missing)
+			}
+		})
 	}
 }
