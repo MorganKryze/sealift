@@ -2089,3 +2089,31 @@ func TestExportSignsNoDateWhenTheAnalysisHasNone(t *testing.T) {
 		})
 	}
 }
+
+func TestExportSignsTheReviewOfAnAddWithItsPeerReason(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := os.MkdirAll(exportDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	exp.Analysis.Result = addMoveResult()
+	exp.Request = request(map[string][]string{"zod": {"3.23.8"}, "react-dom": {"19.1.0"}},
+		jumpReason("We move to react 19.", "react-dom"),
+		peerReason("React follows in the next release.", "react-dom"))
+	if problems := CheckReasons(exp.Analysis.Result, exp.Request, askReasons()); len(problems) > 0 {
+		t.Fatalf("CheckReasons = %v, want the add queued", problems)
+	}
+	if err := exp.writeManifest(nil, report.ArchiveManifest{}, h.store.SigningKey(), nil, analysisStatus{}); err != nil {
+		t.Fatalf("writeManifest = %v, want the add's review signed", err)
+	}
+	var m report.Manifest
+	if err := json.Unmarshal(readFile(t, filepath.Join(exportDir, "manifest.json")), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Review == nil || len(m.Review.Peers) != 1 || m.Review.Peers[0].Dependency != "react-dom" || m.Review.Peers[0].Reason != "React follows in the next release." {
+		t.Errorf("review = %+v, want the react-dom peer conflict with its reason", m.Review)
+	}
+}
