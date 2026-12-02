@@ -77,7 +77,21 @@ describe("ArchiveRow", () => {
     expect(screen.queryByRole("button", { name: /^Start/ })).not.toBeInTheDocument()
   })
 
-  it.each(["complete", "refused"])("action from the latest import: %s offers Start", async (outcome) => {
+  it("offers Open import for a refused archive of the same files", async () => {
+    renderRow(withLatest("refused"), imp("refused", [attempt("refused", [], {}, "a reason")]))
+    const link = await screen.findByRole("link", { name: "Open import of 2026-11-05-reports/packages_npm.tar.gz" })
+    expect(link).toHaveTextContent("Open import")
+    expect(link).toHaveAttribute("href", "/imports/20261105T090000Z-0000a001")
+    expect(screen.queryByRole("button", { name: /^Start/ })).not.toBeInTheDocument()
+  })
+
+  it("keeps Start for an archive no import has read", async () => {
+    renderRow(archive())
+    expect(await screen.findByRole("button", { name: "Start import of 2026-11-05-reports/packages_npm.tar.gz" })).toBeInTheDocument()
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+  })
+
+  it.each(["complete"])("action from the latest import: %s offers Start", async (outcome) => {
     renderRow(withLatest(outcome), imp(outcome, [attempt(outcome, [pkg("published")], {}, "a reason")]))
     expect(await screen.findByRole("button", { name: /^Start import of/ })).toBeInTheDocument()
     expect(screen.queryByRole("link")).not.toBeInTheDocument()
@@ -118,11 +132,10 @@ describe("ArchiveRow", () => {
     expect(screen.queryByText(/Kept in MinIO/)).not.toBeInTheDocument()
   })
 
-  it("refused offers Start and shows the reason of the refusal", async () => {
+  it("refused shows the reason of the refusal", async () => {
     renderRow(withLatest("refused"), imp("refused", [attempt("refused", [], {}, "the archive's sha256 is aaaa but the expected sha256 is bbbb")]))
     expect(await screen.findByText("Refused")).toBeInTheDocument()
     expect(screen.getByText("the archive's sha256 is aaaa but the expected sha256 is bbbb")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^Start import of/ })).toBeInTheDocument()
   })
 
   it("names the outcome without counts when the imports list has not answered", async () => {

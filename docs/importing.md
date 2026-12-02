@@ -90,7 +90,7 @@ A pip archive needs a pip repository in the settings file. Without a `nexus.pip`
 An importable row says `Can be imported`, then one of these:
 
 - `Not imported yet` and the `Start` button.
-- The state of the latest import of this archive, with its counts, and `Open import`. While that import is queued or running, the row says `Waiting its turn` or the packages done so far, and the link reads `Follow`.
+- The state of the latest import of this archive, with its counts, and `Open import`. A refused import opens its page too, which offers what the refusal allows. While that import is queued or running, the row says `Waiting its turn` or the packages done so far, and the link reads `Follow`.
 - For a complete import whose archive is still listed, why it stayed: `Removal not recorded yet.`, or `Kept in MinIO:` and the reason.
 
 Two notices can sit above the rows. One says the folder holds more than 1,000 objects and the list shows the first 1,000 in name order. The other says that the links to the key set, MinIO or Nexus run over plain http, so package contents and credentials cross the network unencrypted there.
@@ -161,9 +161,23 @@ The comment's last row, `Import report`, holds the address of the import's repor
 
 | End | What the page says |
 | --- | --- |
-| `Refused` | `Refused before the first package`, the reason, and `This attempt published nothing and read no package.` Starting the archive again is allowed. |
+| `Refused` | `Refused before the first package`, the reason, and `This attempt published nothing and read no package.` Under the details, the one action the cause allows, as the next section says. |
 | `Interrupted` | `The service stopped or restarted before this attempt ended.` with how many packages were finished. |
 | A complete import whose archive stayed | `Kept in your folder` and the reason. |
+
+### What a refused import offers
+
+A refused import's page offers one action at most, from the cause of the refusal and the files in the folder:
+
+| Cause | What the page offers |
+| --- | --- |
+| The folder holds new files that no import has read | **Import the new archive**, which opens that archive's start panel |
+| The attempt checked the signature with a key this side no longer trusts | `This side now trusts another key than the one this attempt checked with.` and **Retry** |
+| The service could not check the archive, such as a missing working directory | `The cause was on this side, not in the archive.` and **Retry** |
+| The archive's sha256 differs from the one typed at the start | **Start again**, which opens the archive's start panel to type it again |
+| The archive, its manifest or its signature | No action: `Carry a new archive into` the folder, named in full, `to import again.` |
+
+In the archives list, the row of a refused archive whose files are the ones that import read offers `Open import` in place of `Start`. Starting those files again would only refuse them again.
 
 A record written by sealift 0.4.0 shows `Not recorded` for every field it lacks, such as the start or the Nexus repository.
 

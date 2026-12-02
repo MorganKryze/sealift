@@ -3,10 +3,10 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { importPollInterval } from "@/import/api/queries"
+import { importPollInterval, type Archive } from "@/import/api/queries"
 import { latestAttempt, type Attempt, type Import, type ReportPackage } from "@/import/lib/outcome"
 
-import { EndState } from "./end-state"
+import { EndState, RefusedNext } from "./end-state"
 import { prComment } from "./pr-comment"
 
 afterEach(() => {
@@ -592,3 +592,87 @@ describe("EndState, every package in Nexus", () => {
   })
 })
 
+
+describe("RefusedNext", () => {
+  const FOLDER = "packages/npm/2026-11-05-hr-forms/"
+  const KEY = `${FOLDER}packages_npm.tar.gz`
+  const refused = (again?: Import["again"], key = KEY) => {
+    const imp = make(attempt("refused", [], {}, "a reason"), { again })
+    return { ...imp, archive: { ...imp.archive, key } }
+  }
+  const sameFiles = (imp: Import): Archive => ({ key: imp.archive.key, size: 5_500_000, modified: "2026-11-05T16:00:00Z", importable: true, latestImport: { id: imp.id, outcome: "refused" } })
+  const newFiles = (imp: Import): Archive => ({ key: imp.archive.key, size: 5_600_000, modified: "2026-11-06T09:00:00Z", importable: true })
+
+  function renderNext(imp: Import, listed?: Archive) {
+    const fetch = vi.fn(async () => new Response(JSON.stringify(imp), { status: 202, headers: { "Content-Type": "application/json" } }))
+    vi.stubGlobal("fetch", fetch)
+    const root = createRootRoute({ component: () => <RefusedNext imp={imp} listed={listed} /> })
+    const start = createRoute({ getParentRoute: () => root, path: "/import", component: () => null })
+    const router = createRouter({ routeTree: root.addChildren([start]), history: createMemoryHistory({ initialEntries: ["/"] }) })
+    render(<QueryClientProvider client={new QueryClient()}><RouterProvider router={router} /></QueryClientProvider>)
+    return fetch
+  }
+  const startOf = (link: HTMLElement) => new URL(link.getAttribute("href") ?? "", "http://x").searchParams.get("start")
+  const noAction = () => {
+    for (const name of [/^Retry/, "Start again", "Import the new archive"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull()
+      expect(screen.queryByRole("link", { name })).toBeNull()
+    }
+  }
+
+  it("offers Retry with its sentence for a key trusted since", async () => {
+    const imp = refused("key")
+    const fetch = renderNext(imp, sameFiles(imp))
+    expect(await screen.findByText("This side now trusts another key than the one this attempt checked with.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toMatch(new RegExp(`/imports/${imp.id}/retry$`))
+    expect(init.method).toBe("POST")
+    expect(JSON.parse(String(init.body))).toEqual({})
+    expect(screen.queryByText(/^Carry a new archive/)).toBeNull()
+  })
+
+  it("offers Retry with its sentence for the service's own cause", async () => {
+    const imp = refused("service")
+    renderNext(imp, sameFiles(imp))
+    expect(await screen.findByText("The cause was on this side, not in the archive.")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Start again" })).toBeNull()
+  })
+
+  it("offers Start again to the archive's confirmation for a typed sha256", async () => {
+    const imp = refused("expected-sha256")
+    renderNext(imp, sameFiles(imp))
+    const link = await screen.findByRole("link", { name: "Start again" })
+    expect(startOf(link)).toBe(KEY)
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  })
+
+  it("offers Import the new archive when the folder holds files no import read", async () => {
+    const imp = refused("key")
+    renderNext(imp, newFiles(imp))
+    const link = await screen.findByRole("link", { name: "Import the new archive" })
+    expect(startOf(link)).toBe(KEY)
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    expect(screen.queryByText(/another key/)).toBeNull()
+  })
+
+  it("offers no action for a refusal the archive caused", async () => {
+    const imp = refused()
+    renderNext(imp, sameFiles(imp))
+    expect(await screen.findByText(`Carry a new archive into ${FOLDER} to import again.`)).toBeInTheDocument()
+    noAction()
+  })
+
+  it("names the folder in full when no action is offered", async () => {
+    const folder = `packages/npm/${"a-long-folder-name-".repeat(10)}${"x".repeat(10)}/`
+    expect(new TextEncoder().encode(folder).length).toBe(214)
+    const imp = refused(undefined, `${folder}packages_npm.tar.gz`)
+    renderNext(imp, sameFiles(imp))
+    const line = await screen.findByText(`Carry a new archive into ${folder} to import again.`)
+    expect(line.className).not.toMatch(/truncate|line-clamp|ellipsis/)
+    expect(line.className).toContain("[overflow-wrap:anywhere]")
+    noAction()
+  })
+})

@@ -93,8 +93,10 @@ function Next({ id, outcome, label, start }: { id: string; outcome: string; labe
           Follow
         </Link>
       )
+    // A refused import's page holds the one action its cause allows; Start on the same files would only refuse again.
     case "incomplete":
     case "interrupted":
+    case "refused":
       return (
         <Link to="/imports/$importId" params={{ importId: id }} aria-label={`Open import of ${label}`} className={action}>
           Open import

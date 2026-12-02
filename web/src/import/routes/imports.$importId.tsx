@@ -1,15 +1,15 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { CircleX } from "lucide-react"
 
 import { ApiFailure } from "@/components/import/api-failure"
 import { EarlierAttempts } from "@/components/import/earlier-attempts"
-import { EndState } from "@/components/import/end-state"
+import { EndState, RefusedNext } from "@/components/import/end-state"
 import { ImportPageHeader } from "@/components/import/import-header"
 import { AttemptProgress, attemptSteps } from "@/components/import/progress"
 import { RefusedDetails } from "@/components/import/refused-panel"
 import { StepBar } from "@/components/step-bar"
-import { ImportApiError, SessionEnded } from "@/import/api/client"
+import { ImportApiError, importFetch, SessionEnded } from "@/import/api/client"
 import { useImport, useMe, type ArchiveList } from "@/import/api/queries"
 import { latestAttempt } from "@/import/lib/outcome"
 
@@ -24,8 +24,18 @@ function ImportRoute() {
   const { importId } = Route.useParams()
   const query = useImport(importId)
   const me = useMe()
-  const client = useQueryClient()
   const imp = query.data
+  const refusedNow = imp ? latestAttempt(imp).status === "ended" && latestAttempt(imp).outcome === "refused" : false
+  // The home's listing, read again once the latest attempt is refused: an archive at the import's key with no import
+  // of its own holds new files. It also gives each file's upload time; the page never lists the folder otherwise.
+  const archives = useQuery({
+    queryKey: ["archives"],
+    queryFn: () => importFetch<ArchiveList>("/archives"),
+    enabled: refusedNow,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
 
   if (query.isPending) {
     return (
@@ -55,8 +65,7 @@ function ImportRoute() {
   const refused = attempt.status === "ended" && attempt.outcome === "refused"
   // Every package in Nexus: the end carries the page's title, the checks and the action row.
   const done = attempt.status === "ended" && attempt.outcome === "complete"
-  // The home's list, when this tab read it, gives each file's upload time; the page never lists the folder itself.
-  const listed = client.getQueryData<ArchiveList>(["archives"])?.archives.find((a) => a.key === imp.archive.key)
+  const listed = archives.data?.archives.find((a) => a.key === imp.archive.key)
   return (
     <>
       <Link to="/imports" className={back}>
@@ -78,6 +87,7 @@ function ImportRoute() {
                 Refused
               </h2>
               <RefusedDetails imp={imp} archive={listed} trusted={me.data?.publicKeySha256 ?? attempt.report.publicKeySha256 ?? ""} />
+              <RefusedNext imp={imp} listed={listed} />
             </section>
           ) : (
             <>
