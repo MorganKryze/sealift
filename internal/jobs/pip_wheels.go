@@ -402,11 +402,11 @@ func (r *pipRun) missingPins() *Missing {
 	}
 	deps := slices.Clone(r.notOnIndex)
 	slices.SortFunc(deps, func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
-	m := &Missing{Count: len(deps), Direct: r.direct()}
+	m := &Missing{Count: len(deps), Direct: r.direct() + len(r.without)}
 	m.Dependencies = deps[:min(len(deps), maxMissingRecorded)]
 	// An add goes back to Check: leaving out a pin of the set belongs to
 	// an update.
-	m.Offered = r.a.Add == nil && offered(*m)
+	m.Offered = r.a.Add == nil && offered(*m, len(r.without))
 	return m
 }
 

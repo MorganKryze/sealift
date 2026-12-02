@@ -35,7 +35,7 @@ type MissingDependency struct {
 type Missing struct {
 	Dependencies []MissingDependency `json:"dependencies"` // at most maxMissingRecorded
 	Count        int                 `json:"count"`        // every one found
-	Direct       int                 `json:"direct"`       // the dependencies the set names
+	Direct       int                 `json:"direct"`       // the dependencies the set names, those left out included
 	Offered      bool                `json:"offered"`      // Analyse without may take them
 }
 
@@ -53,11 +53,12 @@ const (
 // set it.
 var missingReadTimeout = 2 * time.Minute
 
-// offered reports whether an analysis without m's dependencies may be
-// asked: 1 to MaxWithout of them, each named by the set, and fewer than
-// half of the set.
-func offered(m Missing) bool {
-	if m.Count < 1 || m.Count > MaxWithout || 2*m.Count >= m.Direct || len(m.Dependencies) != m.Count {
+// offered reports whether an analysis without m's dependencies, beside
+// the carried ones the analysis already left out, may be asked: 1 to
+// MaxWithout in all, each named by the set, and fewer than half of the set.
+func offered(m Missing, carried int) bool {
+	all := m.Count + carried
+	if m.Count < 1 || all > MaxWithout || 2*all >= m.Direct || len(m.Dependencies) != m.Count {
 		return false
 	}
 	for _, d := range m.Dependencies {
@@ -209,11 +210,11 @@ func (r *run) findMissing(m npm.Manifest, output string) *Missing {
 		deps = []MissingDependency{{Name: name, Version: spec, Registry: host, AskedBy: askedBy}}
 	}
 	slices.SortFunc(deps, func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
-	missing := &Missing{Count: len(deps), Direct: len(m.Dependencies)}
+	missing := &Missing{Count: len(deps), Direct: len(m.Dependencies) + len(r.result.Without)}
 	missing.Dependencies = deps[:min(len(deps), maxMissingRecorded)]
 	// An add stops on its own Back to Check: leaving out a pin of the set
 	// belongs to an update.
-	missing.Offered = r.a.Add == nil && offered(*missing)
+	missing.Offered = r.a.Add == nil && offered(*missing, len(r.result.Without))
 	return missing
 }
 
@@ -344,7 +345,7 @@ func withoutOf(eco store.Ecosystem, retried store.AnalysisInfo, names []string) 
 	}
 	// The record's own offer is checked again: the server never takes a
 	// record's word for its bounds.
-	if recorded && m.Offered && offered(m) {
+	if recorded && m.Offered && offered(m, 0) {
 		for _, d := range m.Dependencies {
 			found[d.Name] = d
 		}

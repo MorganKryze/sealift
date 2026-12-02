@@ -840,9 +840,9 @@ export interface components {
             dependencies: components["schemas"]["MissingDependency"][];
             /** @description Every missing dependency found, including those past the 50 listed. */
             count: number;
-            /** @description The number of dependencies the project's set names. */
+            /** @description The number of dependencies the project's set names, those the analysis left out included. */
             direct: number;
-            /** @description Whether an analysis without them may be asked: 1 to 10 of them, fewer than half the set, each named by the set, and the analysis not an add. */
+            /** @description Whether an analysis without them may be asked: 1 to 10 of them with those the analysis left out, fewer than half the set, each named by the set, and the analysis not an add. */
             offered: boolean;
         };
         /** @description One dependency the registry or the package index does not hold. */

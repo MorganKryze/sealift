@@ -118,9 +118,9 @@ When pnpm stops at `resolve-project` on a version or a package the registry does
 {"message":"resolve project: pnpm install: exit status 1","step":"resolve-project","missing":{"dependencies":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":12,"offered":true}}
 ```
 
-Each entry carries `name`, `version`, `registry` (the host and port asked, never its credentials), `unknown` when the registry knows no package of that name, and `direct` when the project's set names it. `dependencies` lists at most 50, sorted by name; `count` counts every one, and `direct` the dependencies the set names. When the registry holds every dependency the set names, the entry is the package pnpm names, with `direct` false and `askedBy`, the package that asked for it, when pnpm names one. `missing` is absent when the registry read fails or does not answer within 2 minutes, and from an analysis written before sealift recorded it.
+Each entry carries `name`, `version`, `registry` (the host and port asked, never its credentials), `unknown` when the registry knows no package of that name, and `direct` when the project's set names it. `dependencies` lists at most 50, sorted by name; `count` counts every one, and `direct` the dependencies the set names, those the analysis left out included. When the registry holds every dependency the set names, the entry is the package pnpm names, with `direct` false and `askedBy`, the package that asked for it, when pnpm names one. `missing` is absent when the registry read fails or does not answer within 2 minutes, and from an analysis written before sealift recorded it.
 
-`offered` is true for 1 to 10 dependencies, each named by the set, fewer than half of the set, on an analysis that is not an add. The client may then queue the same project without them:
+`offered` is true for 1 to 10 dependencies, each named by the set, and with those the analysis left out still at most 10 and fewer than half of the set, on an analysis that is not an add. The client may then queue the same project without them:
 
 ```
 POST /api/projects/{projectId}/analyses?retry={analysisId}

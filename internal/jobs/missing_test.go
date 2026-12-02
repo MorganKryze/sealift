@@ -1132,3 +1132,42 @@ func TestAsksAReasonBeforeExportingAPipAnalysisThatLeftAPinOut(t *testing.T) {
 		t.Errorf("CheckExport = %+v, %v, want the need %+v and Seal closed", check.Needs, checkErr, want)
 	}
 }
+
+func TestOffersNothingWhenTheCarriedListBringsTheLeftOutToHalfTheSet(t *testing.T) {
+	st, proj, pending := newAnalysisProject(t, manifestOf("xlsx@0.20.3", "react@18.2.0", "lodash@4.17.21", "ghost@1.0.0"))
+	reg := &countingRegistry{docs: map[string]string{
+		"xlsx":   packumentOf("xlsx", "0.18.5"),
+		"react":  packumentOf("react", "18.2.0"),
+		"lodash": packumentOf("lodash", "4.17.21"),
+	}}
+	srv := reg.serve(t)
+	r := newMissingRun(t, &Analysis{
+		Store: st, Project: proj, Settings: st.Settings(), Dir: pending.Path(),
+		Registry: &npm.Client{Registry: srv.URL, Attempts: 1},
+	})
+	r.result.Without = []MissingDependency{{Name: "ghost", Version: "1.0.0", Registry: "registry.npmjs.org", Direct: true}}
+	m := r.findMissing(npm.Manifest{Dependencies: []npm.Dependency{
+		{Name: "xlsx", Version: "0.20.3"}, {Name: "react", Version: "18.2.0"}, {Name: "lodash", Version: "4.17.21"},
+	}}, pnpm10NoVersion)
+	if m == nil || m.Count != 1 || m.Dependencies[0].Name != "xlsx" {
+		t.Fatalf("missing = %+v, want xlsx named", m)
+	}
+	if m.Direct != 4 || m.Offered {
+		t.Errorf("direct %d, offered %v; want 4, false: ghost carried and xlsx make half of the four", m.Direct, m.Offered)
+	}
+}
+
+func TestRefusesToLeaveOutAPipVersionTheSetNoLongerPins(t *testing.T) {
+	f := pipMissingFixture(t)
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "requirements", "requirements.txt"), []byte("ghost==2.0.0\nnumpy==1.0.0\nrequests==1.0.0\n"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	before := f.analyses(t)
+	_, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"ghost"})
+	if !errors.Is(err, ErrWithout) || !strings.Contains(fmt.Sprint(err), "the set no longer pins ghost 1.0.0") {
+		t.Errorf("AnalyseWithout = %v, want it refused: the set pins ghost 2.0.0", err)
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
+	}
+}

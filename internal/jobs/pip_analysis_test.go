@@ -1414,3 +1414,27 @@ func TestKeepsAPinLeftOutAtAnotherVersionThanTheSetPins(t *testing.T) {
 		t.Errorf("without %+v, missing %+v, want nothing left out and ghost 2.0.0 found missing", res.Without, res.Missing)
 	}
 }
+
+func TestOffersNothingWhenTheCarriedPinBringsTheLeftOutToHalfTheSet(t *testing.T) {
+	a, st, _, _ := notOnIndexRun(t, "ghost==1.0.0\nphantom==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", ghostLeftOut, "numpy", "requests")
+	res, _ := readPipResult(t, st, a)
+	if res.Missing == nil || res.Missing.Count != 1 || res.Missing.Direct != 4 || res.Missing.Offered {
+		t.Errorf("missing = %+v, want phantom with direct 4 and no offer: ghost carried and phantom make half of the four", res.Missing)
+	}
+}
+
+func TestKeepsThePipAddsBackToCheckAndMakesNoOffer(t *testing.T) {
+	ix := piptest.NewIndex(t)
+	var set []runner.Resolved
+	for _, name := range []string{"numpy", "requests"} {
+		ix.Add(piptest.Dist{Name: name, Version: "1.0.0", Tag: "py3-none-any", Uploaded: released})
+		set = append(set, runner.Resolved{Name: name, Version: "1.0.0"})
+	}
+	a, st := newPipAnalysis(t, ix.URL, store.DefaultPipTarget, reqFile("requirements.txt", "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n"))
+	a.Uv, a.Trivy, a.Add = &fakeUv{lock: "\n", set: set}, &cannedTrivy{report: pipTrivyReport()}, &Add{}
+	_ = a.Run(context.Background(), func(Event) {})
+	res, _ := readPipResult(t, st, a)
+	if res.Missing == nil || res.Missing.Count != 1 || res.Missing.Offered {
+		t.Errorf("missing = %+v, want ghost named and no offer for an add", res.Missing)
+	}
+}
