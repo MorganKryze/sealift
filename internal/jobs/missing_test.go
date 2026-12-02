@@ -831,3 +831,29 @@ func TestRefusesToExportAnAnalysisThatLeftADependencyOut(t *testing.T) {
 		t.Errorf("exports holds %d entries, want none", len(entries))
 	}
 }
+
+func TestLeavesNothingOutWhenTheSetPinsAnotherVersion(t *testing.T) {
+	st, proj, pending := newAnalysisProject(t, manifestOf("xlsx@0.21.0", "react@18.2.0", "lodash@4.17.21"))
+	pnpm := &outputPnpm{}
+	a := &Analysis{
+		Store: st, Tools: newTestToolsManager(t, st), Pnpm: pnpm, Trivy: &fakeTrivy{db: map[string][]fakeFinding{}},
+		Registry: &npm.Client{Registry: registryServer(t, nil).URL, Attempts: 1},
+		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: xlsxLeftOut,
+	}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(pnpm.manifests) == 0 || !strings.Contains(pnpm.manifests[0], `"xlsx"`) || !strings.Contains(pnpm.manifests[0], "0.21.0") {
+		t.Errorf("the project resolve read %v, want xlsx 0.21.0 in it", pnpm.manifests)
+	}
+	var result Result
+	if err := st.ReadJSON(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "ranking.json"), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Without) != 0 {
+		t.Errorf("Without = %+v, want none: the set pins xlsx 0.21.0, not the 0.20.3 left out", result.Without)
+	}
+	if !slices.ContainsFunc(result.Dependencies, func(d DependencyResult) bool { return d.Name == "xlsx" }) {
+		t.Errorf("ranked %+v, want xlsx among them", result.Dependencies)
+	}
+}

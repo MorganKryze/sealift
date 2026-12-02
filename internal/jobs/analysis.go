@@ -397,7 +397,7 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 		// contract marks both required arrays, and a client that trusts it
 		// must never see null for an analysis that simply found nothing to
 		// report.
-		result: &Result{Target: a.Project.Target, Dependencies: []DependencyResult{}, Warnings: []string{}, Without: a.Without},
+		result: &Result{Target: a.Project.Target, Dependencies: []DependencyResult{}, Warnings: []string{}},
 	}
 
 	trivyVersion, trivyDBDate := "", time.Time{}

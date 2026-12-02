@@ -377,10 +377,20 @@ func setSize(st *store.Store, p store.Project) (int, error) {
 	return len(withVersions(m, set.Versions).Dependencies), nil
 }
 
-// dropWithout is m without the dependencies list names.
-func dropWithout(m npm.Manifest, list []MissingDependency) npm.Manifest {
+// dropWithout is m without each dependency of list that m pins at the
+// version list records, and the entries of list it dropped. An entry for
+// a version m no longer pins drops nothing: the registry's answer was for
+// that version alone.
+func dropWithout(m npm.Manifest, list []MissingDependency) (npm.Manifest, []MissingDependency) {
+	pins := func(d npm.Dependency, w MissingDependency) bool { return d.Name == w.Name && d.Version == w.Version }
+	var dropped []MissingDependency
+	for _, w := range list {
+		if slices.ContainsFunc(m.Dependencies, func(d npm.Dependency) bool { return pins(d, w) }) {
+			dropped = append(dropped, w)
+		}
+	}
 	m.Dependencies = slices.DeleteFunc(slices.Clone(m.Dependencies), func(d npm.Dependency) bool {
-		return slices.ContainsFunc(list, func(w MissingDependency) bool { return w.Name == d.Name })
+		return slices.ContainsFunc(dropped, func(w MissingDependency) bool { return pins(d, w) })
 	})
-	return m
+	return m, dropped
 }
