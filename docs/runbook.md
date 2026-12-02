@@ -115,14 +115,14 @@ Five values prove that what arrives is what left: the public key and its `Public
 
 ## From GHCR through the key into Harbor
 
-Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test. The image that crosses is the importer, `ghcr.io/morgankryze/sealift-import`; the exporter `ghcr.io/morgankryze/sealift` stays on the connected side. `<version>` is the release without its `v`, such as `1.2.3`.
+Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test. The image that crosses is the importer, `ghcr.io/morgankryze/sealift-import`; the exporter `ghcr.io/morgankryze/sealift` stays on the connected side. `0.10.0` is the release without its `v`, such as `1.2.3`.
 
 1. Pull the importer for `linux/amd64` and record the digest of its amd64 manifest:
 
    <!-- illustrative -->
    ```sh
-   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift-import:<version>
-   docker buildx imagetools inspect ghcr.io/morgankryze/sealift-import:<version>
+   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.10.0
+   docker buildx imagetools inspect ghcr.io/morgankryze/sealift-import:0.10.0
    ```
 
    Write down the digest on the `Platform: linux/amd64` line. Docker Desktop keeps every platform it pulled under one tag, so `docker image inspect` on a Mac can print `arm64` even after this pull: the save below picks the platform.
@@ -130,10 +130,10 @@ Everything before the key happens on the connected side. Nothing here was run en
 
    <!-- illustrative -->
    ```sh
-   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:<version> -o sealift-import-<version>.image.tar
-   helm pull oci://ghcr.io/morgankryze/charts/sealift --version <version>
-   tar -xOf sealift-import-<version>.image.tar index.json
-   shasum -a 256 sealift-<version>.tgz sealift-import-<version>.image.tar
+   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.10.0 -o sealift-import-0.10.0.image.tar
+   helm pull oci://ghcr.io/morgankryze/charts/sealift --version 0.10.0
+   tar -xOf sealift-import-0.10.0.image.tar index.json
+   shasum -a 256 sealift-0.10.0.tgz sealift-import-0.10.0.image.tar
    ```
 
    `index.json` must name the amd64 digest of step 1 and no other platform. A second entry without a platform is that image's build attestation. A save without `--platform` writes every platform present, about twice the size. `--platform` needs Docker 28 or later.
@@ -144,9 +144,9 @@ Everything before the key happens on the connected side. Nothing here was run en
 
    <!-- illustrative -->
    ```sh
-   shasum -a 256 sealift-<version>.tgz sealift-import-<version>.image.tar
-   docker load -i sealift-import-<version>.image.tar
-   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:<version>
+   shasum -a 256 sealift-0.10.0.tgz sealift-import-0.10.0.image.tar
+   docker load -i sealift-import-0.10.0.image.tar
+   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:0.10.0
    ```
 
    The architecture must be `amd64`. The two sha256 lines prove the files; the id depends on the host's image store, so it is not compared. Stop on any difference.
@@ -155,10 +155,10 @@ Everything before the key happens on the connected side. Nothing here was run en
    <!-- illustrative -->
    ```sh
    docker login <harbor-host>
-   docker tag ghcr.io/morgankryze/sealift-import:<version> <harbor-host>/<harbor-project>/sealift-import:<version>
-   docker push <harbor-host>/<harbor-project>/sealift-import:<version>
+   docker tag ghcr.io/morgankryze/sealift-import:0.10.0 <harbor-host>/<harbor-project>/sealift-import:0.10.0
+   docker push <harbor-host>/<harbor-project>/sealift-import:0.10.0
    helm registry login <harbor-host>
-   helm push sealift-<version>.tgz oci://<harbor-host>/<harbor-project>/charts
+   helm push sealift-0.10.0.tgz oci://<harbor-host>/<harbor-project>/charts
    ```
 
    Use the robot account that pushes. When Harbor's certificate comes from an internal authority, give `helm` its file with `--ca-file`, and install the authority for Docker as Docker's documentation says.
@@ -440,7 +440,7 @@ Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod o
 <!-- illustrative -->
 ```sh
 kubectl -n <other-namespace> run reach-check --rm -i --restart=Never \
-  --image=<harbor-host>/<harbor-project>/sealift-import:<version> \
+  --image=<harbor-host>/<harbor-project>/sealift-import:0.10.0 \
   --command -- bash -c 'addr=$(timeout 5 getent hosts sealift.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
 ```
 

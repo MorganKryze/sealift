@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
 ### Added
 
 - The image `ghcr.io/morgankryze/sealift-import` runs `sealift import`, `sealift import-server` and `sealift rollback-list` for the air-gapped side. It holds one binary with no capability on Debian 12 slim, with no Node and no Python, at 153 MB against the exporter's 419 MB on amd64. [Deployment](docs/deployment.md#the-images) describes both images.
@@ -364,7 +366,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/MorganKryze/sealift/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/MorganKryze/sealift/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MorganKryze/sealift/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/MorganKryze/sealift/compare/v0.6.2...v0.7.0
