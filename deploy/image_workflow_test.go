@@ -14,6 +14,7 @@ type workflowStep struct {
 	ID   string
 	Uses string
 	With map[string]any
+	Env  map[string]string
 	Run  string
 }
 
@@ -47,6 +48,8 @@ const (
 	buildPushAction = "docker/build-push-action@"
 	releaseGuard    = "startsWith(github.ref, 'refs/tags/v')"
 	runTag          = ":${{ github.sha }}-${{ steps.version.outputs.value }}-${{ matrix.arch }}"
+	tagBranch       = `if [[ "$REF" == refs/tags/v* ]]; then`
+	tagStamp        = "${REF#refs/tags/}"
 )
 
 func imageWorkflow(t *testing.T) workflow {
@@ -112,15 +115,36 @@ func imageBuild(t *testing.T, j workflowJob, image workflowImage) (int, workflow
 	return found, j.Steps[found]
 }
 
+// scriptLines returns the trimmed lines of one run script.
+func scriptLines(run string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(strings.TrimSpace(run), "\n") {
+		lines = append(lines, strings.TrimSpace(line))
+	}
+	return lines
+}
+
 // runLines returns the trimmed lines of every run script of j.
 func runLines(j workflowJob) []string {
 	var lines []string
 	for _, s := range j.Steps {
-		for line := range strings.SplitSeq(s.Run, "\n") {
-			lines = append(lines, strings.TrimSpace(line))
-		}
+		lines = append(lines, scriptLines(s.Run)...)
 	}
 	return lines
+}
+
+// ifBranch returns the indexes in lines of the line cond and of the first
+// fi after it, or -1 and -1 when either is missing.
+func ifBranch(lines []string, cond string) (open, end int) {
+	open = slices.Index(lines, cond)
+	if open < 0 {
+		return -1, -1
+	}
+	n := slices.Index(lines[open:], "fi")
+	if n < 0 {
+		return -1, -1
+	}
+	return open, open + n
 }
 
 func runIndex(j workflowJob, line string) int {
@@ -298,6 +322,56 @@ func TestImageWorkflowTagsEachRunPerImage(t *testing.T) {
 	}
 }
 
+// A tag run and a main run of the same commit push side by side: the tag
+// run must stamp its builds and read them back under the tag, never dev.
+func TestImageWorkflowStampsATagRunWithItsTag(t *testing.T) {
+	w := imageWorkflow(t)
+	build := job(t, w, "build")
+	version := slices.IndexFunc(build.Steps, func(s workflowStep) bool { return s.ID == "version" })
+	if version < 0 {
+		t.Fatal("build has no version step")
+	}
+	step := build.Steps[version]
+	if got := step.Env["REF"]; got != "${{ github.ref }}" {
+		t.Errorf("version step: REF = %q, want ${{ github.ref }}", got)
+	}
+	want := []string{
+		tagBranch,
+		`echo "value=` + tagStamp + `" >> "$GITHUB_OUTPUT"`,
+		"else",
+		`echo "value=dev" >> "$GITHUB_OUTPUT"`,
+		"fi",
+	}
+	if got := scriptLines(step.Run); !slices.Equal(got, want) {
+		t.Errorf("version step runs %q, want %q", got, want)
+	}
+
+	merge := job(t, w, "merge-manifest")
+	lines := runLines(merge)
+	open, end := ifBranch(lines, tagBranch)
+	if open < 0 {
+		t.Fatal("merge-manifest has no refs/tags/v* branch closed by fi")
+	}
+	if got := merge.Steps[runIndex(merge, tagBranch)].Env["REF"]; got != "${{ github.ref }}" {
+		t.Errorf("merge-manifest: REF = %q, want ${{ github.ref }}", got)
+	}
+	var dev, tag int
+	for i, line := range lines {
+		switch {
+		case !strings.HasPrefix(line, "stamp="):
+		case line == "stamp=dev" && i < open:
+			dev++
+		case line == `stamp="`+tagStamp+`"` && open < i && i < end:
+			tag++
+		default:
+			t.Errorf("merge-manifest: %q sits where it does not belong", line)
+		}
+	}
+	if dev != 1 || tag != 1 {
+		t.Errorf("merge-manifest sets stamp=dev %d times before the refs/tags/v* branch and stamp=%q %d times inside it, want once each", dev, tagStamp, tag)
+	}
+}
+
 func TestImageWorkflowGuardsTheReleaseJobs(t *testing.T) {
 	w := imageWorkflow(t)
 	for _, name := range []string{"check-version", "chart"} {
@@ -309,13 +383,9 @@ func TestImageWorkflowGuardsTheReleaseJobs(t *testing.T) {
 		t.Errorf("merge-manifest: if = %q", got)
 	}
 	lines := runLines(job(t, w, "merge-manifest"))
-	open := slices.Index(lines, `if [[ "$REF" == refs/tags/v* ]]; then`)
+	open, end := ifBranch(lines, tagBranch)
 	if open < 0 {
-		t.Fatal("merge-manifest has no refs/tags/v* branch")
-	}
-	end := open + slices.Index(lines[open:], "fi")
-	if end < open {
-		t.Fatal("merge-manifest: the refs/tags/v* branch has no fi")
+		t.Fatal("merge-manifest has no refs/tags/v* branch closed by fi")
 	}
 	release := 0
 	for i, line := range lines {
@@ -351,12 +421,19 @@ func TestImageWorkflowChecksBothVersionsBeforeTheChart(t *testing.T) {
 		`image="ghcr.io/morgankryze/$1:${GITHUB_REF_NAME#v}"`,
 		`docker pull --quiet --platform "linux/$ARCH" "$image"`,
 		`got=$(docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/sealift "$image" version)`,
-		`if [[ "$got" != "$GITHUB_REF_NAME" ]]; then`,
-		`echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"`,
 	} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("check-version does not run %s", want)
 		}
+	}
+	open, end := ifBranch(lines, `if [[ "$got" != "$GITHUB_REF_NAME" ]]; then`)
+	if open < 0 {
+		t.Error("check-version does not compare the version with the tag")
+	} else if got, want := lines[open+1:end], []string{
+		`echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"`,
+		"exit 1",
+	}; !slices.Equal(got, want) {
+		t.Errorf("check-version on a mismatch runs %q, want %q: the job must fail", got, want)
 	}
 	for _, image := range workflowImages {
 		if !slices.Contains(lines, "check "+image.name) {
