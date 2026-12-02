@@ -146,6 +146,8 @@ describe("a pin the index does not hold", () => {
     fireEvent.click(within(band).getByRole("button", { name: "Decide redis" }))
     const panel = await screen.findByRole("dialog")
     expect(within(panel).getByText("redis 9.9.9 is not on pypi.org. The archive does not carry it.")).toBeInTheDocument()
+    expect(within(panel).getByText("Not in this archive")).toBeInTheDocument()
+    for (const label of ["Release", "Newest version", "Publisher"]) expect(within(panel).queryByText(label)).not.toBeInTheDocument()
     fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The vendor ships it on its own key." } })
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))

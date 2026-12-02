@@ -167,6 +167,8 @@ describe("a review without a dependency the registry lacks", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Decide xlsx" }))
     const panel = await screen.findByRole("dialog")
     expect(within(panel).getByText("xlsx 0.20.3 is not on registry.npmjs.org. The archive does not carry it.")).toBeInTheDocument()
+    expect(within(panel).getByText("Not in this archive")).toBeInTheDocument()
+    for (const label of ["Release", "Newest version", "Publisher"]) expect(within(panel).queryByText(label)).not.toBeInTheDocument()
     expect(within(panel).queryByText(/leave out/i)).not.toBeInTheDocument()
     fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Carried on the vendor's key." } })
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))

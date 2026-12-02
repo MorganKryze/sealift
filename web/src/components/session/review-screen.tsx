@@ -324,6 +324,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
                 version={version}
                 cves={[]}
                 publisher={{ state: "not-available" }}
+                missing
                 fact={`${opened.name} ${version} is not on ${left?.registry ?? "the registry"}. The archive does not carry it.`}
                 reason={reasons.reasons[key] ?? ""}
                 onClose={() => setOpened(null)}

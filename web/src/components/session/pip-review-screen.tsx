@@ -386,6 +386,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
                 version={version}
                 cves={[]}
                 publisher={{ state: "not-available" }}
+                missing
                 fact={`${opened.name} ${version} is not on ${left?.registry ?? "the index"}. The archive does not carry it.`}
                 reason={reasons.reasons[key] ?? ""}
                 onClose={() => setOpened(null)}
