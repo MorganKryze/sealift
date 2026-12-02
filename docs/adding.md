@@ -97,6 +97,8 @@ Where the policy sets a rule to `refuse`, the item shows in a red Refused band w
 
 While an item waits, Seal stays disabled with what opens it, such as `Opens once use-sync-external-store has a reason.` With nothing waiting, Review reads Ready to seal and **Seal** is enabled. If the instance refuses the export, its cause shows under Seal.
 
+While the instance prepares its tools after a start, Review reads This instance is still preparing its tools, and Seal stays disabled with `Opens once its tools are ready.` Review asks the instance again every 5 seconds and shows its answer once the tools are ready, with no reload. **Follow their preparation on Home** opens the page that lists them.
+
 ## Seal
 
 Seal is an update's: the same archive, signature, download and fingerprint, described in [Workflow](workflow.md#seal). The archive holds the added packages and their trees and the peer versions the conflict's choice moved. The signed review names each package the add brings, with the package that brings a hidden one, and each peer conflict carried with its reason. [Archive format](dev/archive-format.md) lists both lists.

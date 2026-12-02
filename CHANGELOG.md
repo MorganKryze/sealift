@@ -21,6 +21,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 - The chart's `files/published.mjs`. `sealift rollback-list` replaces it.
 
+### Fixed
+
+- The Review of an add no longer reads Ready to seal while the instance prepares its tools. It reads This instance is still preparing its tools, keeps **Seal** disabled, and opens it once the tools are ready, with no reload. [Adding packages](docs/adding.md#seal) describes the wait.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added
