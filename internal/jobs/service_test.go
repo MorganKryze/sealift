@@ -929,6 +929,22 @@ func TestQueueExportRefusesASelectionForPip(t *testing.T) {
 	}
 }
 
+// The missing index comes before the selection rule: a server with no
+// index answers that it cannot export pip whatever the body selects.
+func TestPipExportRefusesWithoutTheIndexBeforeTheSelection(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	f.svc.SetPip(nil, nil)
+	req := ExportRequest{Selection: map[string][]string{"requests": {"2.32.3"}}, IncludeProject: true}
+
+	if _, err := f.svc.QueueExport(f.project.ID, f.ref.ID, req); !errors.Is(err, ErrPipNotSetUp) || errors.Is(err, ErrPipSelection) {
+		t.Errorf("QueueExport = %v, want ErrPipNotSetUp", err)
+	}
+	if _, err := f.svc.CheckExport(f.project.ID, f.ref.ID, req); !errors.Is(err, ErrPipNotSetUp) || errors.Is(err, ErrPipSelection) {
+		t.Errorf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, f.project)
+}
+
 // A cancel that lands after the scan step leaves a complete pip-result.json
 // in an analysis that is not done, so the state alone must refuse it.
 func TestQueueExportRefusesAPipAnalysisNotDone(t *testing.T) {

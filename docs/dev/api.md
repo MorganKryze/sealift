@@ -17,7 +17,7 @@ A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc
 | Status | When |
 | --- | --- |
 | 400 | An invalid body: a manifest or a requirements file sealift refuses, a selection it did not resolve, an empty export, an export whose reasons fall short, a target or limit out of range |
-| 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404) |
+| 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404). On a server with no package index, a pip project's export answers its 409 first and `review-check` its refusal, even for an unknown analysis. |
 | 405 | A method the route does not serve; the `Allow` header lists the methods it serves |
 | 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running |
 | 410 | A route a past release served; [Removed routes](#removed-routes) names what replaces it |
@@ -211,7 +211,7 @@ A done export signs the reasons into the `review` of `manifest.json`. [Archive f
 
 ### Checking a request before the export
 
-`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404. While the instance prepares its tools, it answers 409 `tools-missing` with `missing`, as the export does, and reads no analysis. The add's Review sends exactly the reasons `needs` lists.
+`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404, except for a pip project on a server with no package index, which answers the refusal `this server is not set up to export pip projects` first. While the instance prepares its tools, it answers 409 `tools-missing` with `missing`, as the export does, and reads no analysis. The add's Review sends exactly the reasons `needs` lists.
 
 ### pip exports
 
@@ -220,7 +220,7 @@ A pip export carries every package of the analysis, each with the wheel the anal
 1. 409 when the server has no package index, with the detail `this server is not set up to export pip projects`. The server reads neither the analysis nor the reasons first.
 2. 400 when the selection names a package, since the set is the analysis's.
 3. 409 when the analysis is not done or lists no package.
-4. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `jobs: 1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
+4. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
 5. 409 when a refuse rule applies, whatever the reasons.
 6. 400 when the reasons fall short, as [Reasons of a pip export](#reasons-of-a-pip-export) lists.
 
