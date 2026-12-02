@@ -105,7 +105,7 @@ sealift offers no **Analyse without** in three cases:
 - More than 10 dependencies, or half or more of them, are missing. The title reads 12 of 20 dependencies are not on registry.npmjs.org: the deployment may read another registry than expected. Check the registry set in [Deployment](deployment.md#outbound-access), then press **Retry**.
 - The registry did not answer, or answered past its size or time bound. The block shows pnpm's words, as A pinned version is not on npm.
 
-![Analysis stopped: A pinned version is not on npm, lodash 4.17.99](assets/analysis-failed.png)
+![Analysis stopped when the registry gave no answer to the check: A pinned version is not on npm, lodash 4.17.99](assets/analysis-failed.png)
 
 ### No answer from registry.npmjs.org
 
