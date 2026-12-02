@@ -216,6 +216,14 @@ func recordOfManyPackages(t *testing.T) string {
 	return filepath.Join(root, rollbackUser, id, recordFile)
 }
 
+// recordOfAPackagePublishedTwice lists a as published by both attempts.
+func recordOfAPackagePublishedTwice(t *testing.T) string {
+	return writeRecord(t, `{"formatVersion":1,"attempts":[`+
+		`{"n":1,"status":"ended","report":{"packages":[{"name":"a","version":"1.0.0","state":"published"}]}},`+
+		`{"n":2,"status":"ended","report":{"packages":[{"name":"a","version":"1.0.0","state":"published"},`+
+		`{"name":"b","version":"1.0.0","state":"published"}]}}]}`)
+}
+
 // rollbackList runs RollbackList on the record at file.
 func rollbackList(t *testing.T, file string) (string, error) {
 	t.Helper()
@@ -250,6 +258,15 @@ func TestRollbackListReadsStoredRecords(t *testing.T) {
 			"Published by this import:\n\nPossibly published, check each in Nexus first:\no@1.0.0\n  attempt 1: state=failed kind=- reason=\"interrupted\" started=- ended=-\nq@1.0.0\n  attempt 1: state=failed kind=- reason=\"upload failed: 502\" started=- ended=-\n\nNever uploaded, nothing to remove:\n"},
 		{"a package whose every attempt failed before the upload is never uploaded", recordOfRepositoryChecks,
 			"Published by this import:\n\nPossibly published, check each in Nexus first:\nu@1.0.0\n  attempt 1: state=failed kind=nexus reason=\"repository check failed: 503\" started=2026-11-19T08:00:00Z ended=2026-11-19T08:01:00Z\n  attempt 2: state=failed kind=nexus reason=\"upload failed: 502\" started=2026-11-19T09:00:00Z ended=2026-11-19T09:02:00Z\nw@1.0.0\n  attempt 1: state=failed kind=nexus reason=\"upload failed: 502\" started=2026-11-19T08:00:00Z ended=2026-11-19T08:01:00Z\n  attempt 2: state=failed kind=nexus reason=\"repository check failed: 503\" started=2026-11-19T09:00:00Z ended=2026-11-19T09:02:00Z\n\nNever uploaded, nothing to remove:\nr@1.0.0\n  attempt 1: state=failed kind=nexus reason=\"repository check failed: 503\" started=2026-11-19T08:00:00Z ended=2026-11-19T08:01:00Z\n  attempt 2: state=failed kind=nexus reason=\"repository check failed: timeout\" started=2026-11-19T09:00:00Z ended=2026-11-19T09:02:00Z\n"},
+		{"an attempt with no report prints the three headings", func(t *testing.T) string {
+			return writeRecord(t, `{"formatVersion":1,"attempts":[{"n":1,"status":"queued","queuedAt":"2026-11-19T08:00:00Z"}]}`)
+		}, "Published by this import:\n\nPossibly published, check each in Nexus first:\n\nNever uploaded, nothing to remove:\n"},
+		{"an attempt with no report leaves the next attempts listed", func(t *testing.T) string {
+			return writeRecord(t, `{"formatVersion":1,"attempts":[{"n":1,"status":"ended"},`+
+				`{"n":2,"status":"ended","report":{"packages":[{"name":"a","version":"1.0.0","state":"published"}]}}]}`)
+		}, "Published by this import:\na@1.0.0\n\nPossibly published, check each in Nexus first:\n\nNever uploaded, nothing to remove:\n"},
+		{"a package published by two attempts is listed once", recordOfAPackagePublishedTwice,
+			"Published by this import:\na@1.0.0\nb@1.0.0\n\nPossibly published, check each in Nexus first:\n\nNever uploaded, nothing to remove:\n"},
 		{"a record with no attempt prints the three headings", func(t *testing.T) string {
 			return writeRecord(t, `{"formatVersion":1,"attempts":[]}`)
 		}, "Published by this import:\n\nPossibly published, check each in Nexus first:\n\nNever uploaded, nothing to remove:\n"},

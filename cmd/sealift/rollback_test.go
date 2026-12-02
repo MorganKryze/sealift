@@ -182,3 +182,64 @@ func TestRollbackListPrintsTheListOfARecord(t *testing.T) {
 		t.Errorf("stderr %q, want nothing", stderr.String())
 	}
 }
+
+// The store replaces a record by renaming a new file over it, so a running
+// import can swap the file between the command's check and its open.
+func TestRollbackListReadsARecordReplacedAfterItsCheck(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "import.json")
+	if err := os.WriteFile(file, []byte(`{"formatVersion":1,"attempts":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(dir, "import.json.tmp")
+	record := `{"formatVersion":1,"attempts":[{"n":1,"report":{"packages":[{"name":"a","version":"1.0.0","state":"published"}]}}]}`
+	if err := os.WriteFile(next, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked := lstat
+	t.Cleanup(func() { lstat = checked })
+	lstat = func(path string) (os.FileInfo, error) {
+		info, err := checked(path)
+		if err == nil {
+			err = os.Rename(next, path)
+		}
+		return info, err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runRollbackList([]string{file}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	want := "Published by this import:\na@1.0.0\n\nPossibly published, check each in Nexus first:\n\nNever uploaded, nothing to remove:\n"
+	if stdout.String() != want {
+		t.Errorf("stdout %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestRollbackListRefusesADirectoryPutInPlaceAfterItsCheck(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "import.json")
+	if err := os.WriteFile(file, []byte(`{"formatVersion":1,"attempts":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked := lstat
+	t.Cleanup(func() { lstat = checked })
+	lstat = func(path string) (os.FileInfo, error) {
+		info, err := checked(path)
+		if err == nil {
+			if err = os.Remove(path); err == nil {
+				err = os.Mkdir(path, 0o700)
+			}
+		}
+		return info, err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runRollbackList([]string{file}, &stdout, &stderr); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if got, want := stderr.String(), file+" is not an import record\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout %q, want nothing", stdout.String())
+	}
+}
