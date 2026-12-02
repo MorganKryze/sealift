@@ -637,6 +637,12 @@ func TestImageWorkflowMovesLatestToTheHighestTagOnly(t *testing.T) {
 	if highest < tagOpen || open < highest || end > tagEnd {
 		t.Error("merge-manifest compares with the highest version outside the refs/tags/v* branch")
 	}
+	for i := tagOpen + 1; i < tagEnd; i++ {
+		line := lines[i]
+		if (strings.HasPrefix(line, "highest=") && i != highest) || (strings.HasPrefix(line, "stamp=") && line != `stamp="${REF#refs/tags/}"`) {
+			t.Errorf("merge-manifest reassigns %q inside the refs/tags/v* branch", line)
+		}
+	}
 	latest := 0
 	for i, line := range lines {
 		if !strings.Contains(line, ":latest") {

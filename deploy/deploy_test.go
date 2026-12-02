@@ -313,6 +313,22 @@ func TestExamplePolicyKeepsSavedSettings(t *testing.T) {
 
 // The lab mounts a policy whose brand differs from the default in every
 // field, so each one shows on screen.
+// The lab's import side runs the importer image, as a real deployment does.
+func TestLabRunsTheImportSideOnTheImporterImage(t *testing.T) {
+	var c struct {
+		Services map[string]struct{ Image string }
+	}
+	load(t, "../lab/compose.yaml", &c)
+	for _, name := range []string{"import-server", "import"} {
+		if img := c.Services[name].Image; !strings.Contains(img, "sealift-import:") {
+			t.Errorf("lab %s image = %q, want the importer image", name, img)
+		}
+	}
+	if img := c.Services["sealift"].Image; strings.Contains(img, "sealift-import") {
+		t.Errorf("lab sealift image = %q, want the exporter image", img)
+	}
+}
+
 func TestLabPolicyChangesEveryBrandField(t *testing.T) {
 	var c struct {
 		Services map[string]struct {
