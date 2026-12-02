@@ -327,7 +327,8 @@ func checkWithout(list []MissingDependency) error {
 
 // withoutFor is the list a new analysis of project leaves out: names taken
 // against the analysis retry retries, or that analysis' own list on a
-// plain retry, or none for a new update.
+// plain retry, or none for a new update. Each entry is one the project's
+// set still pins at the version recorded.
 func (s *Service) withoutFor(project store.Project, retry string, names []string) ([]MissingDependency, error) {
 	if retry == "" {
 		if names != nil {
@@ -339,42 +340,55 @@ func (s *Service) withoutFor(project store.Project, retry string, names []string
 	if err != nil {
 		return nil, err
 	}
+	var list []MissingDependency
 	if names == nil {
-		return leftOut(info)
+		if list, err = leftOut(info); err != nil || len(list) == 0 {
+			return nil, err
+		}
+	} else {
+		if project.Ecosystem == store.Pip {
+			return nil, fmt.Errorf("%w: only an npm project leaves a dependency out", ErrWithout)
+		}
+		if list, err = withoutOf(info, names); err != nil {
+			return nil, err
+		}
 	}
-	if project.Ecosystem == store.Pip {
-		return nil, fmt.Errorf("%w: only an npm project leaves a dependency out", ErrWithout)
-	}
-	list, err := withoutOf(info, names)
+	set, err := setOf(s.store, project)
 	if err != nil {
 		return nil, err
 	}
-	size, err := setSize(s.store, project)
-	if err != nil {
-		return nil, err
+	// The registry answered for the version it was asked about: an entry
+	// the set has since moved leaves nothing out, and a request naming
+	// one is refused.
+	_, pinned := dropWithout(set, list)
+	for _, w := range list {
+		if slices.Contains(names, w.Name) && !slices.Contains(pinned, w) {
+			return nil, fmt.Errorf("%w: the set no longer pins %s %s, which analysis %s found missing; start an update", ErrWithout, w.Name, w.Version, retry)
+		}
 	}
-	if 2*len(list) >= size {
-		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(list), size)
+	if names != nil && 2*len(pinned) >= len(set.Dependencies) {
+		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(pinned), len(set.Dependencies))
 	}
-	return list, nil
+	return pinned, nil
 }
 
-// setSize counts the dependencies the project's set names: its stored
-// package.json with what its adds brought.
-func setSize(st *store.Store, p store.Project) (int, error) {
+// setOf is the project's set as a manifest: its stored package.json with
+// what its adds brought and moved.
+func setOf(st *store.Store, p store.Project) (npm.Manifest, error) {
 	raw, err := readAllRegular(filepath.Join(p.Dir, "package.json"))
 	if err != nil {
-		return 0, fmt.Errorf("jobs: read package.json: %w", err)
+		return npm.Manifest{}, fmt.Errorf("jobs: read package.json: %w", err)
 	}
 	m, err := npm.ParseManifest(bytes.NewReader(raw))
 	if err != nil {
-		return 0, fmt.Errorf("jobs: parse package.json: %w", err)
+		return npm.Manifest{}, fmt.Errorf("jobs: parse package.json: %w", err)
 	}
 	set, err := projectPinsOf(st, p)
 	if err != nil {
-		return 0, err
+		return npm.Manifest{}, err
 	}
-	return len(withVersions(m, set.Versions).Dependencies), nil
+	m.Dependencies = withVersions(m, set.Versions).Dependencies
+	return m, nil
 }
 
 // dropWithout is m without each dependency of list that m pins at the

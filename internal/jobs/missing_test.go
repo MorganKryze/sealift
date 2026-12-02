@@ -857,3 +857,45 @@ func TestLeavesNothingOutWhenTheSetPinsAnotherVersion(t *testing.T) {
 		t.Errorf("ranked %+v, want xlsx among them", result.Dependencies)
 	}
 }
+
+// moveXlsx pins xlsx at 0.21.0 in f's stored package.json, as a new file
+// would, so the set no longer pins the 0.20.3 the earlier analyses found
+// missing.
+func (f missingFixture) moveXlsx(t *testing.T) {
+	t.Helper()
+	moved := strings.Replace(missingProject, `"xlsx":"0.20.3"`, `"xlsx":"0.21.0"`, 1)
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "package.json"), []byte(moved), 0o664); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeavesNothingOutWhenTheSetNoLongerPinsTheLeftOutVersion(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "cancelled", "", `[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	f.moveXlsx(t)
+	got := f.submitted(t)
+	info, err := f.svc.RetryAnalysis(f.project.ID, "20261201T110000Z")
+	if err != nil {
+		t.Fatalf("RetryAnalysis: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if len(*got) != 1 || (*got)[0] != nil {
+		t.Fatalf("without.json at submit = %+v, want none: the set pins xlsx 0.21.0", *got)
+	}
+}
+
+func TestRefusesToLeaveOutAVersionTheSetNoLongerPins(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "failed", "", `[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	f.moveXlsx(t)
+	before := f.analyses(t)
+	for _, retry := range []string{f.failed, "20261201T110000Z"} {
+		_, err := f.svc.AnalyseWithout(f.project.ID, retry, []string{"xlsx"})
+		if !errors.Is(err, ErrWithout) || !strings.Contains(fmt.Sprint(err), "the set no longer pins xlsx 0.20.3") {
+			t.Errorf("AnalyseWithout(%s) = %v, want it refused: the set pins xlsx 0.21.0", retry, err)
+		}
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusals, want %v: nothing queued", after, before)
+	}
+}
