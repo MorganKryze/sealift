@@ -154,7 +154,7 @@ A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
 
 | Route | Purpose |
 | --- | --- |
-| `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, or when a tool the export needs is not ready (`tools-missing`). |
+| `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, when a tool the export needs is not ready (`tools-missing`), or for a pip export on a server with no package index. |
 | `POST /api/projects/{projectId}/analyses/{analysisId}/review-check` | What the export would say of the same body, without queueing or writing anything, below. 409 `tools-missing` while a tool the export needs is not ready, as the export answers. |
 | `GET /api/projects/{projectId}/exports/{exportId}` | The export: state, steps, failure, and once done its files. |
 | `DELETE /api/projects/{projectId}/exports/{exportId}` | Delete the export and its files. |
@@ -217,11 +217,12 @@ A done export signs the reasons into the `review` of `manifest.json`. [Archive f
 
 A pip export carries every package of the analysis, each with the wheel the analysis recorded. Its body holds an empty selection and the reasons the set needs: `{"selection":{},"reasons":[...]}`. The server checks the request against the stored analysis and the policy of its start, in this order, and a refused request creates no export:
 
-1. 400 when the selection names a package, since the set is the analysis's.
-2. 409 when the analysis is not done or lists no package.
-3. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `jobs: 1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
-4. 409 when a refuse rule applies, whatever the reasons.
-5. 400 when the reasons fall short, as [Reasons of a pip export](#reasons-of-a-pip-export) lists.
+1. 409 when the server has no package index, with the detail `this server is not set up to export pip projects`. The server reads neither the analysis nor the reasons first.
+2. 400 when the selection names a package, since the set is the analysis's.
+3. 409 when the analysis is not done or lists no package.
+4. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `jobs: 1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
+5. 409 when a refuse rule applies, whatever the reasons.
+6. 400 when the reasons fall short, as [Reasons of a pip export](#reasons-of-a-pip-export) lists.
 
 A queued pip export runs these steps:
 

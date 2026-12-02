@@ -1023,6 +1023,48 @@ func TestQueueExportRefusesPipWithoutTheIndex(t *testing.T) {
 	noExportReserved(t, f.project)
 }
 
+// A server that cannot export pip at all says so first: asking the reasons
+// before would have the user write them for an export that cannot run.
+func TestQueueExportRefusesPipWithoutTheIndexBeforeTheReasons(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	path := filepath.Join(f.ref.Dir, "pip-result.json")
+	var res PipResult
+	if err := f.st.ReadJSON(path, &res); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(res.Packages, func(p PipPackage) bool { return p.Name == "requests" })
+	if i < 0 {
+		t.Fatal("the analysis lists no requests")
+	}
+	res.Packages[i].Yanked = &PipYanked{Reason: "Broken release"}
+	if err := f.st.WriteJSON(path, res); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetPip(nil, nil)
+
+	_, err := f.svc.QueueExport(f.project.ID, f.ref.ID, ExportRequest{Selection: map[string][]string{}})
+	var reasons *ErrInvalidReasons
+	if !errors.Is(err, ErrPipNotSetUp) || errors.As(err, &reasons) {
+		t.Fatalf("QueueExport = %v, want ErrPipNotSetUp and no reason asked", err)
+	}
+	noExportReserved(t, f.project)
+}
+
+// The check refuses as the export does, before it reads the analysis: an
+// unreadable result still answers that the server cannot export pip.
+func TestCheckExportRefusesPipWithoutTheIndex(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	if err := os.WriteFile(filepath.Join(f.ref.Dir, "pip-result.json"), []byte("{"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetPip(nil, nil)
+
+	if _, err := f.svc.CheckExport(f.project.ID, f.ref.ID, ExportRequest{Selection: map[string][]string{}}); !errors.Is(err, ErrPipNotSetUp) {
+		t.Fatalf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, f.project)
+}
+
 // The import refuses a manifest that lists no package, so an archive of an
 // empty set would cross the air gap only to be refused at the kiosk.
 func TestQueueExportRefusesAnEmptyPipAnalysis(t *testing.T) {

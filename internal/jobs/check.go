@@ -65,7 +65,7 @@ func (s *Service) CheckExport(projectID, analysisID string, req ExportRequest) (
 		return ReviewCheck{}, err
 	}
 	if project.Ecosystem == store.Pip {
-		result, err := s.preparePipExport(project, analysisID, req)
+		result, _, err := s.preparePipExport(project, analysisID, req)
 		if err != nil {
 			return ReviewCheck{}, err
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/tools"
 )
 
@@ -125,6 +126,38 @@ func TestReviewCheckWordsAConflictOfTheExportAsItsCause(t *testing.T) {
 	}
 	if check.Ready || !slices.Equal(check.Refusals, []string{*problem.Detail}) || len(check.Needs) != 0 {
 		t.Errorf("check = %+v, want the export's %q as its one refusal", check, *problem.Detail)
+	}
+}
+
+// notSetUpForPip is the export's cause on a server with no package index.
+const notSetUpForPip = "this server is not set up to export pip projects"
+
+func TestQueueExportAnswers409WithoutTheIndex(t *testing.T) {
+	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	markYanked(t, h, project, analysis.ID)
+	h.Service.SetPip(nil, nil)
+
+	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)
+	if p := decodeProblem(t, body); status != http.StatusConflict || deref(p.Detail) != notSetUpForPip {
+		t.Errorf("an export with no index answered %d %s, want 409 saying %q", status, body, notSetUpForPip)
+	}
+	if exports, err := h.Store.Exports(project.ID); err != nil || len(exports) != 0 {
+		t.Errorf("Exports = %v, %v, want none", exports, err)
+	}
+}
+
+func TestReviewCheckGivesTheMissingIndexAsItsOneRefusal(t *testing.T) {
+	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	markYanked(t, h, project, analysis.ID)
+	h.Service.SetPip(nil, nil)
+
+	var check ReviewCheck
+	url := fmt.Sprintf("%s/api/projects/%s/analyses/%s/review-check", srv.URL, project.ID, analysis.ID)
+	if status := postJSON(t, url, ExportRequest{Selection: map[string][]string{}}, &check); status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+	if check.Ready || !slices.Equal(check.Refusals, []string{notSetUpForPip}) || len(check.Needs) != 0 || len(check.ReasonProblems) != 0 {
+		t.Errorf("check = %+v, want %q as its one refusal", check, notSetUpForPip)
 	}
 }
 

@@ -343,24 +343,19 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 	return s.submitExport(job, projectID, analysisID, pending)
 }
 
-// queuePipExport is QueueExport for a pip project: the export carries the
-// analysis's whole set, so it takes no selection, and every package needs
-// the wheel the analysis chose. It then applies the refuse rules, then
-// checks the reasons, all against the stored analysis and the rules of
-// the server's start. A refusal reserves nothing.
+// queuePipExport is QueueExport for a pip project: the server needs its
+// package index, the export carries the analysis's whole set, so it takes
+// no selection, and every package needs the wheel the analysis chose. It
+// then applies the refuse rules, then checks the reasons, all against the
+// stored analysis and the rules of the server's start. A refusal reserves
+// nothing.
 func (s *Service) queuePipExport(project store.Project, analysisID string, req ExportRequest) (store.ExportInfo, error) {
-	result, err := s.preparePipExport(project, analysisID, req)
+	result, index, err := s.preparePipExport(project, analysisID, req)
 	if err != nil {
 		return store.ExportInfo{}, err
 	}
 	if problems := CheckPipReasons(result, req.Reasons); len(problems) > 0 {
 		return store.ExportInfo{}, &ErrInvalidReasons{Problems: problems}
-	}
-	s.mu.Lock()
-	index := s.index
-	s.mu.Unlock()
-	if index == nil {
-		return store.ExportInfo{}, errors.New("jobs: this server is not set up to export pip projects")
 	}
 
 	pending, err := s.store.NewDir("exports", project.ID)
@@ -429,32 +424,39 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 
 // preparePipExport reads a pip analysis for an export of req and applies
 // every refusal that comes before the reasons, the refuse rules included.
-// QueueExport and CheckExport share it.
-func (s *Service) preparePipExport(project store.Project, analysisID string, req ExportRequest) (PipResult, error) {
+// It refuses with ErrPipNotSetUp before anything else, and returns the
+// index it checked with the result. QueueExport and CheckExport share it.
+func (s *Service) preparePipExport(project store.Project, analysisID string, req ExportRequest) (PipResult, *pip.Client, error) {
+	s.mu.Lock()
+	index := s.index
+	s.mu.Unlock()
+	if index == nil {
+		return PipResult{}, nil, ErrPipNotSetUp
+	}
 	if len(req.Selection) > 0 {
-		return PipResult{}, ErrPipSelection
+		return PipResult{}, nil, ErrPipSelection
 	}
 	analysisInfo, err := s.store.AnalysisInfo(project.ID, analysisID)
 	if err != nil {
-		return PipResult{}, err
+		return PipResult{}, nil, err
 	}
 	if analysisInfo.State != store.Done {
-		return PipResult{}, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
+		return PipResult{}, nil, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
 	}
 	var result PipResult
 	if err := json.Unmarshal(analysisInfo.PipResult, &result); err != nil {
-		return PipResult{}, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
+		return PipResult{}, nil, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
 	}
 	if len(result.Packages) == 0 {
-		return PipResult{}, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)
+		return PipResult{}, nil, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)
 	}
 	if err := pipBlockedRefusal(result); err != nil {
-		return PipResult{}, err
+		return PipResult{}, nil, err
 	}
 	if err := pipRefusals(result, s.Review); err != nil {
-		return PipResult{}, err
+		return PipResult{}, nil, err
 	}
-	return result, nil
+	return result, index, nil
 }
 
 // submitExport queues an export job whose directory pending holds, and
