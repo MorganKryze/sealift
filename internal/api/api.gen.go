@@ -211,22 +211,25 @@ func (e PreparingItemState) Valid() bool {
 
 // Defines values for ReasonKind.
 const (
-	CveWithoutFix ReasonKind = "cve-without-fix"
-	MajorJump     ReasonKind = "major-jump"
-	PeerMismatch  ReasonKind = "peer-mismatch"
-	Yanked        ReasonKind = "yanked"
+	ReasonKindCveWithoutFix ReasonKind = "cve-without-fix"
+	ReasonKindMajorJump     ReasonKind = "major-jump"
+	ReasonKindMissing       ReasonKind = "missing"
+	ReasonKindPeerMismatch  ReasonKind = "peer-mismatch"
+	ReasonKindYanked        ReasonKind = "yanked"
 )
 
 // Valid indicates whether the value is a known member of the ReasonKind enum.
 func (e ReasonKind) Valid() bool {
 	switch e {
-	case CveWithoutFix:
+	case ReasonKindCveWithoutFix:
 		return true
-	case MajorJump:
+	case ReasonKindMajorJump:
 		return true
-	case PeerMismatch:
+	case ReasonKindMissing:
 		return true
-	case Yanked:
+	case ReasonKindPeerMismatch:
+		return true
+	case ReasonKindYanked:
 		return true
 	default:
 		return false
@@ -1086,7 +1089,7 @@ type QueueAnalysisRequest struct {
 	Without []string `json:"without"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
 	Dependencies []string   `json:"dependencies"`
@@ -1106,7 +1109,7 @@ type ReasonNeed struct {
 	Dependencies []string  `json:"dependencies"`
 	From         *string   `json:"from,omitempty"`
 
-	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch.
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing.
 	Kind        string  `json:"kind"`
 	Peer        *string `json:"peer,omitempty"`
 	PeerVersion *string `json:"peerVersion,omitempty"`

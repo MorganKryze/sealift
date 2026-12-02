@@ -2596,8 +2596,8 @@ func TestQueueExportRepeatsNoReasonText(t *testing.T) {
 
 	secret := "internal ticket SEC-4411   <img src=x>"
 	reasons := []Reason{
-		{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: secret},
-		{Kind: CveWithoutFix, Dependencies: []string{"left-pad"}, Text: "left-pad SEC-4411 is fine"},
+		{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: secret},
+		{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"left-pad"}, Text: "left-pad SEC-4411 is fine"},
 	}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: map[string][]string{"left-pad": {"2.0.0"}}, Reasons: &reasons})
 	data, err := io.ReadAll(resp2.Body)
@@ -2875,7 +2875,7 @@ func TestQueueExportAcceptsAReasonForADependencyLeftOutUnderRefuse(t *testing.T)
 		t.Errorf("detail = %q, want %q", *problem.Detail, want)
 	}
 
-	reasons := []Reason{{Kind: CveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."}}
+	reasons := []Reason{{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."}}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: sel, Reasons: &reasons})
 	if resp2.StatusCode != http.StatusAccepted {
 		data, _ := io.ReadAll(resp2.Body)
@@ -2896,8 +2896,8 @@ func TestQueueExportAcceptsTheReasonsItNeeds(t *testing.T) {
 	reasonsAnalysis(t, h, project.Id)
 
 	reasons := []Reason{
-		{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: "Version 2 keeps the same API for us."},
-		{Kind: CveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."},
+		{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: "Version 2 keeps the same API for us."},
+		{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."},
 	}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: map[string][]string{"left-pad": {"2.0.0"}, "is-even": {"1.0.0"}}, Reasons: &reasons})
 	if resp2.StatusCode != http.StatusAccepted {
@@ -3050,7 +3050,7 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 
 	manyReasons := make([]Reason, maxRequestEntries+1)
 	for i := range manyReasons {
-		manyReasons[i] = Reason{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: "x"}
+		manyReasons[i] = Reason{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: "x"}
 	}
 	manyNames := make([]string, maxRequestEntries+1)
 	for i := range manyNames {
@@ -3070,11 +3070,11 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 		{"10,001 dependencies in the selection", "the export selection holds more than 10000 dependencies",
 			ExportRequest{Selection: bigSelection}},
 		{"10,001 dependencies in a reason", "reason 1 holds more than 10000 dependencies",
-			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: MajorJump, Dependencies: manyNames, Text: "x"}}}},
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: manyNames, Text: "x"}}}},
 		{"a selected name of 215 bytes", "a dependency name in the export selection is longer than 214 bytes",
 			ExportRequest{Selection: map[string][]string{long: {"1.0.0"}}}},
 		{"a reason's name of 215 bytes", "reason 1 names a dependency longer than 214 bytes",
-			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: MajorJump, Dependencies: []string{long}, Text: "x"}}}},
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: []string{long}, Text: "x"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3102,7 +3102,7 @@ func TestQueueExportAcceptsTheRequestAtItsBounds(t *testing.T) {
 	reasonsAnalysis(t, h, project.Id)
 	reasons := make([]Reason, maxRequestEntries)
 	for i := range reasons {
-		reasons[i] = Reason{Kind: MajorJump, Dependencies: []string{strings.Repeat("a", maxNameBytes)}, Text: "x"}
+		reasons[i] = Reason{Kind: ReasonKindMajorJump, Dependencies: []string{strings.Repeat("a", maxNameBytes)}, Text: "x"}
 	}
 	selection := map[string][]string{strings.Repeat("b", maxNameBytes): {"1.0.0"}}
 	for i := range maxRequestEntries - 1 {
