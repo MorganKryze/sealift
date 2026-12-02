@@ -17,7 +17,7 @@ The chart runs one container, sealift's, and ships no gateway: no nginx, no oaut
 
 The pod runs as a non-root user, with a read-only root filesystem, every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. A namespace that enforces the Kubernetes `restricted` standard admits it. The chart needs Kubernetes 1.25 or later.
 
-The chart's version and `appVersion` both equal the release: version 0.9.0 runs the image `ghcr.io/morgankryze/sealift:0.9.0`.
+The chart's version and `appVersion` both equal the release: version X.Y.Z runs the importer `ghcr.io/morgankryze/sealift-import:X.Y.Z`. Through 0.9.0, the chart ran `ghcr.io/morgankryze/sealift`, which now refuses the import roles.
 
 ## Values
 
@@ -25,7 +25,7 @@ An empty value marked required is a drop-in. The chart refuses to render until i
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `image.repository` | `ghcr.io/morgankryze/sealift` | The image. Set it to the copy in Harbor |
+| `image.repository` | `ghcr.io/morgankryze/sealift-import` | The importer. Set it to the copy in Harbor |
 | `image.tag` | empty | Empty means the chart's `appVersion` |
 | `image.digest` | empty | When set, the pod pulls this digest |
 | `image.pullPolicy` | `IfNotPresent` | |
@@ -96,11 +96,11 @@ The NetworkPolicy admits traffic from the ingress controller's namespace only, n
 - the Secret to create and its keys, `nexus-pip-password` included when `nexus.pipUser` is set;
 - the public key's sha256, to compare with the one on the collection's Instance page;
 - a warning when persistence is off;
-- the command that checks the network policy, which runs the release's own image in another namespace and prints one line, or a warning when the policy is off.
+- the command that checks the network policy, which runs the release's own image in another namespace and prints a resolve line, then a connect line when the name resolves, or a warning when the policy is off.
 
 ## Rollback list
 
-`files/published.mjs` sits in the chart. It reads one import record and lists what the import published: [the rollback list](runbook.md#the-rollback-list).
+The importer holds `sealift rollback-list`, which reads one import record and lists what the import published: [the rollback list](runbook.md#the-rollback-list) runs it in the pod.
 
 ## Argo CD
 
@@ -113,7 +113,7 @@ Both files have placeholders for Harbor, the values repository and the namespace
 
 ## Release
 
-A pushed tag `vX.Y.Z` builds the image and, once the image is published, packages the chart with version and `appVersion` `X.Y.Z` and pushes it to `oci://ghcr.io/morgankryze/charts/sealift`. A failed push fails the job and names the cause. To recover, rerun the job, or run `helm package charts/sealift --version X.Y.Z --app-version X.Y.Z` from the tag and carry the tgz. GHCR can make the package private on its first push: check that it is public before an anonymous `helm pull` or Argo CD reads it.
+A pushed tag `vX.Y.Z` builds both images and, once both are published, packages the chart with version and `appVersion` `X.Y.Z` and pushes it to `oci://ghcr.io/morgankryze/charts/sealift`. A failed push fails the job and names the cause. To recover, rerun the job, or run `helm package charts/sealift --version X.Y.Z --app-version X.Y.Z` from the tag and carry the tgz. GHCR can make the package private on its first push: check that it is public before an anonymous `helm pull` or Argo CD reads it.
 
 ## Checks
 

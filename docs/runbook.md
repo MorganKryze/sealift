@@ -111,59 +111,59 @@ The volume `sealift-data` holds the private signing key. A lost volume means a n
 
 ## Values that cross by another channel
 
-Five values prove that what arrives is what left: the public key and its `Public key sha256`, the archive's sha256, the image's amd64 manifest digest, and the sha256 of the chart tgz and of the image tar. Send them by a channel that is neither the kiosk nor the USB key: a ticket, a call, a printed sheet. A copy that crosses on the key proves nothing, since whoever swaps a file swaps the value beside it. Every comparison below uses the copy you received by that channel: the key's fingerprint at step 7 of [the checklist](#the-checklist), the archive's sha256 in `Expected sha256 (optional)`, and the two sha256 lines at the Harbor step.
+Five values prove that what arrives is what left: the public key and its `Public key sha256`, the archive's sha256, the importer's amd64 manifest digest, and the sha256 of the chart tgz and of the importer's image tar. Send them by a channel that is neither the kiosk nor the USB key: a ticket, a call, a printed sheet. A copy that crosses on the key proves nothing, since whoever swaps a file swaps the value beside it. Every comparison below uses the copy you received by that channel: the key's fingerprint at step 7 of [the checklist](#the-checklist), the archive's sha256 in `Expected sha256 (optional)`, and the two sha256 lines at the Harbor step.
 
 ## From GHCR through the key into Harbor
 
-Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test.
+Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test. The image that crosses is the importer, `ghcr.io/morgankryze/sealift-import`; the exporter `ghcr.io/morgankryze/sealift` stays on the connected side. `<version>` is the release without its `v`, such as `1.2.3`.
 
-1. Pull the image for `linux/amd64` and record the digest of its amd64 manifest:
+1. Pull the importer for `linux/amd64` and record the digest of its amd64 manifest:
 
    <!-- illustrative -->
    ```sh
-   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift:0.9.0
-   docker buildx imagetools inspect ghcr.io/morgankryze/sealift:0.9.0
+   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift-import:<version>
+   docker buildx imagetools inspect ghcr.io/morgankryze/sealift-import:<version>
    ```
 
    Write down the digest on the `Platform: linux/amd64` line. Docker Desktop keeps every platform it pulled under one tag, so `docker image inspect` on a Mac can print `arm64` even after this pull: the save below picks the platform.
-2. Save the amd64 image alone, pull the chart, and check what the tar holds:
+2. Save the amd64 importer alone, pull the chart, and check what the tar holds:
 
    <!-- illustrative -->
    ```sh
-   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift:0.9.0 -o sealift-0.9.0.image.tar
-   helm pull oci://ghcr.io/morgankryze/charts/sealift --version 0.9.0
-   tar -xOf sealift-0.9.0.image.tar index.json
-   shasum -a 256 sealift-0.9.0.tgz sealift-0.9.0.image.tar
+   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:<version> -o sealift-import-<version>.image.tar
+   helm pull oci://ghcr.io/morgankryze/charts/sealift --version <version>
+   tar -xOf sealift-import-<version>.image.tar index.json
+   shasum -a 256 sealift-<version>.tgz sealift-import-<version>.image.tar
    ```
 
    `index.json` must name the amd64 digest of step 1 and no other platform. A second entry without a platform is that image's build attestation. A save without `--platform` writes every platform present, about twice the size. `--platform` needs Docker 28 or later.
 
-   The first `helm push` of a release creates the package `ghcr.io/morgankryze/charts/sealift`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
+   The first push of a new package to GHCR can leave it private. The first release that carries the importer creates the package `ghcr.io/morgankryze/sealift-import`: the maintainer makes it public on GitHub after that first push, as for the chart. The first `helm push` of a release creates the package `ghcr.io/morgankryze/charts/sealift`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
 3. Carry the two files through the key and send the recorded values by [another channel](#values-that-cross-by-another-channel). No other image crosses: oauth2-proxy and ingress-nginx are your team's.
 4. On the air-gapped side, check before you push anything. Both sha256 lines must match the values you received by the other channel:
 
    <!-- illustrative -->
    ```sh
-   shasum -a 256 sealift-0.9.0.tgz sealift-0.9.0.image.tar
-   docker load -i sealift-0.9.0.image.tar
-   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift:0.9.0
+   shasum -a 256 sealift-<version>.tgz sealift-import-<version>.image.tar
+   docker load -i sealift-import-<version>.image.tar
+   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:<version>
    ```
 
    The architecture must be `amd64`. The two sha256 lines prove the files; the id depends on the host's image store, so it is not compared. Stop on any difference.
-5. Push the image into `<harbor-host>/<harbor-project>` and the chart into a path apart, so that an image and a chart both named `sealift` at one version never overwrite each other:
+5. Push the importer into `<harbor-host>/<harbor-project>/sealift-import` and the chart into a path apart, so that an image and a chart never overwrite each other:
 
    <!-- illustrative -->
    ```sh
    docker login <harbor-host>
-   docker tag ghcr.io/morgankryze/sealift:0.9.0 <harbor-host>/<harbor-project>/sealift:0.9.0
-   docker push <harbor-host>/<harbor-project>/sealift:0.9.0
+   docker tag ghcr.io/morgankryze/sealift-import:<version> <harbor-host>/<harbor-project>/sealift-import:<version>
+   docker push <harbor-host>/<harbor-project>/sealift-import:<version>
    helm registry login <harbor-host>
-   helm push sealift-0.9.0.tgz oci://<harbor-host>/<harbor-project>/charts
+   helm push sealift-<version>.tgz oci://<harbor-host>/<harbor-project>/charts
    ```
 
    Use the robot account that pushes. When Harbor's certificate comes from an internal authority, give `helm` its file with `--ca-file`, and install the authority for Docker as Docker's documentation says.
 
-The tgz holds `files/published.mjs`, the script of [the rollback list](#the-rollback-list). Extract it now: `tar -xzf sealift-0.9.0.tgz sealift/files/published.mjs`.
+The chart's `image.repository` then names `<harbor-host>/<harbor-project>/sealift-import`, as [the values in Git](#the-values-in-git) show.
 
 ## The Secret
 
@@ -232,7 +232,7 @@ Create `<values-path>/values.yaml` in `<values-repo-url>`. It starts from `chart
 <!-- illustrative -->
 ```yaml
 image:
-  repository: <harbor-host>/<harbor-project>/sealift
+  repository: <harbor-host>/<harbor-project>/sealift-import
 imagePullSecrets:
   - name: <pull-secret>
 nexus:
@@ -419,9 +419,10 @@ Run the steps in order. A step is done when its expected result shows. The list 
 | | | `MinIO has no bucket user-<name> yet: nothing to list` | Ask the administrators for the bucket `user-<name>` of the signed-in user |
 | | | **Archives** shows `MinIO could not list packages/pip/: ` and MinIO's reason | The MinIO policy does not cover `packages/pip/`. Ask the administrators for the policy of [the request](admin-request.md#minio) |
 | 7. The trusted key | The `Public key sha256` under Trusted key on the Instance page equals the fingerprint that step 3 of [the connected side](#the-connected-side) wrote down, as you received it by [another channel](#values-that-cross-by-another-channel) | A different value | The key in the values is from another volume. Download it again from the volume that exports |
-| 8. The network policy | First run the command under this table with `-n <ingress-namespace>`: it must print `reached 200`, which proves the address and the port. Then run it from a pod in another namespace: the pod starts and prints a line that begins `blocked: TimeoutError`. No other line passes, and a timeout without the first run proves nothing (a wrong port also times out) | `reached 200` | The network plugin ignores the NetworkPolicy. Ask the administrators to enable enforcement before anyone relies on the policy |
-| | | `blocked: TypeError ENOTFOUND` | The address is wrong: the name `sealift.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
-| | | `blocked: TypeError ECONNREFUSED` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
+| 8. The network policy | First run the command under this table with `-n <ingress-namespace>`: it must print `resolved` and an address, then `reached`, which proves the name, the address and the port. Then run it from a pod in another namespace: the pod starts, prints `resolved` and an address, then `blocked: timeout`. Only `blocked: timeout` on the connect line proves the policy, and a timeout without the first run proves nothing (a wrong port also times out) | `reached` on the connect line | The network plugin ignores the NetworkPolicy. Ask the administrators to enable enforcement before anyone relies on the policy |
+| | | `not resolved: timeout`, and no connect line | The other namespace blocks DNS, so the check proved nothing. Take a namespace that allows egress and DNS |
+| | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
+| | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
 | | | The pod never starts (`ErrImagePull`, `Pending`), or kubectl ends with `timed out waiting for the condition`, and no line is printed | The check proved nothing. Fix the pull (see below) and run it again |
 | 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers` |
 | 10. An import | In **Archives**, start the archive from [the connected side](#the-connected-side) with its sha256 in `Expected sha256 (optional)`, an npm archive and a Python one. Each import ends `Complete` | `Refused` with the signature check named | The trusted key differs from the exporting key. Redo step 7 |
@@ -434,16 +435,16 @@ Run the steps in order. A step is done when its expected result shows. The list 
 
 ### Step 8, the network policy check
 
-Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the sealift image that Harbor already serves, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`. The service is named `sealift` after the Application:
+Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the importer that Harbor already serves, with its `bash` and `getent`, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`, and it must allow egress and DNS: a policy there that drops the probe's own traffic also ends in a timeout, and proves nothing. The service is named `sealift` after the Application:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <other-namespace> run reach-check --rm -i --restart=Never \
-  --image=<harbor-host>/<harbor-project>/sealift:0.9.0 \
-  --command -- node -e 'fetch("http://sealift.<namespace>.svc:8080/healthz",{signal:AbortSignal.timeout(5000)}).then(r=>console.log("reached",r.status),e=>console.log(["blocked:",e.name,e.cause&&e.cause.code].filter(Boolean).join(" ")))'
+  --image=<harbor-host>/<harbor-project>/sealift-import:<version> \
+  --command -- bash -c 'addr=$(timeout 5 getent hosts sealift.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
 ```
 
-The expected result is one printed line that begins `blocked: TimeoutError`: the packet was dropped, so the policy is enforced. A `reached 200` line means the policy is not enforced. Any `blocked: TypeError` line, with `ENOTFOUND` or `ECONNREFUSED` after it, is not a pass: the table says what each means.
+The pod prints a resolve line, then a connect line when the name resolves. The resolve line has its own timeout, so a blocked DNS never reads as a dropped connection. The expected result is `resolved` and an address, then `blocked: timeout`: the packet was dropped, so the policy is enforced. `reached` means the policy is not enforced. `not resolved: timeout`, `not resolved: unknown name` and `blocked: Connection refused` are not a pass: the table says what each means. In the lab, at commit 56d33ff, the importer printed each of the five lines in the case the table gives it.
 
 A pod that never starts proves nothing, and kubectl then ends with `timed out waiting for the condition`, which looks like a timeout. Open `kubectl -n <other-namespace> get pod reach-check` in a second terminal. If the pod is in `ErrImagePull` or `ImagePullBackOff`, the other namespace lacks the pull secret: create `<pull-secret>` there as [the Secret](#the-secret) shows, and add `--overrides='{"spec":{"imagePullSecrets":[{"name":"<pull-secret>"}]}}'`. A namespace that enforces the `restricted` standard refuses the pod at once, with a message that names the rule: take a namespace that does not.
 
@@ -482,8 +483,16 @@ The check passes when the command prints no path and kubectl ends with `command 
 
 ## Upgrades
 
+From 0.9.0, rename the image first. The import side runs `ghcr.io/morgankryze/sealift-import`, and the exporter refuses the import roles. Point `image.repository` in the values at `<harbor-host>/<harbor-project>/sealift-import`. A sync that bumps only the version leaves a pod that stops at its start, and its log reads:
+
+```
+sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import
+```
+
+Nothing else changes on the import side: the records, the Secret and the other values carry over. [Deployment](deployment.md#from-090) gives the lab run that proved it.
+
 1. Take [the backup](#backup-and-restore) of the import's records, and of the collection's volume when the connected side changes.
-2. Carry the new image and chart through [Harbor](#from-ghcr-through-the-key-into-harbor).
+2. Carry the new importer and chart through [Harbor](#from-ghcr-through-the-key-into-harbor).
 3. Bump `targetRevision` in `application.yaml` to the new release, and `image.tag` if you pin it.
 4. Run [the check](#checking-that-no-import-runs) until it passes.
 5. For the first release that imports Python packages: have the MinIO policy extended to `packages/pip/`, as [the request](admin-request.md#minio) gives it, or **Archives** shows `MinIO could not list packages/pip/: ` with MinIO's reason on every refresh. Set `nexus.pipRepository`, and `nexus.pipUser` with its Secret key when the role is on a second user, or a Python archive is refused with `the settings name no pip repository: set nexus.pip.repository`.
@@ -581,22 +590,22 @@ for v in 2.0.0 1.0.0 1.5.0 3.0.0-beta.1 2.1.0; do
     -F "npm.asset=@sealift-probe-latest-check-$v.tgz" \
     "<nexus-url>/service/rest/v1/components?repository=<test-repository>"
   curl --cacert ../ca.pem -s -u <probe-user> "<nexus-url>/repository/<test-repository>/@sealift-probe%2flatest-check" \
-    | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d)["dist-tags"]))'
+    | grep -o '"dist-tags":{[^}]*}'
 done
 ```
 
-Each round prints `upload 204`, then the tags. Any other code is a failed upload: stop. A JSON error, `undefined` or a missing line means the read failed, and the round proved nothing. The tags must read `{ latest: '2.0.0' }` after the first four uploads (2.0.0, 1.0.0, 1.5.0 and 3.0.0-beta.1) and `{ latest: '2.1.0' }` after the last. Then delete the component `@sealift-probe/latest-check` in Nexus under **Browse**, and the folder `probe`.
+Each round prints `upload 204`, then the tags. Any other code is a failed upload: stop. A missing line means the read failed, and the round proved nothing. The tags must read `"dist-tags":{"latest":"2.0.0"}` after the first four uploads (2.0.0, 1.0.0, 1.5.0 and 3.0.0-beta.1) and `"dist-tags":{"latest":"2.1.0"}` after the last. Then delete the component `@sealift-probe/latest-check` in Nexus under **Browse**, and the folder `probe`.
 
 ### The rollback list
 
 sealift holds no delete right in Nexus, and this kit adds no route to delete. A rollback is an administrator's act, from a list that the import's records give. The list holds, for one import, every package that any of its attempts published, as `name@version`. It never holds a package that was only `present`, which Nexus held before the import and which may be Package Pusher's. It lists apart the packages that may have landed: a package that failed with the kind `interrupted`, `nexus` or `local`, a package left pending, and a failure with no kind. `local` is a failure on the import's own side, such as the read-back after an upload, so the upload may have happened. A third list holds the packages that never reached an upload.
 
-The records sit under `/data/imports/<user>/<id>/import.json`. The script reads one record and writes nothing:
+The records sit under `/data/imports/<user>/<id>/import.json`. `sealift rollback-list`, in the importer the pod runs, reads one record and writes nothing:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <namespace> exec deploy/sealift -- ls /data/imports/<user>
-kubectl -n <namespace> exec -i deploy/sealift -- node - /data/imports/<user>/<id>/import.json < sealift/files/published.mjs
+kubectl -n <namespace> exec deploy/sealift -- sealift rollback-list /data/imports/<user>/<id>/import.json
 ```
 
 The output has three parts:
@@ -607,7 +616,7 @@ The output has three parts:
 | `Possibly published, check each in Nexus first:` | Each package that may have landed, followed by one line for every attempt that touched it, in the form `attempt <n>: state=<state> kind=<kind> reason=<reason> started=<time> ended=<time>`, with `-` for a value the record does not hold |
 | `Never uploaded, nothing to remove:` | Each package whose every attempt failed before any upload: the reason starts with `repository check failed:`, or the kind is `conflict`, `mismatch` or `source` |
 
-The script prints all three headings every time; a heading with nothing under it is empty. An import that ended `Complete` can still list a package under `Possibly published` when one of its attempts failed it before a later attempt found it present. A line `<path> is not an import record` on stderr, or a usage line, means the path is wrong and nothing was listed.
+The command prints all three headings every time; a heading with nothing under it is empty. An import that ended `Complete` can still list a package under `Possibly published` when one of its attempts failed it before a later attempt found it present. Nothing is listed when the path is wrong: a path that is no record prints `<path> is not an import record` on stderr and exits 1, and a missing or extra argument prints `usage: sealift rollback-list <import.json>` and exits 2. In the lab, at commit 56d33ff, it printed the same output as 0.9.0's script on each of 26 records.
 
 Steps for the administrator:
 
