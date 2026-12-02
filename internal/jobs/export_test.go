@@ -33,10 +33,12 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
 	"github.com/MorganKryze/sealift/rank"
 )
 
@@ -2318,5 +2320,142 @@ func TestExportOfAnAddListsTheFindingsOfWhatItShipsOnly(t *testing.T) {
 	}
 	if strings.Contains(got, "CVE-STRAY") {
 		t.Errorf("findings.csv lists stray, which no probe ships:\n%s", got)
+	}
+}
+
+// withoutExport is reviewedExport of an analysis that left alpha and zeta
+// out, recorded out of order, as missing on the harness's registry, with
+// a reason for each given in the order of reasons.
+func withoutExport(t *testing.T, h *testHarness, analysisDir, exportDir string, reasons ...Reason) *Export {
+	t.Helper()
+	exp := reviewedExport(t, h, analysisDir, exportDir, "Only our own build calls the gadget.")
+	host := hostOf(h.registry.URL)
+	exp.Analysis.Result.Without = []MissingDependency{
+		{Name: "zeta", Version: "1.0.0", Registry: host, Direct: true},
+		{Name: "alpha", Version: "2.0.0", Registry: host, Unknown: true, Direct: true},
+	}
+	exp.Request.Reasons = append(exp.Request.Reasons, reasons...)
+	if problems := CheckReasons(exp.Analysis.Result, exp.Request, policy.DefaultReview()); len(problems) > 0 {
+		t.Fatalf("the export's reasons should pass: %q", problems)
+	}
+	return exp
+}
+
+func TestSealsAnAnalysisWithoutADependencyTwiceToTheSameSHA256(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	alpha := Reason{Kind: MissingReason, Dependencies: []string{"alpha"}, Text: "It crosses next week."}
+	zeta := Reason{Kind: MissingReason, Dependencies: []string{"zeta"}, Text: "The vendor ships it apart."}
+
+	var sums [2]string
+	var reviews [2]*archive.Review
+	for i, reasons := range [][]Reason{{alpha, zeta}, {zeta, alpha}} {
+		exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+		if err := withoutExport(t, h, analysisDir, exportDir, reasons...).Run(context.Background(), noopEmit); err != nil {
+			t.Fatalf("Run %d: %v", i, err)
+		}
+		m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(readFile(t, filepath.Join(exportDir, "packages_npm.tar.gz")))
+		if m.Archive.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Errorf("export %d: manifest names sha256 %s, the archive has %x", i, m.Archive.SHA256, sum)
+		}
+		sums[i], reviews[i] = m.Archive.SHA256, m.Review
+	}
+	if sums[0] != sums[1] {
+		t.Errorf("the same analysis sealed twice gave %s and %s", sums[0], sums[1])
+	}
+	host := hostOf(h.registry.URL)
+	want := []archive.ReviewMissing{
+		{Dependency: "alpha", Version: "2.0.0", Registry: host, Reason: "It crosses next week."},
+		{Dependency: "zeta", Version: "1.0.0", Registry: host, Reason: "The vendor ships it apart."},
+	}
+	for i, r := range reviews {
+		if r == nil || !reflect.DeepEqual(r.Missing, want) {
+			t.Errorf("export %d: the import reads review.missing %+v, want %+v sorted by name", i, r, want)
+		}
+	}
+}
+
+func TestSealingADependencyLeftOutKeepsTheManifestsFormatVersion(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	exp := withoutExport(t, h, analysisDir, exportDir,
+		Reason{Kind: MissingReason, Dependencies: []string{"alpha"}, Text: "Later."},
+		Reason{Kind: MissingReason, Dependencies: []string{"zeta"}, Text: "Apart."})
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(readFile(t, filepath.Join(exportDir, "manifest.json")), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	review, _ := manifest["review"].(map[string]any)
+	if manifest["formatVersion"] != float64(2) || review == nil || review["missing"] == nil {
+		t.Errorf("manifest formatVersion = %v with review.missing %v, want 2 with the list", manifest["formatVersion"], review["missing"])
+	}
+}
+
+func TestRefusesToSealALeftOutDependencyTheRegistryNowHolds(t *testing.T) {
+	reasons := []Reason{
+		{Kind: MissingReason, Dependencies: []string{"alpha"}, Text: "Later."},
+		{Kind: MissingReason, Dependencies: []string{"zeta"}, Text: "Apart."},
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(h *testHarness, exp *Export)
+		want string
+	}{
+		{"a version published since", func(h *testHarness, _ *Export) {
+			h.extra = map[string][]byte{"/zeta": []byte(`{"name":"zeta","versions":{"1.0.0":{"name":"zeta","version":"1.0.0"}}}`)}
+		}, "zeta 1.0.0 is now on HOST; analyse again"},
+		{"a package published since", func(h *testHarness, _ *Export) {
+			h.extra = map[string][]byte{"/alpha": []byte(`{"name":"alpha","versions":{"2.0.0":{"name":"alpha","version":"2.0.0"}}}`)}
+		}, "alpha 2.0.0 is now on HOST; analyse again"},
+		{"another registry", func(_ *testHarness, exp *Export) {
+			exp.Analysis.Result.Without[0].Registry = "registry.npmjs.org"
+		}, "the analysis found zeta 1.0.0 missing on registry.npmjs.org, and the registry is now HOST; analyse again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+			h.buildAnalysis(analysisDir)
+			exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+			exp := withoutExport(t, h, analysisDir, exportDir, reasons...)
+			tc.edit(h, exp)
+			err := exp.Run(context.Background(), noopEmit)
+			want := strings.ReplaceAll(tc.want, "HOST", hostOf(h.registry.URL))
+			if !errors.Is(err, ErrLeftOut) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Run = %v, want ErrLeftOut with %q", err, want)
+			}
+			if _, err := os.Stat(filepath.Join(exportDir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused export left a manifest: %v", err)
+			}
+			if got := h.requests.Load(); strings.Contains(tc.name, "registry") && got != 0 {
+				t.Errorf("the export read %d documents from a registry the analysis never asked", got)
+			}
+		})
+	}
+}
+
+func TestRefusesToSealALeftOutPinTheIndexNowNames(t *testing.T) {
+	ix := piptest.NewIndex(t)
+	ix.Add(piptest.Dist{Name: "pandas", Version: "2.2.3", Tag: "py3-none-any", Uploaded: released})
+	host := hostOf(ix.URL)
+	client := &pip.Client{Index: ix.URL}
+	err := stillMissingOnIndex(context.Background(), client, []MissingDependency{
+		{Name: "numpy", Version: "2.1.0", Registry: host, Unknown: true, Direct: true},
+		{Name: "pandas", Version: "2.2.3", Registry: host, Direct: true},
+	})
+	if want := "pandas 2.2.3 is now on " + host + "; analyse again"; !errors.Is(err, ErrLeftOut) || !strings.Contains(err.Error(), want) {
+		t.Errorf("recheck = %v, want ErrLeftOut with %q", err, want)
+	}
+	if err := stillMissingOnIndex(context.Background(), client, []MissingDependency{{Name: "numpy", Version: "2.1.0", Registry: host, Direct: true}}); err != nil {
+		t.Errorf("a pin the index still lacks was refused: %v", err)
 	}
 }

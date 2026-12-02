@@ -480,3 +480,54 @@ func TestPipAddSignsAPackageTwoProbesShareUnderTheFirstThatHoldsIt(t *testing.T)
 		t.Errorf("added = %+v, want anyio signed under httpx", got)
 	}
 }
+
+// pipWithoutResult is pipReviewResult with a pin the index did not hold
+// left out of the analysis.
+func pipWithoutResult() PipResult {
+	r := pipReviewResult()
+	r.Without = []MissingDependency{{Name: "pandas", Version: "2.2.3", Registry: "pypi.org", Direct: true}}
+	return r
+}
+
+func TestPipExportAsksAReasonForALeftOutPin(t *testing.T) {
+	r := pipWithoutResult()
+	c := pipCheckOf(r, pipReviewReasons())
+	if len(c.Needs) == 0 || !reflect.DeepEqual(c.Needs[0], ReasonNeed{Kind: MissingReason, Dependencies: []string{"pandas"}, Version: "2.2.3"}) {
+		t.Errorf("needs = %+v, want the left-out pin first", c.Needs)
+	}
+	assertProblems(t, c.problems, []string{"pandas 2.2.3 is not on pypi.org and needs a reason"})
+	assertProblems(t, CheckPipReasons(r, append(pipReviewReasons(), pipReason(MissingReason, "Built from source apart.", "Pandas"))), nil)
+
+	for _, tc := range []struct {
+		name  string
+		extra []Reason
+		want  string
+	}{
+		{"a pin of the set", []Reason{pipReason(MissingReason, "In case.", "django")}, "reason 5 (missing) covers nothing the set needs: django needs no such reason"},
+		{"a second reason", []Reason{pipReason(MissingReason, "Again.", "pandas")}, "reason 5 (missing) repeats the reason for pandas"},
+		{"a name the analysis never met", []Reason{pipReason(MissingReason, "In case.", "numpy")}, "reason 5 (missing) names a package the analysis does not hold"},
+		{"two pins", []Reason{pipReason(MissingReason, "In case.", "pandas", "numpy")}, "reason 5 (missing) names 2 packages, and a pip reason covers one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reasons := append(append(pipReviewReasons(), pipReason(MissingReason, "Built from source apart.", "pandas")), tc.extra...)
+			assertProblems(t, CheckPipReasons(r, reasons), []string{tc.want})
+		})
+	}
+	if c := pipCheckOf(pipReviewResult(), pipReviewReasons()); slices.ContainsFunc(c.Needs, func(n ReasonNeed) bool { return n.Kind == MissingReason }) {
+		t.Errorf("an analysis that leaves nothing out asks %+v", c.Needs)
+	}
+}
+
+func TestPipReviewOfSignsALeftOutPin(t *testing.T) {
+	review := PipReviewOf(pipWithoutResult(), append(pipReviewReasons(), pipReason(MissingReason, " Built from source apart. ", "Pandas")))
+	want := []archive.ReviewMissing{{Dependency: "pandas", Version: "2.2.3", Registry: "pypi.org", Reason: "Built from source apart."}}
+	if !reflect.DeepEqual(review.Missing, want) {
+		t.Errorf("review.missing = %+v, want %+v", review.Missing, want)
+	}
+	if err := archive.CheckReview(review, archive.Pip); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+	if review := PipReviewOf(pipReviewResult(), pipReviewReasons()); review.Missing != nil {
+		t.Errorf("an analysis that leaves nothing out signs %+v", review.Missing)
+	}
+}

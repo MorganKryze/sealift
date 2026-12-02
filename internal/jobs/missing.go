@@ -221,18 +221,81 @@ func (r *run) findMissing(m npm.Manifest, output string) *Missing {
 // not take.
 var ErrWithout = errors.New("jobs: cannot analyse without these dependencies")
 
-// ErrLeftOut reports an export of an analysis that left dependencies of
-// the set out: its archive would lack them and declare nothing.
-var ErrLeftOut = errors.New("jobs: an archive packs the whole set, and the analysis left dependencies out")
+// ErrLeftOut reports an export whose left-out dependency the registry now
+// holds, or whose registry is no longer the one the analysis asked: the
+// review would sign a gap the registry no longer answers for.
+var ErrLeftOut = errors.New("jobs: the registry no longer answers as the analysis found")
 
-// leftOutRefusal is the refusal of an export of an analysis that left list
-// out, naming each dependency at its version.
-func leftOutRefusal(list []MissingDependency) error {
-	names := make([]string, len(list))
-	for i, d := range list {
-		names[i] = d.Name + " " + d.Version
+// stillMissing checks, before an export signs list, that each entry was
+// found missing on host and that holds still finds it missing there. The
+// first entry that fails the check refuses the export, and so does a
+// failed read: an export never signs a gap it could not confirm.
+func stillMissing(ctx context.Context, host string, list []MissingDependency, holds func(context.Context, MissingDependency) (bool, error)) error {
+	for _, w := range list {
+		if w.Registry != host {
+			return fmt.Errorf("%w: the analysis found %s %s missing on %s, and the registry is now %s; analyse again",
+				ErrLeftOut, w.Name, w.Version, w.Registry, cmp.Or(host, "an address with no host"))
+		}
 	}
-	return fmt.Errorf("%w: %s; start an update once the registry holds them", ErrLeftOut, andList(names))
+	ctx, cancel := context.WithTimeout(ctx, missingReadTimeout)
+	defer cancel()
+	for _, w := range list {
+		held, err := holds(ctx, w)
+		if err != nil {
+			// The client's error may carry the registry's address with its
+			// credentials: the cause names the host alone.
+			return fmt.Errorf("jobs: could not ask %s whether it still lacks %s %s", host, w.Name, w.Version)
+		}
+		if held {
+			return fmt.Errorf("%w: %s %s is now on %s; analyse again", ErrLeftOut, w.Name, w.Version, host)
+		}
+	}
+	return nil
+}
+
+// stillMissingOnNPM is stillMissing against the npm registry reg.
+func stillMissingOnNPM(ctx context.Context, reg *npm.Client, list []MissingDependency) error {
+	if len(list) == 0 {
+		return nil
+	}
+	if err := checkWithout(store.NPM, list); err != nil {
+		return err
+	}
+	if reg == nil {
+		return errors.New("jobs: this server has no registry to ask again")
+	}
+	return stillMissing(ctx, hostOf(reg.Registry), list, func(ctx context.Context, w MissingDependency) (bool, error) {
+		doc, err := reg.Packument(ctx, w.Name)
+		if errors.Is(err, npm.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		_, ok := doc.Versions[w.Version]
+		return ok, nil
+	})
+}
+
+// stillMissingOnIndex is stillMissing against the pip index idx: a pin it
+// names in a file or its versions list is held.
+func stillMissingOnIndex(ctx context.Context, idx *pip.Client, list []MissingDependency) error {
+	if len(list) == 0 {
+		return nil
+	}
+	if err := checkWithout(store.Pip, list); err != nil {
+		return err
+	}
+	if idx == nil {
+		return errors.New("jobs: this server has no index to ask again")
+	}
+	return stillMissing(ctx, hostOf(idx.Index), list, func(ctx context.Context, w MissingDependency) (bool, error) {
+		_, named, err := idx.ReleaseFiles(ctx, w.Name, w.Version)
+		if errors.Is(err, pip.ErrNotFound) {
+			return false, nil
+		}
+		return named, err
+	})
 }
 
 // AnalyseWithout queues an update of project that leaves out the

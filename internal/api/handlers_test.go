@@ -3566,7 +3566,7 @@ func TestAnswers409WhileTheProjectIsBusy(t *testing.T) {
 	}
 }
 
-func TestAnswers409ToAnExportOfAnAnalysisThatLeftADependencyOut(t *testing.T) {
+func TestAsksAReasonBeforeExportingAnAnalysisThatLeftADependencyOutOverHTTP(t *testing.T) {
 	srv, h := newTestServer(t)
 	p := newWithoutProject(t, h)
 	const id = "20261201T110000Z"
@@ -3584,13 +3584,16 @@ func TestAnswers409ToAnExportOfAnAnalysisThatLeftADependencyOut(t *testing.T) {
 	}
 	base := fmt.Sprintf("%s/api/projects/%s/analyses/%s/", srv.URL, p.ID, id)
 	req := ExportRequest{Selection: map[string][]string{"react": {"18.3.1"}}}
-	var problem Problem
-	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusConflict || problem.Detail == nil || !strings.Contains(*problem.Detail, "xlsx 0.20.3") {
-		t.Fatalf("export = %d %+v, want 409 naming xlsx 0.20.3", code, problem)
-	}
 	var check ReviewCheck
-	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready || !slices.Equal(check.Refusals, []string{*problem.Detail}) {
-		t.Errorf("review check = %d %+v, want the export's %q as its one refusal", code, check, *problem.Detail)
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready ||
+		!slices.ContainsFunc(check.Needs, func(n ReasonNeed) bool {
+			return n.Kind == "missing" && slices.Equal(n.Dependencies, []string{"xlsx"}) && n.Version == "0.20.3" && !n.Covered
+		}) {
+		t.Fatalf("review check = %d %+v, want an uncovered missing need for xlsx 0.20.3", code, check)
+	}
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusBadRequest {
+		t.Errorf("export = %d %+v, want 400 asking a reason", code, problem)
 	}
 	if exports, err := h.Store.Exports(p.ID); err != nil || len(exports) != 0 {
 		t.Errorf("Exports = %v, %v, want none", exports, err)

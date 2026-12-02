@@ -84,16 +84,20 @@ func (a pipAsk) yankedWords() string {
 	return fmt.Sprintf("%s %s is yanked on the index", a.pkg.Name, a.pkg.Version)
 }
 
-// pipCover matches the reasons to the set's packages, by kind and
-// normalized name, and words a problem for each reason that is
+// pipCover matches the reasons to the set's packages and to the pins
+// without leaves out, by kind and normalized name, and words a problem for each reason that is
 // unreadable, names other than one package of the set, repeats a reason
 // or covers nothing. A problem names a package only once the set holds it.
-func pipCover(asks []pipAsk, reasons []Reason) (map[ReasonKind]map[string]int, []string) {
+func pipCover(asks []pipAsk, without []MissingDependency, reasons []Reason) (map[ReasonKind]map[string]int, []string) {
 	at := make(map[string]int, len(asks))
 	for i, a := range asks {
 		at[pip.Normalize(a.pkg.Name)] = i
 	}
-	covered := map[ReasonKind]map[string]int{MajorJumpReason: {}, CVEWithoutFixReason: {}, YankedReason: {}}
+	leftOut := map[string]bool{}
+	for _, w := range without {
+		leftOut[w.Name] = true
+	}
+	covered := map[ReasonKind]map[string]int{MajorJumpReason: {}, CVEWithoutFixReason: {}, YankedReason: {}, MissingReason: {}}
 	var problems []string
 	for i, reason := range reasons {
 		if covered[reason.Kind] == nil {
@@ -115,6 +119,14 @@ func pipCover(asks []pipAsk, reasons []Reason) (map[ReasonKind]map[string]int, [
 			continue
 		}
 		key := pip.Normalize(reason.Dependencies[0])
+		if _, done := covered[MissingReason][key]; reason.Kind == MissingReason && leftOut[key] {
+			if done {
+				problems = append(problems, fmt.Sprintf("%s repeats the reason for %s", label, key))
+			} else {
+				covered[MissingReason][key] = i
+			}
+			continue
+		}
 		ai, ok := at[key]
 		if !ok {
 			// An unknown name is caller text: the problem leaves it out.
@@ -148,8 +160,14 @@ func CheckPipReasons(r PipResult, reasons []Reason) []string {
 // A reason names the package itself, never the one that brings it.
 func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	asks := pipAsksOf(r)
-	covered, reasonProblems := pipCover(asks, reasons)
+	covered, reasonProblems := pipCover(asks, r.Without, reasons)
 	var c ReviewCheck
+	// The archive never carries a left-out pin, so its reason is asked
+	// whatever the set, and no policy key refuses it.
+	for _, w := range sortedWithout(r.Without) {
+		_, ok := covered[MissingReason][w.Name]
+		c.need(ReasonNeed{Kind: MissingReason, Dependencies: []string{w.Name}, Version: w.Version, Covered: ok}, missingWords(w))
+	}
 	for _, a := range asks {
 		key := pip.Normalize(a.pkg.Name)
 		ask := func(kind ReasonKind, need ReasonNeed, words func() string) {
@@ -253,7 +271,7 @@ func pipBlockedRefusal(r PipResult) error {
 // compared. Names are normalized, as the manifest's packages are.
 func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	asks := pipAsksOf(r)
-	covered, _ := pipCover(asks, reasons)
+	covered, _ := pipCover(asks, r.Without, reasons)
 	reasonFor := func(kind ReasonKind, key string) string {
 		if i, ok := covered[kind][key]; ok {
 			return strings.TrimSpace(reasons[i].Text)
@@ -337,6 +355,15 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	}
 	afterCounts := cveCounts(after)
 	review.CVEs = archive.ReviewCVEs{Before: cveCounts(before), After: &afterCounts}
+	// A left-out pin is recorded normalized: its reason may spell it
+	// otherwise.
+	normalized := slices.Clone(reasons)
+	for i, reason := range normalized {
+		if reason.Kind == MissingReason && len(reason.Dependencies) == 1 {
+			normalized[i].Dependencies = []string{pip.Normalize(reason.Dependencies[0])}
+		}
+	}
+	review.Missing = missingOf(r.Without, normalized)
 	return review
 }
 

@@ -816,7 +816,7 @@ func TestStartsAnUpdateFromNewFilesWithNoneLeftOut(t *testing.T) {
 	}
 }
 
-func TestRefusesToExportAnAnalysisThatLeftADependencyOut(t *testing.T) {
+func TestAsksAReasonBeforeExportingAnAnalysisThatLeftADependencyOut(t *testing.T) {
 	r := Result{
 		Dependencies: []DependencyResult{{Name: "react", Current: "18.2.0", Candidates: []Candidate{{Version: "18.3.1"}}}},
 		Without:      xlsxLeftOut,
@@ -827,12 +827,14 @@ func TestRefusesToExportAnAnalysisThatLeftADependencyOut(t *testing.T) {
 		{IncludeProject: true},
 	} {
 		_, queueErr := svc.QueueExport(p.ID, id, req)
-		_, checkErr := svc.CheckExport(p.ID, id, req)
-		if !errors.Is(queueErr, ErrLeftOut) || !strings.Contains(fmt.Sprint(queueErr), "xlsx 0.20.3") {
-			t.Errorf("QueueExport(%+v) = %v, want it refused naming xlsx 0.20.3", req, queueErr)
+		check, checkErr := svc.CheckExport(p.ID, id, req)
+		var invalid *ErrInvalidReasons
+		if !errors.As(queueErr, &invalid) || !slices.Equal(invalid.Problems, []string{"xlsx 0.20.3 is not on registry.npmjs.org and needs a reason"}) {
+			t.Errorf("QueueExport(%+v) = %v, want it refused for want of xlsx's reason", req, queueErr)
 		}
-		if fmt.Sprint(checkErr) != fmt.Sprint(queueErr) {
-			t.Errorf("CheckExport(%+v) = %v, want the export's refusal %v", req, checkErr, queueErr)
+		want := []ReasonNeed{{Kind: MissingReason, Dependencies: []string{"xlsx"}, Version: "0.20.3"}}
+		if checkErr != nil || check.Ready() || !reflect.DeepEqual(check.Needs, want) {
+			t.Errorf("CheckExport(%+v) = %+v, %v, want the need %+v and Seal closed", req, check.Needs, checkErr, want)
 		}
 	}
 	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "exports")); len(entries) != 0 {
@@ -1111,19 +1113,22 @@ func TestRefusesAPipPinTheRetriedAnalysisDidNotFindMissing(t *testing.T) {
 	}
 }
 
-func TestRefusesToExportAPipAnalysisThatLeftAPinOut(t *testing.T) {
+func TestAsksAReasonBeforeExportingAPipAnalysisThatLeftAPinOut(t *testing.T) {
 	f := pipMissingFixture(t)
-	result := `{"target":{},"files":["requirements.txt"],"packages":[{"name":"numpy","version":"1.0.0","files":["requirements.txt"],"cves":[]}],"blocking":[],"warnings":[],` +
+	result := `{"target":{},"files":["requirements.txt"],"packages":[{"name":"numpy","version":"1.0.0","files":["requirements.txt"],"cves":[],` +
+		`"wheel":{"file":"numpy-1.0.0-py3-none-any.whl","url":"https://files.example/numpy-1.0.0-py3-none-any.whl","sha256":"` + strings.Repeat("a", 64) + `","size":1}}],"blocking":[],"warnings":[],` +
 		`"without":[{"name":"ghost","version":"1.0.0","registry":"pypi.org","unknown":true,"direct":true}]}`
 	if err := os.WriteFile(filepath.Join(f.project.Dir, "analyses", f.failed, "pip-result.json"), []byte(result), 0o664); err != nil {
 		t.Fatal(err)
 	}
 	_, queueErr := f.svc.QueueExport(f.project.ID, f.failed, ExportRequest{})
-	_, checkErr := f.svc.CheckExport(f.project.ID, f.failed, ExportRequest{})
-	if !errors.Is(queueErr, ErrLeftOut) || !strings.Contains(fmt.Sprint(queueErr), "ghost 1.0.0") {
-		t.Errorf("QueueExport = %v, want it refused naming ghost 1.0.0", queueErr)
+	check, checkErr := f.svc.CheckExport(f.project.ID, f.failed, ExportRequest{})
+	var invalid *ErrInvalidReasons
+	if !errors.As(queueErr, &invalid) || !slices.Equal(invalid.Problems, []string{"ghost 1.0.0 is not on pypi.org and needs a reason"}) {
+		t.Errorf("QueueExport = %v, want it refused for want of ghost's reason", queueErr)
 	}
-	if fmt.Sprint(checkErr) != fmt.Sprint(queueErr) {
-		t.Errorf("CheckExport = %v, want the export's refusal %v", checkErr, queueErr)
+	want := []ReasonNeed{{Kind: MissingReason, Dependencies: []string{"ghost"}, Version: "1.0.0"}}
+	if checkErr != nil || check.Ready() || !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("CheckExport = %+v, %v, want the need %+v and Seal closed", check.Needs, checkErr, want)
 	}
 }

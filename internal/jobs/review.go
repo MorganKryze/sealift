@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,6 +22,9 @@ const (
 	MajorJumpReason     ReasonKind = "major-jump"
 	CVEWithoutFixReason ReasonKind = "cve-without-fix"
 	PeerMismatchReason  ReasonKind = "peer-mismatch"
+	// MissingReason names one dependency the analysis left out because
+	// the registry or index did not hold it, for npm and pip alike.
+	MissingReason ReasonKind = "missing"
 )
 
 // Reason is why a selection takes its dependencies out of their line, or
@@ -304,13 +308,17 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 	}
 	// A name listed under two dependency kinds has two entries: it needs
 	// what either of them needs.
-	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}}
+	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
+	for _, w := range r.Without {
+		known[w.Name] = true
+		needs[MissingReason][w.Name] = true
+	}
 	for _, a := range asks {
 		needs[MajorJumpReason][a.dep.Name] = needs[MajorJumpReason][a.dep.Name] || len(a.jumps) > 0
 		needs[CVEWithoutFixReason][a.dep.Name] = needs[CVEWithoutFixReason][a.dep.Name] || a.noFix()
 		needs[PeerMismatchReason][a.dep.Name] = needs[PeerMismatchReason][a.dep.Name] || len(a.peers) > 0
 	}
-	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}}
+	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
 	var problems []string
 	for i, reason := range reasons {
 		if needs[reason.Kind] == nil {
@@ -329,6 +337,10 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 		}
 		if n := len(reason.Dependencies); reason.Kind == PeerMismatchReason && n > 1 {
 			problems = append(problems, fmt.Sprintf("%s names %d packages, and a peer-mismatch reason covers one", at, n))
+			continue
+		}
+		if n := len(reason.Dependencies); reason.Kind == MissingReason && n > 1 {
+			problems = append(problems, fmt.Sprintf("%s names %d dependencies, and a missing reason covers one", at, n))
 			continue
 		}
 		// An unknown name is caller text: the problem leaves it out.
@@ -375,6 +387,12 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	refuse := func(words string) {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
+	}
+	// The archive never carries a left-out dependency, so its reason is
+	// asked whatever the selection, and no policy key refuses it.
+	for _, w := range sortedWithout(r.Without) {
+		_, ok := covered[MissingReason][w.Name]
+		c.need(ReasonNeed{Kind: MissingReason, Dependencies: []string{w.Name}, Version: w.Version, Covered: ok}, missingWords(w))
 	}
 	for _, a := range asks {
 		d := a.dep
@@ -555,6 +573,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 			})
 		}
 	}
+	review.Missing = missingOf(r.Without, reasons)
 	if r.Add != nil {
 		// The asks of an add are the packages it brings: the unchanged
 		// count is the project's packages the add leaves as they were,
@@ -562,6 +581,34 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		review.Unchanged = r.Add.Unchanged
 	}
 	return review
+}
+
+// sortedWithout is a copy of without sorted by name.
+func sortedWithout(without []MissingDependency) []MissingDependency {
+	return slices.SortedFunc(slices.Values(without), func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
+}
+
+// missingWords is the problem of a left-out dependency no reason covers.
+func missingWords(w MissingDependency) string {
+	return fmt.Sprintf("%s %s is not on %s and needs a reason", w.Name, w.Version, w.Registry)
+}
+
+// missingOf signs each dependency of without with its registry and the
+// trimmed text of the first missing reason that names it alone, sorted by
+// dependency; nil when without is empty.
+func missingOf(without []MissingDependency, reasons []Reason) []archive.ReviewMissing {
+	var out []archive.ReviewMissing
+	for _, w := range sortedWithout(without) {
+		m := archive.ReviewMissing{Dependency: w.Name, Version: w.Version, Registry: w.Registry}
+		for _, reason := range reasons {
+			if reason.Kind == MissingReason && slices.Equal(reason.Dependencies, []string{w.Name}) {
+				m.Reason = strings.TrimSpace(reason.Text)
+				break
+			}
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // maxFixedInBytes is the import's bound on a review's text fields.
