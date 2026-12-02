@@ -155,18 +155,25 @@ func runLines(j workflowJob) []string {
 	return lines
 }
 
-// ifBranch returns the indexes in lines of the line cond and of the first
-// fi after it, or -1 and -1 when either is missing.
+// ifBranch returns the indexes in lines of the line cond and of the fi that
+// closes it, or -1 and -1 when either is missing.
 func ifBranch(lines []string, cond string) (open, end int) {
 	open = slices.Index(lines, cond)
 	if open < 0 {
 		return -1, -1
 	}
-	n := slices.Index(lines[open:], "fi")
-	if n < 0 {
-		return -1, -1
+	depth := 0
+	for i := open; i < len(lines); i++ {
+		switch {
+		case strings.HasPrefix(lines[i], "if ") && strings.HasSuffix(lines[i], "; then"):
+			depth++
+		case lines[i] == "fi":
+			if depth--; depth == 0 {
+				return open, i
+			}
+		}
 	}
-	return open, open + n
+	return -1, -1
 }
 
 func runIndex(j workflowJob, line string) int {
@@ -565,5 +572,42 @@ func TestImageWorkflowPassesASecretToTheLoginOnly(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A rerun of an older tag's workflow must not move latest back to it.
+func TestImageWorkflowMovesLatestToTheHighestTagOnly(t *testing.T) {
+	merge := job(t, imageWorkflow(t), "merge-manifest")
+	checkout := slices.IndexFunc(merge.Steps, func(s workflowStep) bool { return strings.HasPrefix(s.Uses, "actions/checkout@") })
+	switch {
+	case checkout < 0:
+		t.Fatal("merge-manifest checks out no tags to compare with")
+	case merge.Steps[checkout].With["fetch-depth"] != 0:
+		t.Errorf("merge-manifest checks out with fetch-depth %v, want 0 to read every tag", merge.Steps[checkout].With["fetch-depth"])
+	case checkout > runIndex(merge, tagBranch):
+		t.Error("merge-manifest checks out the tags after it merges")
+	}
+	lines := runLines(merge)
+	tagOpen, tagEnd := ifBranch(lines, tagBranch)
+	highest := slices.Index(lines, `highest=$(git tag --list 'v*' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)`)
+	open, end := ifBranch(lines, `if [[ "$stamp" == "$highest" ]]; then`)
+	if highest < 0 || open < 0 {
+		t.Fatal("merge-manifest does not compare the tag with the highest released version")
+	}
+	if highest < tagOpen || open < highest || end > tagEnd {
+		t.Error("merge-manifest compares with the highest version outside the refs/tags/v* branch")
+	}
+	latest := 0
+	for i, line := range lines {
+		if !strings.Contains(line, ":latest") {
+			continue
+		}
+		latest++
+		if i <= open || i >= end {
+			t.Errorf("merge-manifest: %q moves latest for any tag", line)
+		}
+	}
+	if latest != len(workflowImages) {
+		t.Errorf("merge-manifest moves latest on %d lines, want one per image", latest)
 	}
 }

@@ -126,6 +126,10 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -143,8 +147,14 @@ jobs:
           if [[ "$REF" == refs/tags/v* ]]; then
             stamp="${REF#refs/tags/}"
             version="${REF#refs/tags/v}"
-            exporter+=(-t "ghcr.io/morgankryze/sealift:$version" -t "ghcr.io/morgankryze/sealift:latest")
-            importer+=(-t "ghcr.io/morgankryze/sealift-import:$version" -t "ghcr.io/morgankryze/sealift-import:latest")
+            exporter+=(-t "ghcr.io/morgankryze/sealift:$version")
+            importer+=(-t "ghcr.io/morgankryze/sealift-import:$version")
+            # A rerun of an older tag would otherwise move latest back to it.
+            highest=$(git tag --list 'v*' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+            if [[ "$stamp" == "$highest" ]]; then
+              exporter+=(-t "ghcr.io/morgankryze/sealift:latest")
+              importer+=(-t "ghcr.io/morgankryze/sealift-import:latest")
+            fi
           fi
           docker buildx imagetools create "${exporter[@]}" \
             "ghcr.io/morgankryze/sealift:$SHA-$stamp-amd64" \
