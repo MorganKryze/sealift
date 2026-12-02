@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -574,7 +575,8 @@ func TestRemoveOrphanDirsRemovesAQueuedAnalysisItCannotRename(t *testing.T) {
 
 // A queued analysis whose status.json the sweep can read but not rewrite
 // (a full disk, a .tmp it cannot write to) is not committed: under its id it
-// would stay queued with nothing to run it.
+// would stay queued with nothing to run it. It stays a .tmp for the next
+// start.
 func TestRemoveOrphanDirsDoesNotKeepAQueuedAnalysisItCannotRewrite(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions, so the rewrite cannot be made to fail")
@@ -604,6 +606,93 @@ func TestRemoveOrphanDirsDoesNotKeepAQueuedAnalysisItCannotRewrite(t *testing.T)
 		if info.ID == id {
 			t.Errorf("Analyses lists %s in state %q, want it absent", id, info.State)
 		}
+	}
+}
+
+// A queued analysis the sweep can read but not rewrite stays a .tmp, every
+// file as it was, so the next start keeps it once the disk allows.
+func TestRemoveOrphanDirsLeavesAQueuedAnalysisItCannotRewriteForTheNextStart(t *testing.T) {
+	s := openTestStore(t)
+	const id = queuedID
+	tmp := seedQueuedAdd(t, s)
+	beforeTempWrite = func(tmp string) {
+		if err := os.Remove(tmp); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeTempWrite = nil })
+
+	n, err := s.RemoveOrphanDirs()
+	if err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("removed = %d, want 0", n)
+	}
+	if got := string(readStatusFields(t, filepath.Join(tmp, "status.json"))["state"]); got != queuedJSON {
+		t.Errorf("the left .tmp's state = %s, want %s", got, queuedJSON)
+	}
+	if _, err := s.AnalysisInfo("proj-1", id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AnalysisInfo = %v, want ErrNotFound", err)
+	}
+
+	beforeTempWrite = nil
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs, next start: %v", err)
+	}
+	info, err := s.AnalysisInfo("proj-1", id)
+	if err != nil || info.State != Interrupted || !info.NeverStarted {
+		t.Errorf("next start: state %q, neverStarted %v, %v; want interrupted and never started", info.State, info.NeverStarted, err)
+	}
+}
+
+// The rewrite goes through a temporary file beside status.json, so a crash
+// during it leaves the queued status whole.
+func TestKeepQueuedRewritesStatusThroughATemporaryFile(t *testing.T) {
+	s := openTestStore(t)
+	tmp := seedQueuedAdd(t, s)
+	var dir, during string
+	beforeTempWrite = func(name string) {
+		dir = filepath.Dir(name)
+		raw, err := os.ReadFile(filepath.Join(tmp, "status.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		during = string(raw)
+	}
+	t.Cleanup(func() { beforeTempWrite = nil })
+
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	if dir != tmp {
+		t.Errorf("temporary file in %q, want %q", dir, tmp)
+	}
+	if during != queuedStatus {
+		t.Errorf("status.json during the write = %s, want the queued one whole", during)
+	}
+}
+
+func TestRemoveOrphanDirsLogsTheKeptAnalysisWithItsPath(t *testing.T) {
+	s := openTestStore(t)
+	tmp := seedQueuedAdd(t, s)
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	var kept bool
+	for line := range strings.Lines(buf.String()) {
+		var rec struct{ Level, Msg, Path string }
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg == "store: kept an analysis a restart found still queued" {
+			kept = rec.Level == "WARN" && rec.Path == tmp
+		}
+	}
+	if !kept {
+		t.Errorf("log = %s, want a warning naming %s", buf.String(), tmp)
 	}
 }
 

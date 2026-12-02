@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -67,12 +68,13 @@ func (s *Store) MarkRunningInterrupted() (int, error) {
 // dead process never did, and shows as interrupted once
 // MarkRunningInterrupted has run first. An analysis .tmp still queued never
 // started: keepQueued marks it interrupted and never started, and it is
-// renamed the same way, so the developer's request stays to start again.
+// renamed the same way, so the developer's request stays to start again;
+// one whose rewrite fails stays a .tmp, still queued, for the next start.
 // A .tmp still in state running is one MarkRunningInterrupted could not
 // rewrite (a full disk, a directory it cannot write to): committing it
 // would list a job that does not exist, so it is removed like an analysis
 // .tmp with no or an unreadable status.json, every export .tmp and a
-// directory whose rewrite or rename fails. It returns how many it removed;
+// directory whose rename fails. It returns how many it removed;
 // a renamed directory is kept, so it does not count.
 func (s *Store) RemoveOrphanDirs() (int, error) {
 	// Only these two folders hold job directories. A wider glob would also
@@ -89,13 +91,18 @@ func (s *Store) RemoveOrphanDirs() (int, error) {
 
 	removed := 0
 	for _, dir := range matches {
-		if filepath.Base(filepath.Dir(dir)) == "analyses" && keepAnalysis(dir) {
-			final := strings.TrimSuffix(dir, ".tmp")
-			err := os.Rename(dir, final)
-			if err == nil {
+		if filepath.Base(filepath.Dir(dir)) == "analyses" {
+			switch settleAnalysis(dir) {
+			case leave:
 				continue
+			case keep:
+				final := strings.TrimSuffix(dir, ".tmp")
+				err := os.Rename(dir, final)
+				if err == nil {
+					continue
+				}
+				slog.Warn("store: could not keep an interrupted analysis, removing it", "path", dir, "error", err)
 			}
-			slog.Warn("store: could not keep an interrupted analysis, removing it", "path", dir, "error", err)
 		}
 		if err := os.RemoveAll(dir); err != nil {
 			// One directory this process cannot remove (permissions, a
@@ -109,23 +116,45 @@ func (s *Store) RemoveOrphanDirs() (int, error) {
 	return removed, nil
 }
 
-// keepAnalysis reports whether the analysis .tmp at dir is to be committed:
-// one that started and was marked, or one still queued that keepQueued
-// rewrote.
-func keepAnalysis(dir string) bool {
+// settlement is what the sweep does with an analysis .tmp.
+type settlement int
+
+const (
+	remove settlement = iota
+	keep
+	// leave is a queued analysis whose rewrite failed: still queued, it
+	// cannot be committed, and the next start may rewrite it.
+	leave
+)
+
+// settleAnalysis decides the analysis .tmp at dir: keep one that started and
+// was marked, or one still queued that keepQueued rewrote.
+func settleAnalysis(dir string) settlement {
 	if settledAnalysis(dir) {
-		return true
+		return keep
 	}
 	kept, err := keepQueued(dir)
-	if err != nil {
+	var rewrite *rewriteError
+	switch {
+	case errors.As(err, &rewrite):
+		slog.Warn("store: could not keep a queued analysis, leaving it for the next start", "path", dir, "error", err)
+		return leave
+	case err != nil:
 		slog.Warn("store: could not keep a queued analysis, removing it", "path", dir, "error", err)
-		return false
-	}
-	if kept {
+		return remove
+	case kept:
 		slog.Warn("store: kept an analysis a restart found still queued", "path", dir)
+		return keep
 	}
-	return kept
+	return remove
 }
+
+// rewriteError is a queued analysis keepQueued read whole but could not
+// write.
+type rewriteError struct{ err error }
+
+func (e *rewriteError) Error() string { return e.err.Error() }
+func (e *rewriteError) Unwrap() error { return e.err }
 
 // keepQueued rewrites dir's status.json from queued to interrupted and sets
 // neverStarted, keeping every other field as it was. It reports false when
@@ -151,7 +180,7 @@ func keepQueued(dir string) (bool, error) {
 		return false, fmt.Errorf("store: marshal %s: %w", path, err)
 	}
 	if err := atomicWriteFile(path, data, fileMode); err != nil {
-		return false, err
+		return false, &rewriteError{err}
 	}
 	return true, nil
 }
