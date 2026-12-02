@@ -673,6 +673,27 @@ func TestKeepQueuedRewritesStatusThroughATemporaryFile(t *testing.T) {
 	}
 }
 
+// An analysis queued before its log.txt was written gets an empty one, so
+// its page shows an empty log and no load failure.
+func TestKeptQueuedAnalysisGetsAnEmptyLogWhenItHadNone(t *testing.T) {
+	s := openTestStore(t)
+	tmp := seedQueuedAdd(t, s)
+	if err := os.Remove(filepath.Join(tmp, "log.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(s.Root(), "projects", "proj-1", "analyses", queuedID, "log.txt"))
+	if err != nil {
+		t.Fatalf("log.txt: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Errorf("log.txt is %v of %d bytes, want an empty regular file", info.Mode(), info.Size())
+	}
+}
+
 func TestRemoveOrphanDirsLogsTheKeptAnalysisWithItsPath(t *testing.T) {
 	s := openTestStore(t)
 	tmp := seedQueuedAdd(t, s)

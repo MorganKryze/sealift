@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -157,7 +158,8 @@ func (e *rewriteError) Error() string { return e.err.Error() }
 func (e *rewriteError) Unwrap() error { return e.err }
 
 // keepQueued rewrites dir's status.json from queued to interrupted and sets
-// neverStarted, keeping every other field as it was. It reports false when
+// neverStarted, keeping every other field as it was, and creates an empty
+// log.txt when the service had not written one yet. It reports false when
 // the state is not queued.
 func keepQueued(dir string) (bool, error) {
 	path := filepath.Join(dir, "status.json")
@@ -179,10 +181,26 @@ func keepQueued(dir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("store: marshal %s: %w", path, err)
 	}
+	if err := createEmpty(filepath.Join(dir, "log.txt")); err != nil {
+		return false, &rewriteError{err}
+	}
 	if err := atomicWriteFile(path, data, fileMode); err != nil {
 		return false, &rewriteError{err}
 	}
 	return true, nil
+}
+
+// createEmpty creates an empty file at path unless a file is there. O_EXCL
+// refuses a link put in its place, so nothing outside dir is written.
+func createEmpty(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: create %s: %w", path, err)
+	}
+	return f.Close()
 }
 
 // settledAnalysis reports whether dir holds a readable status.json whose
