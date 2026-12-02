@@ -32,6 +32,10 @@ import (
 )
 
 func main() {
+	if message, refused := refusal(imageRole, os.Args[1:]); refused {
+		fmt.Fprintln(os.Stderr, message)
+		os.Exit(2)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		os.Exit(runVersion(os.Stdout))
 	}
