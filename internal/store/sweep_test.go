@@ -196,7 +196,8 @@ func TestRemoveOrphanDirsKeepsAnInterruptedAnalysis(t *testing.T) {
 // TestRemoveOrphanDirsDoesNotKeepAnAnalysisStillRunning proves the sweep
 // never commits an analysis whose status.json still says running: no live
 // job backs it, so listing it would show a job that does not exist. The
-// directory is removed instead.
+// directory is removed instead, and nothing is kept under its id: kept as
+// never started, it would commit the partial files of a job that ran.
 func TestRemoveOrphanDirsDoesNotKeepAnAnalysisStillRunning(t *testing.T) {
 	s := openTestStore(t)
 	const id = "20260917T101502Z"
@@ -212,6 +213,12 @@ func TestRemoveOrphanDirsDoesNotKeepAnAnalysisStillRunning(t *testing.T) {
 		t.Fatalf("RemoveOrphanDirs: %v", err)
 	}
 	assertNoRunningAnalysis(t, s, id)
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Errorf("%s still present: %v", tmp, err)
+	}
+	if info, err := s.AnalysisInfo("proj-1", id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AnalysisInfo = state %q, neverStarted %v, %v, want ErrNotFound", info.State, info.NeverStarted, err)
+	}
 }
 
 // TestSweepDoesNotListARunningAnalysisItCouldNotMark covers a crash that
