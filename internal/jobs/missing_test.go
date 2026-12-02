@@ -899,3 +899,21 @@ func TestRefusesToLeaveOutAVersionTheSetNoLongerPins(t *testing.T) {
 		t.Errorf("analyses %v after the refusals, want %v: nothing queued", after, before)
 	}
 }
+
+func TestRefusesARetryThatLeavesOutHalfTheSetOrMoreWithTheCause(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "cancelled", "",
+		`[{"name":"dayjs","version":"1.11.13","registry":"registry.npmjs.org","direct":true},{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	shrunk := `{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","dayjs":"1.11.13"}}`
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "package.json"), []byte(shrunk), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	before := f.analyses(t)
+	_, err := f.svc.RetryAnalysis(f.project.ID, "20261201T110000Z")
+	if !errors.Is(err, ErrWithout) || !strings.Contains(fmt.Sprint(err), "fewer than half of the 3 dependencies the set names") {
+		t.Errorf("RetryAnalysis = %v, want it refused: two of three left out", err)
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
+	}
+}

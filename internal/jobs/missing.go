@@ -366,7 +366,9 @@ func (s *Service) withoutFor(project store.Project, retry string, names []string
 			return nil, fmt.Errorf("%w: the set no longer pins %s %s, which analysis %s found missing; start an update", ErrWithout, w.Name, w.Version, retry)
 		}
 	}
-	if names != nil && 2*len(pinned) >= len(set.Dependencies) {
+	// A carried list meets the bound again: a new file may have shrunk the
+	// set since the analysis it comes from.
+	if len(pinned) > 0 && 2*len(pinned) >= len(set.Dependencies) {
 		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(pinned), len(set.Dependencies))
 	}
 	return pinned, nil
