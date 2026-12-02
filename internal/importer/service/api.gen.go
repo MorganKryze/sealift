@@ -113,6 +113,27 @@ func (e Ecosystem) Valid() bool {
 	}
 }
 
+// Defines values for ImportAgain.
+const (
+	ExpectedSha256 ImportAgain = "expected-sha256"
+	Key            ImportAgain = "key"
+	Service        ImportAgain = "service"
+)
+
+// Valid indicates whether the value is a known member of the ImportAgain enum.
+func (e ImportAgain) Valid() bool {
+	switch e {
+	case ExpectedSha256:
+		return true
+	case Key:
+		return true
+	case Service:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MissingPackageKind.
 const (
 	MissingPackageKindConflict    MissingPackageKind = "conflict"
@@ -430,6 +451,9 @@ type Ecosystem string
 
 // Import defines model for Import.
 type Import struct {
+	// Again Why the latest attempt, which ended refused, may pass on the same files, decided by the service from the attempt's record and the key it trusts now: key when the signature check refused the manifest as signed by another key and the key trusted now differs from the one the attempt recorded; service when the reason is the service's own (it begins "could not check the archive: "); expected-sha256 when the archive matched its manifest and only the typed sha256 differed. Absent otherwise, and from every answer of a service older than this field. Never stored. It drives the screens only: startImport and retryImport accept the same files either way.
+	Again *ImportAgain `json:"again,omitempty"`
+
 	// Archive A MinIO object as it was when the import was created
 	Archive Object `json:"archive"`
 
@@ -452,6 +476,9 @@ type Import struct {
 	// Signature A MinIO object as it was when the import was created
 	Signature *Object `json:"signature,omitempty"`
 }
+
+// ImportAgain Why the latest attempt, which ended refused, may pass on the same files, decided by the service from the attempt's record and the key it trusts now: key when the signature check refused the manifest as signed by another key and the key trusted now differs from the one the attempt recorded; service when the reason is the service's own (it begins "could not check the archive: "); expected-sha256 when the archive matched its manifest and only the typed sha256 differed. Absent otherwise, and from every answer of a service older than this field. Never stored. It drives the screens only: startImport and retryImport accept the same files either way.
+type ImportAgain string
 
 // ImportConflict A Problem that names the import in the way
 type ImportConflict struct {

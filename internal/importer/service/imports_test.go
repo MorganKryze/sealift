@@ -1,7 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 	"github.com/MorganKryze/sealift/internal/importer/token"
 	"github.com/MorganKryze/sealift/internal/importtest"
@@ -1699,5 +1705,133 @@ func (s *slowAnswer) Upload(ctx context.Context, file string, r io.Reader) error
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, priv
+}
+
+// refusalOf is the reason of the refusal err carries.
+func refusalOf(t *testing.T, err error) string {
+	t.Helper()
+	var ref *archive.Refusal
+	if !errors.As(err, &ref) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	return ref.Reason
+}
+
+// digestRefusal is archive.Verify's refusal of a file whose sha256 differs
+// from the manifest's, or, when the manifest's matches, from the typed one.
+func digestRefusal(t *testing.T, manifestMatches bool) string {
+	t.Helper()
+	data := []byte("an archive")
+	sum := sha256.Sum256(data)
+	declared := hex.EncodeToString(sum[:])
+	if !manifestMatches {
+		declared = strings.Repeat("ab", 32)
+	}
+	m := archive.Manifest{Archive: archive.Summary{SHA256: declared, Size: int64(len(data))}}
+	_, err := archive.Verify(bytes.NewReader(data), m, archive.VerifyOptions{ExpectedSHA256: strings.Repeat("cd", 32), Dir: t.TempDir()})
+	return refusalOf(t, err)
+}
+
+// Each row's reason comes from the code that refuses with it, so a change
+// of wording there fails here.
+func TestAgainOfEachRefusal(t *testing.T) {
+	signer, signerKey := newKey(t)
+	trustedThen, _ := newKey(t)
+	trustedNow, _ := newKey(t)
+	manifest := []byte(`{"formatVersion":3}`)
+	sigFile, err := archive.SignatureFor(archive.PublicKeySHA256(signer), ed25519.Sign(signerKey, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := refusalOf(t, archive.CheckSignature(manifest, sigFile, trustedThen))
+	mismatch := refusalOf(t, archive.CheckSignature([]byte(`{"formatVersion":2}`), sigFile, signer))
+	then, now := archive.PublicKeySHA256(trustedThen), archive.PublicKeySHA256(trustedNow)
+	const wrongFolder = "the manifest describes a pip archive, and this folder takes npm archives: move the three files to packages/pip/"
+
+	for _, c := range []struct {
+		name, reason, trusted string
+		want                  ImportAgain
+	}{
+		{"another key, before the trusted key changes", otherKey, then, ""},
+		{"another key, after the trusted key changes", otherKey, now, Key},
+		{"the service's own stop", "could not check the archive: no working directory", then, Service},
+		{"the expected-digest refusal", digestRefusal(t, true), then, ExpectedSha256},
+		{"the manifest-digest refusal", digestRefusal(t, false), then, ""},
+		{"the wrong folder", wrongFolder, now, ""},
+		{"an unsigned archive", archive.Unsigned(archive.SignatureFile).Reason, now, ""},
+		{"a signature that does not match", mismatch, now, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := imports.Attempt{Outcome: importer.OutcomeRefused, Report: importer.Report{Outcome: importer.OutcomeRefused, Reason: c.reason, PublicKeySHA256: then}}
+			if got := againOf(a, c.trusted); got != c.want {
+				t.Errorf("againOf(%q) = %q, want %q", c.reason, got, c.want)
+			}
+		})
+	}
+}
+
+// A record of sealift 0.7.0 holds no key sha256: nothing on record says the
+// key changed, so the refusal offers no Retry.
+func TestAgainIsAbsentForAnAttemptWithNoRecordedKey(t *testing.T) {
+	trustedThen, _ := newKey(t)
+	trustedNow, _ := newKey(t)
+	signer, signerKey := newKey(t)
+	manifest := []byte(`{"formatVersion":2}`)
+	sigFile, err := archive.SignatureFor(archive.PublicKeySHA256(signer), ed25519.Sign(signerKey, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := refusalOf(t, archive.CheckSignature(manifest, sigFile, trustedThen))
+	for _, recorded := range []string{"", strings.ToUpper(archive.PublicKeySHA256(trustedThen)), "abc"} {
+		a := imports.Attempt{Outcome: importer.OutcomeRefused, Report: importer.Report{Outcome: importer.OutcomeRefused, Reason: reason, PublicKeySHA256: recorded}}
+		if got := againOf(a, archive.PublicKeySHA256(trustedNow)); got != "" {
+			t.Errorf("againOf with recorded key %q = %q, want absent", recorded, got)
+		}
+	}
+}
+
+func TestAnswerCarriesAgainOnlyForARefusedLatestAttempt(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	refused := imports.Attempt{N: 1, Status: imports.StatusEnded, Outcome: importer.OutcomeRefused,
+		Report: importer.Report{Outcome: importer.OutcomeRefused, Reason: "could not check the archive: no working directory", Packages: []importer.Result{}}}
+	complete := imports.Attempt{N: 2, Status: imports.StatusEnded, Outcome: importer.OutcomeComplete,
+		Report: importer.Report{Outcome: importer.OutcomeComplete, Reason: "could not check the archive: no working directory", Packages: []importer.Result{}}}
+	queued := imports.Attempt{N: 2, Status: imports.StatusQueued}
+
+	for _, c := range []struct {
+		name     string
+		attempts []imports.Attempt
+		want     bool
+	}{
+		{"a refused latest attempt", []imports.Attempt{refused}, true},
+		{"a refusal followed by a complete attempt", []imports.Attempt{refused, complete}, false},
+		{"a refusal followed by a queued attempt", []imports.Attempt{refused, queued}, false},
+		{"no attempt", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			imp := imports.Import{ID: "imp-1", User: "alice", Archive: imports.Object{Key: archiveKey}, Attempts: c.attempts}
+			out, err := r.handlers.answer(imp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := bytes.Contains(raw, []byte(`"again":"service"`))
+			if has != c.want || (!c.want && bytes.Contains(raw, []byte(`"again"`))) {
+				t.Errorf("answer = %s, want again %v", raw, c.want)
+			}
+		})
 	}
 }

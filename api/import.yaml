@@ -628,6 +628,21 @@ components:
             service's queue, whoever started them. Present only while the
             latest attempt is queued in this service; never stored, so absent
             from every import read after it left the queue.
+        again:
+          type: string
+          enum: [key, service, expected-sha256]
+          description: >
+            Why the latest attempt, which ended refused, may pass on the same
+            files, decided by the service from the attempt's record and the
+            key it trusts now: key when the signature check refused the
+            manifest as signed by another key and the key trusted now differs
+            from the one the attempt recorded; service when the reason is the
+            service's own (it begins "could not check the archive: ");
+            expected-sha256 when the archive matched its manifest and only the
+            typed sha256 differed. Absent otherwise, and from every answer of
+            a service older than this field. Never stored. It drives the
+            screens only: startImport and retryImport accept the same files
+            either way.
       required:
         - id
         - createdAt
