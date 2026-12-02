@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -176,6 +176,48 @@ describe("a review without a dependency the registry lacks", () => {
     fireEvent.click(seal())
     await waitFor(() => expect(queueExport).toHaveBeenCalled())
     expect(vi.mocked(queueExport).mock.calls[0][2].reasons).toContainEqual({ kind: "missing", dependencies: ["xlsx"], text: "Carried on the vendor's key." })
+  })
+
+  it("locks Seal again while the check of a changed reason is on its way", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(leftOut, { reasons: { "missing:xlsx": "Carried on the vendor's key." } })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    // The previous answer, ready, stays on screen while the next one is asked.
+    let answer = () => {}
+    vi.mocked(checkReview).mockImplementation((_p, _a, req) => new Promise((resolve) => (answer = () => resolve(answered(req)))))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: "Change xlsx" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(checkReview).toHaveBeenCalledTimes(asked + 1))
+    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    answer()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
+
+  it("keeps Seal locked while the check of a changed reason waits for the network", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(leftOut, { reasons: { "missing:xlsx": "Carried on the vendor's key." } })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    onlineManager.setOnline(false)
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Change xlsx" }))
+      const panel = await screen.findByRole("dialog")
+      fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+      fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+      // Past the page's 250 ms settle, the next check waits for the network with the ready answer kept.
+      await act(() => new Promise((done) => setTimeout(done, 600)))
+      expect(checkReview).toHaveBeenCalledTimes(asked)
+      expect(seal()).toHaveAttribute("aria-disabled", "true")
+      expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    } finally {
+      onlineManager.setOnline(true)
+    }
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
   })
 })
 

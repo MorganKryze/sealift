@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ComponentType, ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -142,6 +142,55 @@ describe("a pin the index does not hold", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "missing", dependencies: ["redis"], text: "The vendor ships it on its own key." })
+  })
+
+  // The check as the export answers a set without redis: its reason covers the need once sent.
+  const missingNeed = (covered: boolean) => ({ kind: "missing", dependencies: ["redis"], version: "9.9.9", covered })
+  const answered = (req: { reasons?: { kind: string }[] }) =>
+    req.reasons?.some((r) => r.kind === "missing") ? checked({ needs: [missingNeed(true)] }) : checked({ ready: false, needs: [missingNeed(false)] })
+  const withoutRedis = { ...resultOf(PACKAGES), without: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }] }
+  const recorded = { ...WRITTEN, "missing:redis": "The vendor ships it on its own key." }
+
+  it("locks Seal again while the check of a changed reason is on its way", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(withoutRedis, recorded)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    // The previous answer, ready, stays on screen while the next one is asked.
+    let answer = () => {}
+    vi.mocked(checkReview).mockImplementation((_p, _a, req) => new Promise((resolve) => (answer = () => resolve(answered(req)))))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: "Change redis" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(checkReview).toHaveBeenCalledTimes(asked + 1))
+    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    answer()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
+
+  it("keeps Seal locked while the check of a changed reason waits for the network", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(withoutRedis, recorded)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    onlineManager.setOnline(false)
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Change redis" }))
+      const panel = await screen.findByRole("dialog")
+      fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+      fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+      // Past the page's 250 ms settle, the next check waits for the network with the ready answer kept.
+      await act(() => new Promise((done) => setTimeout(done, 600)))
+      expect(checkReview).toHaveBeenCalledTimes(asked)
+      expect(seal()).toHaveAttribute("aria-disabled", "true")
+      expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    } finally {
+      onlineManager.setOnline(true)
+    }
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
   })
 })
 
