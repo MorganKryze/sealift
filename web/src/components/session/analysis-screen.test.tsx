@@ -393,6 +393,29 @@ describe("a dependency the registry lacks", () => {
     expect(screen.queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["exactly half the set", 3, 6],
+    ["more than 10 of a large set", 11, 30],
+  ])("says n of m and offers Retry with %s missing", (_, count, direct) => {
+    const many = Array.from({ length: count }, (_, i) => dep(`pkg-${String(i).padStart(2, "0")}`, "1.0.0"))
+    renderScreen(stopped(many, { offered: false, direct }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText(`${count} of ${direct} dependencies are not on registry.npmjs.org`)).toBeInTheDocument()
+    expect(within(cause).getByRole("button", { name: "Retry" })).toBeInTheDocument()
+  })
+
+  it.each([
+    ["fewer than half the set", 2, 6],
+    ["10 of a large set", 10, 30],
+  ])("names the dependencies with Replace with %s missing", (_, count, direct) => {
+    const many = Array.from({ length: count }, (_, i) => dep(`pkg-${String(i).padStart(2, "0")}`, "1.0.0"))
+    renderScreen(stopped(many, { offered: false, direct }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText(`${count} dependencies are not on registry.npmjs.org`)).toBeInTheDocument()
+    expect(within(cause).getByRole("link", { name: "Replace package.json" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
+  })
+
   it("reads a failure with no record as before", () => {
     renderScreen(analysisIn("failed", { failure: { step: "resolve-project", message: FETCH_404 } }))
     const cause = screen.getByRole("alert")
