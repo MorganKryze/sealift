@@ -943,7 +943,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 				t.Errorf("notes lack %q:\n%s", want, notes)
 			}
 		}
-		for _, node := range []string{"node -e", "fetch(", "TimeoutError", "ENOTFOUND", "ECONNREFUSED"} {
+		for _, node := range []string{"-- node ", "fetch(", "TimeoutError", "ENOTFOUND", "ECONNREFUSED"} {
 			if strings.Contains(notes, node) {
 				t.Errorf("notes run or read Node, which the image does not hold (%q):\n%s", node, notes)
 			}
