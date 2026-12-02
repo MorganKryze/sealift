@@ -255,3 +255,35 @@ func TestExportAndCheckRefuseTheSameEarlyCasesInOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestNoBodyRefusalKeepsEachRoutesTitle(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	ctx := context.Background()
+	titleOf := func(visit func(http.ResponseWriter) error) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if err := visit(rec); err != nil {
+			t.Fatal(err)
+		}
+		var p Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		return p.Title
+	}
+	export, err := h.QueueExport(ctx, QueueExportRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := h.CheckReview(ctx, CheckReviewRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titleOf(export.VisitQueueExportResponse); got != "queue export" {
+		t.Errorf("export title %q, want %q", got, "queue export")
+	}
+	if got := titleOf(check.VisitCheckReviewResponse); got != "check review" {
+		t.Errorf("check title %q, want %q", got, "check review")
+	}
+}
