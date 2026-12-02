@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -881,7 +883,7 @@ func TestCheckPinsReportsWhatTheIndexAnswers(t *testing.T) {
 		want    string // in the log for a blocked pin, in the step's error otherwise
 		blocked bool
 	}{
-		{"a project the index does not know", http.StatusNotFound, "requests==2.32.3 (requirements.txt): no files on the index", true},
+		{"a project the index does not know", http.StatusNotFound, "requests==2.32.3 (requirements.txt): not on 127.0.0.1:", true},
 		{"an index error", http.StatusInternalServerError, "read the index page of requests==2.32.3: pip: the index answered status 500", false},
 	}
 	for _, c := range cases {
@@ -948,4 +950,88 @@ func scannedPurls(t *testing.T, trivy *cannedTrivy) []string {
 		purls[i] = c.PURL
 	}
 	return purls
+}
+
+// hostOfURL is the host and port of an index address.
+func hostOfURL(t *testing.T, address string) string {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Host
+}
+
+func TestMarksAPinTheIndexDoesNotKnowAsMissing(t *testing.T) {
+	ix := newCountingIndex(t)
+	a, st := newPipAnalysis(t, ix.URL(), store.DefaultPipTarget, reqFile("requirements.txt", "ghost==1.0.0\n"))
+	a.Uv = &fakeUv{lock: "\n"}
+	a.Trivy = &cannedTrivy{report: pipTrivyReport()}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	host := hostOfURL(t, ix.URL())
+	res, _ := readPipResult(t, st, a)
+	want := []PipBlocking{{
+		Name: "ghost", Version: "1.0.0", Kind: "missing", Registry: host,
+		Detail:   "not on " + host + ", which does not know this project",
+		PinnedAt: []PipPlace{{File: "requirements.txt", Line: 1}},
+	}}
+	if !reflect.DeepEqual(res.Blocking, want) {
+		t.Errorf("blocking = %+v, want %+v", res.Blocking, want)
+	}
+	if log := pipLog(t, a); !strings.Contains(log, "ghost==1.0.0 (requirements.txt): not on "+host+", which does not know this project") {
+		t.Errorf("log = %q, want the pin named not on the index", log)
+	}
+}
+
+// simpleIndex serves JSON simple pages as written, by normalized name, and
+// a 404 for any other.
+func simpleIndex(t *testing.T, pages map[string]string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, ok := pages[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/simple/"
+}
+
+// simplePage is a JSON simple page with one wheel of name at 1.0.0, and
+// versions when api is 1.1.
+func simplePage(name, api string, versions ...string) string {
+	page := `{"meta":{"api-version":"` + api + `"},"name":"` + name + `","files":[{"filename":"` + name +
+		`-1.0.0-py3-none-any.whl","url":"/files/` + name + `-1.0.0-py3-none-any.whl","hashes":{"sha256":"` + strings.Repeat("a", 64) + `"}}]`
+	if api == "1.1" {
+		page += `,"versions":["` + strings.Join(versions, `","`) + `"]`
+	}
+	return page + "}"
+}
+
+func TestTellsAVersionTheIndexNamesNowhereFromOneItListsWithNoFile(t *testing.T) {
+	index := simpleIndex(t, map[string]string{
+		"alpha": simplePage("alpha", "1.1", "1.0.0", "2.0.0"),
+		"beta":  simplePage("beta", "1.1", "1.0.0"),
+		"gamma": simplePage("gamma", "1.0"),
+	})
+	a, st := newPipAnalysis(t, index, store.DefaultPipTarget, reqFile("requirements.txt", "alpha==2.0.0\nbeta==3.0.0\ngamma==2.0.0\n"))
+	a.Uv = &fakeUv{lock: "\n"}
+	a.Trivy = &cannedTrivy{report: pipTrivyReport()}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res, _ := readPipResult(t, st, a)
+	kinds := map[string]string{}
+	for _, b := range res.Blocking {
+		kinds[b.Name] = b.Kind
+	}
+	want := map[string]string{"alpha": "no-files", "beta": "missing", "gamma": "missing"}
+	if !maps.Equal(kinds, want) {
+		t.Errorf("kinds = %v, want %v: a version the index lists with no file publishes no file, one it names nowhere is not on it", kinds, want)
+	}
 }

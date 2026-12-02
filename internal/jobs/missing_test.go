@@ -11,15 +11,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
 )
 
 // pnpm's own words, captured on pnpm 10.34.5 (the default target's) and on
@@ -997,5 +1000,130 @@ func TestTakesTheRecordsVersionOverAStaleLeftOutOne(t *testing.T) {
 	want := []MissingDependency{{Name: "xlsx", Version: "0.21.0", Registry: "registry.npmjs.org", Direct: true}}
 	if len(*got) != 1 || !slices.Equal((*got)[0], want) {
 		t.Errorf("without.json at submit = %+v, want %+v", *got, want)
+	}
+}
+
+// uv's words, captured with uv 0.13.10 ("uv pip compile" against a local
+// simple index): gamma 1.0.0 asks beta==2.0.0, which the index lists at
+// 1.0.0 only; alpha 1.0.0 asks ghost==1.2.3, which the index does not know.
+const (
+	uvNoVersion = "error: No solution found when resolving dependencies\n" +
+		"  cause: Because there is no version of beta==2.0.0 and all versions of gamma depend on beta==2.0.0, we can conclude that all versions of gamma cannot be used.\n" +
+		"         And because you require gamma==1.0.0, we can conclude that your requirements are unsatisfiable.\n"
+	uvNotFound = "error: No solution found when resolving dependencies\n" +
+		"  cause: Because ghost was not found in the package registry and all versions of alpha depend on ghost==1.2.3, we can conclude that all versions of alpha cannot be used.\n" +
+		"         And because you require alpha==1.0.0, we can conclude that your requirements are unsatisfiable.\n"
+)
+
+// uvStops runs a pip analysis pinning alpha and gamma, which uv stops on
+// with output, and reads back what status.json recorded.
+func uvStops(t *testing.T, output string) (*Missing, string) {
+	t.Helper()
+	ix := piptest.NewIndex(t)
+	for _, name := range []string{"alpha", "gamma"} {
+		ix.Add(piptest.Dist{Name: name, Version: "1.0.0", Tag: "py3-none-any", Uploaded: released})
+	}
+	a, st := newPipAnalysis(t, ix.URL, store.DefaultPipTarget, reqFile("requirements.txt", "alpha==1.0.0\ngamma==1.0.0\n"))
+	a.Uv = &fakeUv{output: output, err: errors.New("uv pip compile: exit status 1")}
+	if err := a.Run(context.Background(), func(Event) {}); err == nil {
+		t.Fatal("Run succeeded, want uv to stop it")
+	}
+	status, _ := readStatus(t, st, a)
+	return status.Missing, hostOfURL(t, ix.URL)
+}
+
+func TestNamesThePackageUvFoundNoVersionOf(t *testing.T) {
+	if name, version, ok := uvNamed(uvNoVersion); name != "beta" || version != "2.0.0" || !ok {
+		t.Errorf("uvNamed = %q, %q, %v, want beta 2.0.0", name, version, ok)
+	}
+	m, host := uvStops(t, uvNoVersion)
+	want := &Missing{Dependencies: []MissingDependency{{Name: "beta", Version: "2.0.0", Registry: host}}, Count: 1, Direct: 2}
+	if !reflect.DeepEqual(m, want) {
+		t.Errorf("missing = %+v, want %+v, with no offer", m, want)
+	}
+}
+
+func TestNamesAPackageUvDidNotFindOnTheIndex(t *testing.T) {
+	if name, version, ok := uvNamed(uvNotFound); name != "ghost" || version != "1.2.3" || !ok {
+		t.Errorf("uvNamed = %q, %q, %v, want ghost 1.2.3", name, version, ok)
+	}
+	if _, _, ok := uvNamed("error: No solution found when resolving dependencies\n  cause: Because ../x was not found in the package registry\n"); ok {
+		t.Error("uvNamed took a name pip refuses")
+	}
+	m, host := uvStops(t, uvNotFound)
+	want := &Missing{Dependencies: []MissingDependency{{Name: "ghost", Version: "1.2.3", Registry: host, Unknown: true}}, Count: 1, Direct: 2}
+	if !reflect.DeepEqual(m, want) {
+		t.Errorf("missing = %+v, want %+v, with no offer", m, want)
+	}
+}
+
+// pipMissingFixture is a pip project of three pins whose analysis
+// 20261201T100000Z found ghost 1.0.0 not on the index, under an offer.
+func pipMissingFixture(t *testing.T) missingFixture {
+	t.Helper()
+	svc, st := newTestService(t)
+	t.Cleanup(holdWorker(t, svc))
+	svc.SetPip(&fakeUv{}, &pip.Client{Index: "http://127.0.0.1:1/simple/"})
+	p, err := st.CreatePipProject("tools", []store.RequirementsFile{reqFile("requirements.txt", "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n")}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := missingFixture{svc: svc, st: st, project: p, failed: "20261201T100000Z"}
+	f.writeAnalysis(t, f.failed, "done", "", "")
+	result := `{"target":{},"files":["requirements.txt"],"packages":[],"blocking":[],"warnings":[],` +
+		`"missing":{"dependencies":[{"name":"ghost","version":"1.0.0","registry":"pypi.org","unknown":true,"direct":true}],"count":1,"direct":3,"offered":true}}`
+	if err := os.WriteFile(filepath.Join(p.Dir, "analyses", f.failed, "pip-result.json"), []byte(result), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestQueuesAPipAnalysisWithoutAPinTheRetriedOneFoundMissing(t *testing.T) {
+	f := pipMissingFixture(t)
+	got := f.submitted(t)
+	if _, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"ghost"}); err != nil {
+		t.Fatalf("AnalyseWithout: %v", err)
+	}
+	if len(*got) != 1 || !slices.Equal((*got)[0], ghostLeftOut) {
+		t.Errorf("without.json at submit = %+v, want %+v", *got, ghostLeftOut)
+	}
+}
+
+func TestRefusesAPipPinTheRetriedAnalysisDidNotFindMissing(t *testing.T) {
+	f := pipMissingFixture(t)
+	before := f.analyses(t)
+	for name, c := range map[string]struct {
+		names []string
+		cause string
+	}{
+		"a pin the index holds": {[]string{"numpy"}, "did not find numpy missing"},
+		"a name pip refuses":    {[]string{"../x"}, "a name pip refuses"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.svc.AnalyseWithout(f.project.ID, f.failed, c.names)
+			if !errors.Is(err, ErrWithout) || !strings.Contains(fmt.Sprint(err), c.cause) {
+				t.Errorf("err = %v, want %q", err, c.cause)
+			}
+		})
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusals, want %v: nothing queued", after, before)
+	}
+}
+
+func TestRefusesToExportAPipAnalysisThatLeftAPinOut(t *testing.T) {
+	f := pipMissingFixture(t)
+	result := `{"target":{},"files":["requirements.txt"],"packages":[{"name":"numpy","version":"1.0.0","files":["requirements.txt"],"cves":[]}],"blocking":[],"warnings":[],` +
+		`"without":[{"name":"ghost","version":"1.0.0","registry":"pypi.org","unknown":true,"direct":true}]}`
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "analyses", f.failed, "pip-result.json"), []byte(result), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	_, queueErr := f.svc.QueueExport(f.project.ID, f.failed, ExportRequest{})
+	_, checkErr := f.svc.CheckExport(f.project.ID, f.failed, ExportRequest{})
+	if !errors.Is(queueErr, ErrLeftOut) || !strings.Contains(fmt.Sprint(queueErr), "ghost 1.0.0") {
+		t.Errorf("QueueExport = %v, want it refused naming ghost 1.0.0", queueErr)
+	}
+	if fmt.Sprint(checkErr) != fmt.Sprint(queueErr) {
+		t.Errorf("CheckExport = %v, want the export's refusal %v", checkErr, queueErr)
 	}
 }

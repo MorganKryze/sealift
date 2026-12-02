@@ -136,22 +136,25 @@ func (e LookupPublisherState) Valid() bool {
 
 // Defines values for PipBlockingKind.
 const (
-	HashMismatch   PipBlockingKind = "hash-mismatch"
-	NoFiles        PipBlockingKind = "no-files"
-	OtherPlatforms PipBlockingKind = "other-platforms"
-	SourceOnly     PipBlockingKind = "source-only"
+	PipBlockingKindHashMismatch   PipBlockingKind = "hash-mismatch"
+	PipBlockingKindMissing        PipBlockingKind = "missing"
+	PipBlockingKindNoFiles        PipBlockingKind = "no-files"
+	PipBlockingKindOtherPlatforms PipBlockingKind = "other-platforms"
+	PipBlockingKindSourceOnly     PipBlockingKind = "source-only"
 )
 
 // Valid indicates whether the value is a known member of the PipBlockingKind enum.
 func (e PipBlockingKind) Valid() bool {
 	switch e {
-	case HashMismatch:
+	case PipBlockingKindHashMismatch:
 		return true
-	case NoFiles:
+	case PipBlockingKindMissing:
 		return true
-	case OtherPlatforms:
+	case PipBlockingKindNoFiles:
 		return true
-	case SourceOnly:
+	case PipBlockingKindOtherPlatforms:
+		return true
+	case PipBlockingKindSourceOnly:
 		return true
 	default:
 		return false
@@ -567,7 +570,7 @@ type ExportRequest struct {
 type Failure struct {
 	Message string `json:"message"`
 
-	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time.
+	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.
 	Missing *Missing `json:"missing,omitempty"`
 	Step    string   `json:"step"`
 }
@@ -714,7 +717,7 @@ type LookupTree struct {
 	Total int `json:"total"`
 }
 
-// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time.
+// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.
 type Missing struct {
 	// Count Every missing dependency found, including those past the 50 listed.
 	Count int `json:"count"`
@@ -729,22 +732,22 @@ type Missing struct {
 	Offered bool `json:"offered"`
 }
 
-// MissingDependency One dependency the registry does not hold.
+// MissingDependency One dependency the registry or the package index does not hold.
 type MissingDependency struct {
-	// AskedBy For a dependency the set does not name, the package pnpm says asked for it.
+	// AskedBy For an npm dependency the set does not name, the package pnpm says asked for it.
 	AskedBy *string `json:"askedBy,omitempty"`
 
 	// Direct The project's set names it; only these can be left out.
 	Direct bool   `json:"direct"`
 	Name   string `json:"name"`
 
-	// Registry The host, and port when given, of the registry asked; never its credentials.
+	// Registry The host, and port when given, of the registry or index asked; never its credentials.
 	Registry string `json:"registry"`
 
-	// Unknown The registry knows no package of that name. Absent when it knows it.
+	// Unknown The registry or index knows no package or project of that name. Absent when it knows it.
 	Unknown *bool `json:"unknown,omitempty"`
 
-	// Version The pin, or for a dependency the set does not name, the version or range pnpm asked for; empty when pnpm named none.
+	// Version The pin, or for a dependency the set does not name, the version or range pnpm or uv asked for; empty when the tool named none.
 	Version string `json:"version"`
 }
 
@@ -797,6 +800,9 @@ type PipAnalysisResult struct {
 	// Files Every requirements file the set was resolved from
 	Files []string `json:"files"`
 
+	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.
+	Missing *Missing `json:"missing,omitempty"`
+
 	// Packages The resolved set, sorted by normalized name
 	Packages []PipPackage `json:"packages"`
 
@@ -809,20 +815,28 @@ type PipAnalysisResult struct {
 	// Target The system a pip resolution is prepared for
 	Target   PipTarget `json:"target"`
 	Warnings []string  `json:"warnings"`
+
+	// Without The pins this analysis left out, sorted by name, each with the index that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out.
+	Without *[]MissingDependency `json:"without,omitempty"`
 }
 
 // PipBlocking A package the target cannot install from a wheel. A done analysis may hold one: the package stays in its set without a wheel, and no export takes the set.
 type PipBlocking struct {
-	Detail string          `json:"detail"`
-	Kind   PipBlockingKind `json:"kind"`
-	Name   string          `json:"name"`
+	Detail string `json:"detail"`
+
+	// Kind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+	Kind PipBlockingKind `json:"kind"`
+	Name string          `json:"name"`
 
 	// PinnedAt Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded.
 	PinnedAt *[]PipPlace `json:"pinnedAt,omitempty"`
-	Version  string      `json:"version"`
+
+	// Registry For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it.
+	Registry *string `json:"registry,omitempty"`
+	Version  string  `json:"version"`
 }
 
-// PipBlockingKind defines model for PipBlocking.Kind.
+// PipBlockingKind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
 type PipBlockingKind string
 
 // PipFinding One known vulnerability of a pip package

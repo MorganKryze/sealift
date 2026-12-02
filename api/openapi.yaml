@@ -228,7 +228,11 @@ paths:
         otherwise. A retried update leaves out the dependencies the retried
         analysis left out. A body naming dependencies to leave out needs
         `retry`, and takes only the dependencies the retried analysis found
-        missing under an offer or left out itself.
+        missing under an offer or left out itself: for npm, its
+        `failure.missing`; for pip, its `pipResult.missing`. An analysis
+        still queued when the server restarts is dropped, and the
+        dependencies it was to leave out with it; the analysis it retried
+        stays, so the request can be sent again.
       parameters:
         - name: retry
           in: query
@@ -1483,7 +1487,11 @@ components:
         registry's own answer, or named from pnpm's words when the registry
         holds every dependency the project's set names. Set only on a failed
         resolve; absent from an analysis written before sealift recorded it,
-        and when the registry read failed or did not answer in time.
+        and when the registry read failed or did not answer in time. A pip
+        analysis records here, in its result, each pin whose project the
+        index does not know or whose version the index names in no file;
+        in its failure, the package uv stopped on when no pin names it,
+        from uv's words, with no offer.
       properties:
         dependencies:
           type: array
@@ -1510,7 +1518,7 @@ components:
         - offered
     MissingDependency:
       type: object
-      description: One dependency the registry does not hold.
+      description: One dependency the registry or the package index does not hold.
       properties:
         name:
           type: string
@@ -1520,21 +1528,21 @@ components:
           maxLength: 64
           description: >-
             The pin, or for a dependency the set does not name, the version
-            or range pnpm asked for; empty when pnpm named none.
+            or range pnpm or uv asked for; empty when the tool named none.
         registry:
           type: string
           maxLength: 261
-          description: The host, and port when given, of the registry asked; never its credentials.
+          description: The host, and port when given, of the registry or index asked; never its credentials.
         unknown:
           type: boolean
-          description: The registry knows no package of that name. Absent when it knows it.
+          description: The registry or index knows no package or project of that name. Absent when it knows it.
         direct:
           type: boolean
           description: The project's set names it; only these can be left out.
         askedBy:
           type: string
           maxLength: 280
-          description: For a dependency the set does not name, the package pnpm says asked for it.
+          description: For an npm dependency the set does not name, the package pnpm says asked for it.
       required:
         - name
         - version
@@ -1820,6 +1828,16 @@ components:
             no package left.
           items:
             $ref: "#/components/schemas/PipRemoved"
+        without:
+          type: array
+          description: >-
+            The pins this analysis left out, sorted by name, each with the
+            index that did not hold it. Absent when it left none out, and
+            from an analysis written before sealift could leave one out.
+          items:
+            $ref: "#/components/schemas/MissingDependency"
+        missing:
+          $ref: "#/components/schemas/Missing"
         advisories:
           type: object
           description: >-
@@ -2062,13 +2080,27 @@ components:
           type: string
         kind:
           type: string
+          description: >-
+            `no-files` is a version the index lists with no file; `missing`
+            a pin whose project the index does not know, or whose version it
+            names in no file and, from api-version 1.1, not in its versions
+            list. An analysis written before sealift told them apart says
+            `no-files` for both.
           enum:
             - source-only
             - other-platforms
             - no-files
             - hash-mismatch
+            - missing
         detail:
           type: string
+        registry:
+          type: string
+          maxLength: 261
+          description: >-
+            For kind `missing`, the host, and port when given, of the index
+            asked; never its credentials. Absent for any other kind, and
+            from an analysis written before sealift recorded it.
         pinnedAt:
           type: array
           description: >-

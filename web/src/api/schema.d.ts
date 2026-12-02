@@ -117,7 +117,7 @@ export interface paths {
         put?: never;
         /**
          * Queue an analysis for the project
-         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise. A retried update leaves out the dependencies the retried analysis left out. A body naming dependencies to leave out needs `retry`, and takes only the dependencies the retried analysis found missing under an offer or left out itself.
+         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise. A retried update leaves out the dependencies the retried analysis left out. A body naming dependencies to leave out needs `retry`, and takes only the dependencies the retried analysis found missing under an offer or left out itself: for npm, its `failure.missing`; for pip, its `pipResult.missing`. An analysis still queued when the server restarts is dropped, and the dependencies it was to leave out with it; the analysis it retried stays, so the request can be sent again.
          */
         post: operations["queueAnalysis"];
         delete?: never;
@@ -834,7 +834,7 @@ export interface components {
         QueueAnalysisRequest: {
             without: string[];
         };
-        /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. */
+        /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer. */
         Missing: {
             /** @description Sorted by name, at most 50. */
             dependencies: components["schemas"]["MissingDependency"][];
@@ -845,18 +845,18 @@ export interface components {
             /** @description Whether an analysis without them may be asked: 1 to 10 of them, fewer than half the set, each named by the set, and the analysis not an add. */
             offered: boolean;
         };
-        /** @description One dependency the registry does not hold. */
+        /** @description One dependency the registry or the package index does not hold. */
         MissingDependency: {
             name: string;
-            /** @description The pin, or for a dependency the set does not name, the version or range pnpm asked for; empty when pnpm named none. */
+            /** @description The pin, or for a dependency the set does not name, the version or range pnpm or uv asked for; empty when the tool named none. */
             version: string;
-            /** @description The host, and port when given, of the registry asked; never its credentials. */
+            /** @description The host, and port when given, of the registry or index asked; never its credentials. */
             registry: string;
-            /** @description The registry knows no package of that name. Absent when it knows it. */
+            /** @description The registry or index knows no package or project of that name. Absent when it knows it. */
             unknown?: boolean;
             /** @description The project's set names it; only these can be left out. */
             direct: boolean;
-            /** @description For a dependency the set does not name, the package pnpm says asked for it. */
+            /** @description For an npm dependency the set does not name, the package pnpm says asked for it. */
             askedBy?: string;
         };
         /** @description CVE counts by severity, critical to unknown */
@@ -979,6 +979,9 @@ export interface components {
             previous?: components["schemas"]["PipPreviousCrossing"];
             /** @description Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left. */
             removed?: components["schemas"]["PipRemoved"][];
+            /** @description The pins this analysis left out, sorted by name, each with the index that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
+            without?: components["schemas"]["MissingDependency"][];
+            missing?: components["schemas"]["Missing"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1087,9 +1090,14 @@ export interface components {
         PipBlocking: {
             name: string;
             version: string;
-            /** @enum {string} */
-            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch";
+            /**
+             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+             * @enum {string}
+             */
+            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch" | "missing";
             detail: string;
+            /** @description For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it. */
+            registry?: string;
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };

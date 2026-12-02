@@ -1309,3 +1309,97 @@ func TestDeclaredOfKeepsOnlyAValidName(t *testing.T) {
 		}
 	}
 }
+
+// notOnIndexRun runs a pip analysis of requirements against an index that
+// publishes a wheel for each of present alone, uv resolving present.
+func notOnIndexRun(t *testing.T, requirements string, without []MissingDependency, present ...string) (*PipAnalysis, *store.Store, *fakeUv, *piptest.Index) {
+	t.Helper()
+	ix := piptest.NewIndex(t)
+	var set []runner.Resolved
+	for _, name := range present {
+		ix.Add(piptest.Dist{Name: name, Version: "1.0.0", Tag: "py3-none-any", Uploaded: released})
+		set = append(set, runner.Resolved{Name: name, Version: "1.0.0"})
+	}
+	a, st := newPipAnalysis(t, ix.URL, store.DefaultPipTarget, reqFile("requirements.txt", requirements))
+	uv := &fakeUv{lock: "\n", set: set}
+	a.Uv, a.Trivy, a.Without = uv, &cannedTrivy{report: pipTrivyReport()}, without
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return a, st, uv, ix
+}
+
+func TestGoesOnToReviewWithAPinNotOnTheIndex(t *testing.T) {
+	a, st, uv, ix := notOnIndexRun(t, "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", nil, "numpy", "requests")
+	status, _ := readStatus(t, st, a)
+	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done"}
+	if status.State != store.Done || !slices.Equal(stepNames(status.Steps), want) {
+		t.Fatalf("state %q, steps %v, want done with %v", status.State, stepNames(status.Steps), want)
+	}
+	if in := string(uv.Calls()[0].Requirements); strings.Contains(in, "ghost") {
+		t.Errorf("uv read %q, want ghost held as a constraint, as a pin with no wheel is", in)
+	}
+	res, _ := readPipResult(t, st, a)
+	if got := packageNames(res.Packages); !slices.Equal(got, []string{"ghost", "numpy", "requests"}) {
+		t.Errorf("packages = %v, want ghost kept without a wheel beside the others", got)
+	}
+	host := hostOfURL(t, ix.URL)
+	wantMissing := &Missing{Dependencies: []MissingDependency{{Name: "ghost", Version: "1.0.0", Registry: host, Unknown: true, Direct: true}}, Count: 1, Direct: 3, Offered: true}
+	if !reflect.DeepEqual(res.Missing, wantMissing) {
+		t.Errorf("missing = %+v, want %+v", res.Missing, wantMissing)
+	}
+}
+
+func TestOffersToAnalyseWithoutAPinNotOnTheIndexUnderTheBounds(t *testing.T) {
+	cases := []struct {
+		name, requirements string
+		present            []string
+		offered            bool
+	}{
+		{"one of three", "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", []string{"numpy", "requests"}, true},
+		{"two of four, half the set", "ghost==1.0.0\nphantom==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", []string{"numpy", "requests"}, false},
+		{"one of one", "ghost==1.0.0\n", nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, st, _, _ := notOnIndexRun(t, c.requirements, nil, c.present...)
+			res, _ := readPipResult(t, st, a)
+			if res.Missing == nil || res.Missing.Offered != c.offered {
+				t.Errorf("missing = %+v, want offered %v", res.Missing, c.offered)
+			}
+		})
+	}
+}
+
+var ghostLeftOut = []MissingDependency{{Name: "ghost", Version: "1.0.0", Registry: "pypi.org", Unknown: true, Direct: true}}
+
+func TestResolvesTheRequirementsWithoutTheLeftOutPin(t *testing.T) {
+	a, st, uv, ix := notOnIndexRun(t, "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", ghostLeftOut, "numpy", "requests")
+	in := uv.Calls()[0]
+	if strings.Contains(string(in.Requirements), "ghost") || strings.Contains(string(in.Constraints), "ghost") {
+		t.Errorf("uv read requirements %q and constraints %q, want no ghost", in.Requirements, in.Constraints)
+	}
+	if n := ix.Requests("/simple/ghost/"); n != 0 {
+		t.Errorf("the index was asked for ghost %d times, want none", n)
+	}
+	res, _ := readPipResult(t, st, a)
+	if !slices.Equal(res.Without, ghostLeftOut) || len(res.Blocking) != 0 || res.Missing != nil {
+		t.Errorf("without %+v, blocking %+v, missing %+v, want ghost left out and nothing blocked", res.Without, res.Blocking, res.Missing)
+	}
+	if got := packageNames(res.Packages); !slices.Equal(got, []string{"numpy", "requests"}) {
+		t.Errorf("packages = %v, want numpy and requests", got)
+	}
+}
+
+func TestKeepsTheRequirementsFilesByteForByte(t *testing.T) {
+	const requirements = "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n"
+	a, st, _, _ := notOnIndexRun(t, requirements, ghostLeftOut, "numpy", "requests")
+	stored, err := st.ProjectRequirements(a.Project.ID)
+	if err != nil || len(stored) != 1 || string(stored[0].Data) != requirements {
+		t.Errorf("stored files = %+v (%v), want requirements.txt as uploaded", stored, err)
+	}
+	copied, err := os.ReadFile(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "requirements", "requirements.txt"))
+	if err != nil || string(copied) != requirements {
+		t.Errorf("the analysis' copy = %q (%v), want the stored bytes", copied, err)
+	}
+}

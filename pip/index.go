@@ -77,7 +77,8 @@ type simplePage struct {
 	Meta struct {
 		APIVersion string `json:"api-version"`
 	} `json:"meta"`
-	Files []pageFile `json:"files"`
+	Files    []pageFile `json:"files"`
+	Versions []string   `json:"versions"` // from api-version 1.1; absent before
 }
 
 type pageFile struct {
@@ -97,29 +98,37 @@ type pageFile struct {
 // Files lists the files the index publishes for one version of a project,
 // source distributions included.
 func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, error) {
+	files, _, err := c.ReleaseFiles(ctx, name, version)
+	return files, err
+}
+
+// ReleaseFiles lists the files of one version of a project, as Files
+// does, and reports whether the index names that version at all: in a
+// file's name or, from api-version 1.1, in the page's versions list.
+func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files []IndexFile, named bool, err error) {
 	if !ValidName(name) {
-		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
+		return nil, false, fmt.Errorf("pip: %q is not a valid project name", name)
 	}
 	if !IsExactVersion(version) {
-		return nil, fmt.Errorf("pip: %q is not a valid version", version)
+		return nil, false, fmt.Errorf("pip: %q is not a valid version", version)
 	}
 	norm := Normalize(name)
 	pageURL, pg, err := c.page(ctx, norm)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var out []IndexFile
 	for _, e := range pg.Files {
 		if !fileIsRelease(e.Filename, norm, version) {
 			continue
 		}
 		f, err := readFile(pageURL, e)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = append(out, f)
+		files = append(files, f)
 	}
-	return out, nil
+	named = len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
+	return files, named, nil
 }
 
 // Releases lists every release of a project the index publishes, newest

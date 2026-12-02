@@ -17,6 +17,7 @@ import (
 
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/pip"
 )
 
 // MissingDependency is one dependency the registry does not hold.
@@ -247,8 +248,9 @@ func (s *Service) AnalyseWithout(projectID, analysisID string, names []string) (
 
 // withoutOf is the list an analysis retrying retried leaves out when asked
 // to leave out names: its own left-out list, and each name it found
-// missing under an offer, sorted by name.
-func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency, error) {
+// missing under an offer, sorted by name. An npm analysis records what it
+// found in its failure, a pip one in its result.
+func withoutOf(eco store.Ecosystem, retried store.AnalysisInfo, names []string) ([]MissingDependency, error) {
 	switch {
 	case len(names) == 0:
 		return nil, fmt.Errorf("%w: the request names at least one dependency", ErrWithout)
@@ -257,7 +259,7 @@ func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency,
 	case retried.Add != nil:
 		return nil, fmt.Errorf("%w: analysis %s is an add, which goes back to Check", ErrWithout, retried.ID)
 	}
-	list, err := leftOut(retried)
+	list, err := leftOut(eco, retried)
 	if err != nil {
 		return nil, err
 	}
@@ -265,19 +267,28 @@ func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency,
 	for _, d := range list {
 		found[d.Name] = d
 	}
-	if retried.Failure != nil && retried.Failure.Missing != "" {
-		var m Missing
-		// The record's own offer is checked again: the server never takes
-		// a record's word for its bounds.
-		if json.Unmarshal([]byte(retried.Failure.Missing), &m) == nil && m.Offered && offered(m) {
-			for _, d := range m.Dependencies {
-				found[d.Name] = d
-			}
+	var m Missing
+	var recorded bool
+	if eco == store.Pip {
+		var result struct {
+			Missing *Missing `json:"missing"`
+		}
+		if json.Unmarshal(retried.PipResult, &result) == nil && result.Missing != nil {
+			m, recorded = *result.Missing, true
+		}
+	} else if retried.Failure != nil && retried.Failure.Missing != "" {
+		recorded = json.Unmarshal([]byte(retried.Failure.Missing), &m) == nil
+	}
+	// The record's own offer is checked again: the server never takes a
+	// record's word for its bounds.
+	if recorded && m.Offered && offered(m) {
+		for _, d := range m.Dependencies {
+			found[d.Name] = d
 		}
 	}
 	for _, name := range names {
-		if !npm.ValidName(name) {
-			return nil, fmt.Errorf("%w: the request holds a name npm refuses", ErrWithout)
+		if !validName(eco, name) {
+			return nil, fmt.Errorf("%w: the request holds a name %s refuses", ErrWithout, eco)
 		}
 		d, ok := found[name]
 		if !ok {
@@ -291,12 +302,30 @@ func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency,
 	if len(list) > MaxWithout {
 		return nil, fmt.Errorf("%w: at most %d dependencies can be left out, with those analysis %s left out the request makes %d", ErrWithout, MaxWithout, retried.ID, len(list))
 	}
-	return list, checkWithout(list)
+	return list, checkWithout(eco, list)
+}
+
+// validName reports whether name passes the ecosystem's name rule; a pip
+// name must also be in the normalized form the analyses record.
+func validName(eco store.Ecosystem, name string) bool {
+	if eco == store.Pip {
+		return pip.ValidName(name) && pip.Normalize(name) == name
+	}
+	return npm.ValidName(name)
+}
+
+// exactVersion reports whether version is an exact version by the
+// ecosystem's rule.
+func exactVersion(eco store.Ecosystem, version string) bool {
+	if eco == store.Pip {
+		return pip.IsExactVersion(version)
+	}
+	return npm.IsExactVersion(version)
 }
 
 // leftOut reads the list an analysis left out from its without.json, nil
 // when it left none out.
-func leftOut(info store.AnalysisInfo) ([]MissingDependency, error) {
+func leftOut(eco store.Ecosystem, info store.AnalysisInfo) ([]MissingDependency, error) {
 	if len(info.Without) == 0 {
 		return nil, nil
 	}
@@ -304,7 +333,7 @@ func leftOut(info store.AnalysisInfo) ([]MissingDependency, error) {
 	if err := json.Unmarshal(info.Without, &list); err != nil {
 		return nil, fmt.Errorf("jobs: read the dependencies analysis %s left out: %w", info.ID, err)
 	}
-	if err := checkWithout(list); err != nil {
+	if err := checkWithout(eco, list); err != nil {
 		return nil, fmt.Errorf("jobs: read the dependencies analysis %s left out: %w", info.ID, err)
 	}
 	return list, nil
@@ -312,12 +341,12 @@ func leftOut(info store.AnalysisInfo) ([]MissingDependency, error) {
 
 // checkWithout refuses a left-out list past its bounds or with an entry an
 // analysis could not have recorded.
-func checkWithout(list []MissingDependency) error {
+func checkWithout(eco store.Ecosystem, list []MissingDependency) error {
 	if len(list) > MaxWithout {
 		return fmt.Errorf("%w: more than %d dependencies left out", ErrWithout, MaxWithout)
 	}
 	for _, d := range list {
-		if !npm.ValidName(d.Name) || !npm.IsExactVersion(d.Version) || len(d.Version) > maxMissingVersion ||
+		if !validName(eco, d.Name) || !exactVersion(eco, d.Version) || len(d.Version) > maxMissingVersion ||
 			!d.Direct || d.Registry == "" || len(d.Registry) > maxRegistryHost || !printable(d.Registry) {
 			return fmt.Errorf("%w: a left-out entry is not a pin of the set with its registry", ErrWithout)
 		}
@@ -342,25 +371,19 @@ func (s *Service) withoutFor(project store.Project, retry string, names []string
 	}
 	var list []MissingDependency
 	if names == nil {
-		if list, err = leftOut(info); err != nil || len(list) == 0 {
+		if list, err = leftOut(project.Ecosystem, info); err != nil || len(list) == 0 {
 			return nil, err
 		}
-	} else {
-		if project.Ecosystem == store.Pip {
-			return nil, fmt.Errorf("%w: only an npm project leaves a dependency out", ErrWithout)
-		}
-		if list, err = withoutOf(info, names); err != nil {
-			return nil, err
-		}
+	} else if list, err = withoutOf(project.Ecosystem, info, names); err != nil {
+		return nil, err
 	}
-	set, err := setOf(s.store, project)
+	pinned, size, err := s.pinnedOf(project, list)
 	if err != nil {
 		return nil, err
 	}
 	// The registry answered for the version it was asked about: an entry
 	// the set has since moved leaves nothing out, and a request naming
 	// one is refused.
-	_, pinned := dropWithout(set, list)
 	for _, w := range list {
 		if slices.Contains(names, w.Name) && !slices.Contains(pinned, w) {
 			return nil, fmt.Errorf("%w: the set no longer pins %s %s, which analysis %s found missing; start an update", ErrWithout, w.Name, w.Version, retry)
@@ -368,10 +391,34 @@ func (s *Service) withoutFor(project store.Project, retry string, names []string
 	}
 	// A carried list meets the bound again: a new file may have shrunk the
 	// set since the analysis it comes from.
-	if len(pinned) > 0 && 2*len(pinned) >= len(set.Dependencies) {
-		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(pinned), len(set.Dependencies))
+	if len(pinned) > 0 && 2*len(pinned) >= size {
+		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(pinned), size)
 	}
 	return pinned, nil
+}
+
+// pinnedOf is the entries of list the project's set pins at the version
+// recorded, and the number of dependencies the set names.
+func (s *Service) pinnedOf(project store.Project, list []MissingDependency) ([]MissingDependency, int, error) {
+	if project.Ecosystem == store.Pip {
+		set, err := projectPinsOf(s.store, project)
+		if err != nil {
+			return nil, 0, err
+		}
+		var pinned []MissingDependency
+		for _, w := range list {
+			if v, ok := set.Versions[w.Name]; ok && pip.SameVersion(v, w.Version) {
+				pinned = append(pinned, w)
+			}
+		}
+		return pinned, len(set.Versions), nil
+	}
+	set, err := setOf(s.store, project)
+	if err != nil {
+		return nil, 0, err
+	}
+	_, pinned := dropWithout(set, list)
+	return pinned, len(set.Dependencies), nil
 }
 
 // setOf is the project's set as a manifest: its stored package.json with

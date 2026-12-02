@@ -282,6 +282,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			Settings: settings,
 			Dir:      pending.Path(),
 			ID:       pending.ID(),
+			Without:  without,
 		}
 	}
 	if s.beforeSubmit != nil {
@@ -475,6 +476,9 @@ func (s *Service) preparePipExport(project store.Project, analysisID string, req
 	var result PipResult
 	if err := json.Unmarshal(analysisInfo.PipResult, &result); err != nil {
 		return PipResult{}, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
+	}
+	if len(result.Without) > 0 {
+		return PipResult{}, leftOutRefusal(result.Without)
 	}
 	if len(result.Packages) == 0 {
 		return PipResult{}, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)

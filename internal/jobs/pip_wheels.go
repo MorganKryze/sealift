@@ -51,6 +51,9 @@ func (r *pipRun) stepCheckPins() error {
 			if c.blocking != nil {
 				r.block(*c.blocking)
 			}
+			if c.missing != nil {
+				r.notOnIndex = append(r.notOnIndex, *c.missing)
+			}
 		}
 		return nil
 	})
@@ -135,6 +138,14 @@ func reasonRune(r rune) bool {
 type wheelChoice struct {
 	file     pip.IndexFile // zero when blocked
 	blocking *PipBlocking
+	missing  *MissingDependency // a pin the index does not hold
+}
+
+// indexPage is what the index answers for one version of a project.
+type indexPage struct {
+	files   []pip.IndexFile
+	unknown bool // the index does not know the project
+	named   bool // a file or the page's versions list names the version
 }
 
 // chooseWheels chooses a wheel for each package, in order. A page read
@@ -143,31 +154,38 @@ type wheelChoice struct {
 // files uv resolved it from, so a wheel added to an old release later is
 // never recorded.
 func (r *pipRun) chooseWheels(step string, pkgs []runner.Resolved) ([]wheelChoice, error) {
-	var missing []runner.Resolved
+	var unread []runner.Resolved
 	for _, p := range pkgs {
 		if _, ok := r.indexFiles[p.Name+"@"+p.Version]; !ok {
-			missing = append(missing, p)
+			unread = append(unread, p)
 		}
 	}
-	fetched, err := fetchIndexFiles(r.ctx, r.a.Index, missing, r.a.Settings.ResolveParallelism, func(done int) {
-		r.progress(step, done, len(missing))
+	fetched, err := fetchIndexFiles(r.ctx, r.a.Index, unread, r.a.Settings.ResolveParallelism, func(done int) {
+		r.progress(step, done, len(unread))
 	})
 	if err != nil {
 		return nil, err
 	}
 	if r.indexFiles == nil {
-		r.indexFiles = make(map[string][]pip.IndexFile, len(fetched))
+		r.indexFiles = make(map[string]indexPage, len(fetched))
 	}
-	for i, p := range missing {
+	for i, p := range unread {
 		r.indexFiles[p.Name+"@"+p.Version] = fetched[i]
 	}
+	host := hostOf(r.a.Index.Index)
 	platform := platformOfPip(r.a.Project.PipTarget)
 	cut := r.releaseCut()
 	choices := make([]wheelChoice, len(pkgs))
 	for i, p := range pkgs {
-		files := r.indexFiles[p.Name+"@"+p.Version]
+		page := r.indexFiles[p.Name+"@"+p.Version]
+		files := page.files
+		pinned := slices.ContainsFunc(r.pins, func(pin pip.Pin) bool { return pin.Key == p.Name })
+		if !page.named && pinned && host != "" {
+			choices[i] = notOnIndex(p, host, page.unknown)
+			continue
+		}
 		heldBack := false
-		if !slices.ContainsFunc(r.pins, func(pin pip.Pin) bool { return pin.Key == p.Name }) {
+		if !pinned {
 			// uv drops a file with no upload time as well.
 			old := slices.DeleteFunc(slices.Clone(files), func(f pip.IndexFile) bool {
 				return f.UploadTime.IsZero() || !f.UploadTime.Before(cut)
@@ -183,12 +201,25 @@ func (r *pipRun) chooseWheels(step string, pkgs []runner.Resolved) ([]wheelChoic
 	return choices, nil
 }
 
+// notOnIndex is the choice for a pin the index at host does not hold:
+// blocked as missing, and recorded as a dependency the set names.
+func notOnIndex(p runner.Resolved, host string, unknown bool) wheelChoice {
+	detail := "not on " + host + ", which names no file of this version"
+	if unknown {
+		detail = "not on " + host + ", which does not know this project"
+	}
+	return wheelChoice{
+		blocking: &PipBlocking{Name: p.Name, Version: p.Version, Kind: missingPin, Detail: detail, Registry: host},
+		missing:  &MissingDependency{Name: p.Name, Version: p.Version, Registry: host, Unknown: unknown, Direct: true},
+	}
+}
+
 // fetchIndexFiles reads the index's files of each package, parallel pages
 // at a time. A project the index does not know gets no files. It never
 // fetches a file itself, only the pages that list them.
-func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved, parallel int, onDone func(done int)) ([][]pip.IndexFile, error) {
+func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved, parallel int, onDone func(done int)) ([]indexPage, error) {
 	parallel = max(parallel, 1)
-	files := make([][]pip.IndexFile, len(pkgs))
+	files := make([]indexPage, len(pkgs))
 	errs := make([]error, len(pkgs))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
@@ -198,14 +229,15 @@ func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved,
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			f, err := c.Files(ctx, p.Name, p.Version)
+			f, named, err := c.ReleaseFiles(ctx, p.Name, p.Version)
+			page := indexPage{files: f, named: named}
 			if errors.Is(err, pip.ErrNotFound) {
-				f, err = nil, nil
+				page, err = indexPage{unknown: true}, nil
 			}
 			if err != nil {
 				err = fmt.Errorf("read the index page of %s==%s: %w", p.Name, p.Version, err)
 			}
-			files[i], errs[i] = f, err
+			files[i], errs[i] = page, err
 			// Held while onDone runs, so the job's events go out one at a time.
 			mu.Lock()
 			defer mu.Unlock()
@@ -248,7 +280,12 @@ func chooseWheel(pkg runner.Resolved, files []pip.IndexFile, p pip.Platform, has
 	}
 }
 
-const hashMismatch = "hash-mismatch"
+const (
+	hashMismatch = "hash-mismatch"
+	// missingPin marks a pin whose project the index does not know, or
+	// whose version it names in no file and no versions list.
+	missingPin = "missing"
+)
 
 var blockingDetail = map[pip.Blocking]string{
 	pip.SourceOnly:     "source distribution only",
@@ -332,6 +369,8 @@ func (r *pipRun) writeFailedResult(blocking []PipBlocking) error {
 		Packages: []PipPackage{},
 		Blocking: sortedBlocking(blocking),
 		Warnings: nonNil(r.warnings),
+		Without:  r.without,
+		Missing:  r.missingPins(),
 	}
 	return r.a.Store.WriteJSON(r.resultPath(), result)
 }
@@ -353,4 +392,72 @@ func blockingFromUv(output string) (PipBlocking, bool) {
 		kind = pip.SourceOnly
 	}
 	return PipBlocking{Name: pip.Normalize(m[1]), Version: m[2], Kind: string(kind), Detail: blockingDetail[kind]}, true
+}
+
+// missingPins is what check-pins found not on the index, sorted by name,
+// with the offer to analyse without it; nil when it found none.
+func (r *pipRun) missingPins() *Missing {
+	if len(r.notOnIndex) == 0 {
+		return nil
+	}
+	deps := slices.Clone(r.notOnIndex)
+	slices.SortFunc(deps, func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
+	m := &Missing{Count: len(deps), Direct: r.direct()}
+	m.Dependencies = deps[:min(len(deps), maxMissingRecorded)]
+	// An add goes back to Check: leaving out a pin of the set belongs to
+	// an update.
+	m.Offered = r.a.Add == nil && offered(*m)
+	return m
+}
+
+// direct counts the projects the set's requirements pin.
+func (r *pipRun) direct() int {
+	keys := map[string]bool{}
+	for _, p := range r.set.Requirements {
+		keys[p.Key] = true
+	}
+	return len(keys)
+}
+
+// dropPins is reqs without each pin list leaves out at its version, and
+// the entries of list it dropped. An entry for a version no pin holds
+// drops nothing: the index answered for that version alone.
+func dropPins(reqs []pip.Pin, list []MissingDependency) ([]pip.Pin, []MissingDependency) {
+	pins := func(p pip.Pin, w MissingDependency) bool {
+		return p.Key == w.Name && pip.SameVersion(p.Version, w.Version)
+	}
+	var dropped []MissingDependency
+	for _, w := range list {
+		if slices.ContainsFunc(reqs, func(p pip.Pin) bool { return pins(p, w) }) {
+			dropped = append(dropped, w)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(reqs), func(p pip.Pin) bool {
+		return slices.ContainsFunc(dropped, func(w MissingDependency) bool { return pins(p, w) })
+	}), dropped
+}
+
+var (
+	uvNoVersionRE = regexp.MustCompile(`there is no version of ([A-Za-z0-9._-]+)==([^\s,]+)`)
+	uvNotFoundRE  = regexp.MustCompile(`(\S+) was not found in the package registry`)
+)
+
+// uvNamed reads from uv's output the package it found no version of, or
+// did not find on the index, and the version asked, in the words of uv
+// 0.13. ok is false when the output names no package pip's name rule
+// accepts.
+func uvNamed(output string) (name, version string, ok bool) {
+	if m := uvNoVersionRE.FindStringSubmatch(output); m != nil {
+		name, version = m[1], m[2]
+	} else if m := uvNotFoundRE.FindStringSubmatch(output); m != nil {
+		name = m[1]
+		asked := regexp.MustCompile(`(?:depends? on|require) ` + regexp.QuoteMeta(name) + `==([^\s,]+)`)
+		if v := asked.FindStringSubmatch(output); v != nil {
+			version = v[1]
+		}
+	}
+	if !pip.ValidName(name) || len(version) > maxMissingVersion || !printable(version) {
+		return "", "", false
+	}
+	return pip.Normalize(name), version, true
 }
