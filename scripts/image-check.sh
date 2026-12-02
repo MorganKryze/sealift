@@ -2,7 +2,8 @@
 # Checks the exporter and the importer images built from the Dockerfile:
 # what each holds, the user it runs as, and that each refuses the other's
 # roles. Every check compares an exact output and exit code, so a command
-# that never ran fails it. It needs no network and creates no volume.
+# that never ran fails it. It needs no network, and it removes the
+# containers, volumes and files it creates.
 #
 # Usage: sh scripts/image-check.sh <exporter-image> <importer-image>
 set -eu
@@ -30,6 +31,9 @@ platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$importer"
 }
 limit=120
 runs=0
+export_name="sealift-image-check-$$-export"
+tmp=$(mktemp -d)
+trap 'docker rm -fv "$export_name" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 
 # run <docker run arguments...> sets out and code. The container gets no
 # network and is removed after $limit seconds, so a role that starts a
@@ -139,6 +143,45 @@ check_exporter_version() {
 	expect_any_output exporter-version 0 "$exporter" sealift version
 }
 
+# capabilities <id> <image> sets caps to the number of files of the
+# image that carry a security.capability attribute. Docker writes the
+# attribute into the container's export as a PAX record, so a capable file
+# counts wherever it sits. The export must hold the image's binary, so an
+# empty or foreign file fails instead of counting zero.
+capabilities() {
+	id=$1
+	docker create --name "$export_name" --platform "$platform" "$2" >/dev/null
+	code=0
+	docker export -o "$tmp/export.tar" "$export_name" || code=$?
+	docker rm -v "$export_name" >/dev/null
+	if [ "$code" -ne 0 ] || ! tar -tf "$tmp/export.tar" usr/local/bin/sealift >/dev/null; then
+		printf '%s failed: docker export of %s exited %s or holds no usr/local/bin/sealift\n' "$id" "$2" "$code" >&2
+		exit 1
+	fi
+	caps=$(grep -a -o 'SCHILY\.xattr\.security\.capability=' "$tmp/export.tar" | wc -l | tr -d ' ')
+	rm -f "$tmp/export.tar"
+}
+
+# The exporter's binary carries the one capable file: seeing it proves the
+# count reads the attribute on this Docker.
+check_exporter_has_one_capable_file() {
+	capabilities exporter-capability "$exporter"
+	if [ "$caps" != 1 ]; then
+		printf 'exporter-capability failed: %s files of %s carry security.capability, want 1\n' "$caps" "$exporter" >&2
+		exit 1
+	fi
+	echo "exporter-capability ok"
+}
+
+check_importer_has_no_capable_file() {
+	capabilities importer-capability "$importer"
+	if [ "$caps" != 0 ]; then
+		printf 'importer-capability failed: %s files of %s carry security.capability, want 0\n' "$caps" "$importer" >&2
+		exit 1
+	fi
+	echo "importer-capability ok"
+}
+
 check_importer_size() {
 	importer_size=$(docker image inspect --format '{{.Size}}' "$importer" 2>&1) || true
 	exporter_size=$(docker image inspect --format '{{.Size}}' "$exporter" 2>&1) || true
@@ -157,6 +200,8 @@ check_importer_size() {
 
 check_importer_has_no_toolchain
 check_importer_has_no_setuid_file
+check_exporter_has_one_capable_file
+check_importer_has_no_capable_file
 check_importer_starts_without_capabilities
 check_importer_user
 check_importer_refuses_collection
