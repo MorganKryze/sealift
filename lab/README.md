@@ -6,7 +6,7 @@ A local copy of both sides of the air gap, for development and proofs of concept
 
 ```sh
 cd lab
-just image                  # from the repository root: builds sealift:dev
+just image                  # from the repository root: builds sealift:dev and sealift-import:dev
 docker compose up -d sealift
 node scripts/carry-key.mjs
 docker compose up -d
@@ -15,7 +15,7 @@ docker compose up -d
 
 The import service exits with code 2 without `import/public-key.pem`, and a stopped `import-server` takes the gateway down with it, so the second line carries the connected sealift's public key before the rest of the stack starts. The key is generated per volume; [Cross the gap](#cross-the-gap) says when to carry it again.
 
-Every sealift service, connected and air-gapped, runs the published `ghcr.io/morgankryze/sealift:0.9.0`. `SEALIFT_IMAGE` picks any other image, such as `sealift:dev` after `just image`.
+The connected side runs the published exporter, `ghcr.io/morgankryze/sealift:0.9.0`, and `SEALIFT_IMAGE` picks any other, such as `sealift:dev`. The air-gapped side, `import-server` and the `import` tool service, runs the importer `sealift-import:dev`, which `just image` builds beside `sealift:dev`. `SEALIFT_IMPORT_IMAGE` picks any other importer, such as `ghcr.io/morgankryze/sealift:0.9.0`, the last release that imports from the single image.
 
 `setup.sh` waits for Nexus (about two minutes on a first start), sets its admin password, accepts its EULA, creates the `npm` and `pypi` hosted repositories, creates the MinIO buckets `user-alice` and `user-bob` with `packages/npm/` and `packages/pip/`, and creates the MinIO user `sealift-import` with `import/minio-policy.json`. Run it again at any time: it creates what is missing, and rewrites the import's roles and users, passwords included, from the files under `import/`.
 
@@ -77,7 +77,7 @@ The protocol follows the real crossing. The `transfer/` folder plays the USB key
    curl -X POST -H "Cookie: $cookie" -H 'Content-Type: application/json' -d '{}' http://localhost:18440/api/imports/<id>/retry
    ```
 
-   With the command line, run it from the sealift image on the air-gapped network:
+   With the command line, run it from the import image on the air-gapped network:
 
    ```sh
    docker compose run --rm mc cp lab/user-alice/packages/npm/packages_npm.tar.gz /transfer/
@@ -187,7 +187,7 @@ Steps 3 to 5 of [Cross the gap](#cross-the-gap) then read:
    Or from a local file with the command line:
 
    ```sh
-   SEALIFT_IMAGE=sealift:dev docker compose run --rm import sealift import -settings /import/settings.yaml -report /transfer/pip-lab/report.json /transfer/pip-lab/packages_pip.tar.gz
+   docker compose run --rm import sealift import -settings /import/settings.yaml -report /transfer/pip-lab/report.json /transfer/pip-lab/packages_pip.tar.gz
    ```
 
    Each wheel is `published`, `present` when Nexus serves the same file name with the same bytes, or `failed` with the reason. With settings that have no `nexus.pip` section, `sealift import` refuses a pip archive, exit 3, before it uploads anything.
@@ -286,7 +286,7 @@ services:
 Start the service with it:
 
 ```sh
-SEALIFT_IMAGE=sealift:dev docker compose -f compose.yaml -f <scratch>/override.yaml up -d import-server
+docker compose -f compose.yaml -f <scratch>/override.yaml up -d import-server
 ```
 
 Sign in with `node scripts/session.mjs alice alice` and call `http://localhost:18440/api/me` and `/api/archives` with the cookie. Both answer 200 for alice, also when the request carries `X-Auth-Request-Access-Token: forged` and `X-Access-Token: forged`: the gateway overwrites both headers with the token it checked.
@@ -300,7 +300,7 @@ docker compose -f compose.yaml -f <scratch>/override.yaml run --rm \
 
 The service answers 401 with `absent check failed`. A `none` token sent in `X-Access-Token` gets the same answer, which shows the service ignores the default header once the settings name another.
 
-This ran on commit 4ca9743 with the image built by `just image`. Restore the lab with `SEALIFT_IMAGE=sealift:dev docker compose -f compose.yaml up -d import-server`, then check that `/healthz` answers 200.
+This ran on commit 4ca9743 with the image built by `just image`. Restore the lab with `docker compose -f compose.yaml up -d import-server`, then check that `/healthz` answers 200.
 
 ## Stop
 
