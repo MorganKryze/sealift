@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { cancelAnalysis, getAnalysisLog, listProjects, queueAnalysis, type Analysis, type Project, type ProjectSummary } from "@/api/projects"
+import { cancelAnalysis, getAnalysisLog, listProjects, queueAnalysis, type Analysis, type Missing, type MissingDependency, type Project, type ProjectSummary } from "@/api/projects"
 import { useJobEvents } from "@/hooks/use-job-events"
 import { crossingDay } from "@/lib/crossings"
 import { analysisEventsReducer, initialAnalysisEventsState, type AnalysisEventsState, type JobEvent } from "@/lib/analysisEvents"
@@ -324,6 +324,111 @@ describe("a stopped analysis", () => {
     expect(screen.getByText("The server restarted while it ran. Your package.json is kept.")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Start again" })).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+})
+
+describe("a dependency the registry lacks", () => {
+  // pnpm's words, captured on pnpm 10.34.5 against registry.npmjs.org, with the package names changed.
+  const NO_VERSION =
+    "resolve project: pnpm install:  ERR_PNPM_NO_MATCHING_VERSION  No matching version found for xlsx@0.20.3 while fetching it from https://registry.npmjs.org/: exit status 1"
+  const FETCH_404 = "resolve project: pnpm install:  ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/ghost-pad: Not Found - 404: exit status 1"
+  const dep = (name: string, version: string, more: Partial<MissingDependency> = {}): MissingDependency => ({ name, version, registry: "registry.npmjs.org", direct: true, ...more })
+  const stopped = (dependencies: MissingDependency[], more: Partial<Missing> = {}, message = NO_VERSION) =>
+    analysisIn("failed", { failure: { step: "resolve-project", message, missing: { dependencies, count: dependencies.length, direct: 24, offered: true, ...more } } })
+
+  it("titles one missing dependency with the registry's host", () => {
+    renderScreen(stopped([dep("xlsx", "0.20.3")]))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText("A dependency is not on registry.npmjs.org")).toBeInTheDocument()
+    expect(within(cause).getByText("1 dependency")).toBeInTheDocument()
+    expect(within(cause).getByText("xlsx")).toBeInTheDocument()
+    expect(within(cause).getByText("0.20.3")).toBeInTheDocument()
+    expect(within(cause).getByText(/sealift asked registry\.npmjs\.org; a retry gives the same answer\./)).toBeInTheDocument()
+    expect(within(cause).getByText(/the archive will not carry it\./)).toBeInTheDocument()
+    expect(within(cause).getByRole("button", { name: "Analyse without xlsx" })).toBeInTheDocument()
+  })
+
+  it("counts several and offers Analyse without these", () => {
+    renderScreen(stopped([dep("ghost-pad", "1.0.0", { unknown: true }), dep("left-padd", "1.3.0", { unknown: true }), dep("xlsx", "0.20.3")]))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText("3 dependencies are not on registry.npmjs.org")).toBeInTheDocument()
+    expect(within(cause).getByText("3 dependencies")).toBeInTheDocument()
+    expect(within(cause).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["ghost-pad 1.0.0", "left-padd 1.3.0", "xlsx 0.20.3"])
+    expect(within(cause).getByText(/the archive will not carry them\./)).toBeInTheDocument()
+    expect(within(cause).getByRole("button", { name: "Analyse without these 3" })).toBeInTheDocument()
+  })
+
+  it("offers Analyse without as the primary beside Replace package.json", () => {
+    renderScreen(stopped([dep("xlsx", "0.20.3")]))
+    const cause = screen.getByRole("alert")
+    const replace = within(cause).getByRole("link", { name: "Replace package.json" })
+    const without = within(cause).getByRole("button", { name: "Analyse without xlsx" })
+    expect(replace).toHaveAttribute("href", "/update")
+    expect(replace.compareDocumentPosition(without) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(without).toHaveClass("bg-ink")
+    expect(replace).toHaveClass("border-rule-2")
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
+    expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
+  })
+
+  it("names a dependency of a dependency with Replace only", () => {
+    renderScreen(stopped([dep("left-pad", "^9.0.0", { direct: false, askedBy: "pad-all@1.0.0" })], { offered: false }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText("A dependency is not on registry.npmjs.org")).toBeInTheDocument()
+    expect(within(cause).getByText("left-pad")).toBeInTheDocument()
+    expect(within(cause).getByText("^9.0.0")).toBeInTheDocument()
+    expect(within(cause).getByText(/pad-all@1\.0\.0 asks for it/)).toBeInTheDocument()
+    expect(within(cause).getByRole("link", { name: "Replace package.json" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
+  })
+
+  it("says n of m and offers Retry when too many are missing", () => {
+    const many = Array.from({ length: 12 }, (_, i) => dep(`pkg-${String(i).padStart(2, "0")}`, "1.0.0"))
+    renderScreen(stopped(many, { offered: false, direct: 20 }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText("12 of 20 dependencies are not on registry.npmjs.org")).toBeInTheDocument()
+    expect(within(cause).getByText(/another registry than expected/)).toBeInTheDocument()
+    expect(within(cause).getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("reads a failure with no record as before", () => {
+    renderScreen(analysisIn("failed", { failure: { step: "resolve-project", message: FETCH_404 } }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText(FETCH_404.replace(/\s+/g, " "))).toBeInTheDocument()
+    expect(within(cause).getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("names a pip dependency of a dependency with Replace files", () => {
+    // uv's words, captured with uv 0.13.10 against a local simple index.
+    const message =
+      "resolve: uv pip compile: error: No solution found when resolving dependencies\n  cause: Because there is no version of beta==2.0.0 and all versions of gamma depend on beta==2.0.0, we can conclude that all versions of gamma cannot be used."
+    const project = (analysis: Analysis) => ({ id: "ledger-service", name: "ledger-service", ecosystem: "pip", analyses: [analysis] }) as unknown as Project
+    const failure = { step: "resolve", message, missing: { dependencies: [dep("beta", "2.0.0", { direct: false, registry: "pypi.org" })], count: 1, direct: 2, offered: false } }
+    renderScreen(analysisIn("failed", { projectId: "ledger-service", failure }), { project })
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText("A dependency is not on pypi.org")).toBeInTheDocument()
+    expect(within(cause).getByText("beta")).toBeInTheDocument()
+    expect(within(cause).getByText("2.0.0")).toBeInTheDocument()
+    expect(within(cause).getByRole("link", { name: "Replace files" })).toHaveAttribute("href", "/update?from=ledger-service")
+    expect(screen.queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("queues the analysis without the named dependencies and opens Analyse", async () => {
+    const { onChanged } = renderScreen(stopped([dep("ghost-pad", "1.0.0", { unknown: true }), dep("xlsx", "0.20.3")]))
+    fireEvent.click(screen.getByRole("button", { name: "Analyse without these 2" }))
+    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID, ["ghost-pad", "xlsx"]))
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it("renders a registry text as text", () => {
+    const host = "<img src=x onerror=alert(1)>.example:4873"
+    const { container } = renderScreen(stopped([dep("<b>xlsx</b>", "0.20.3", { registry: host })]))
+    expect(within(screen.getByRole("alert")).getByText(`A dependency is not on ${host}`)).toBeInTheDocument()
+    expect(within(screen.getByRole("alert")).getByText("<b>xlsx</b>")).toBeInTheDocument()
+    expect(container.querySelector("img, b")).toBeNull()
   })
 })
 

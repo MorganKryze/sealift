@@ -14,6 +14,8 @@ export type Target = components["schemas"]["Target"]
 export type ExportRequest = components["schemas"]["ExportRequest"]
 export type ReviewCheck = components["schemas"]["ReviewCheck"]
 export type ReasonNeed = components["schemas"]["ReasonNeed"]
+export type Missing = components["schemas"]["Missing"]
+export type MissingDependency = components["schemas"]["MissingDependency"]
 
 /**
  * Lists projects, newest first. With manifestSha256, narrows to the
@@ -44,9 +46,11 @@ export async function getAnalysisLog(projectId: string, analysisId: string): Pro
 }
 
 // With retry, the server queues that analysis again: a stopped add stays an add.
-export function queueAnalysis(projectId: string, retry?: string): Promise<Analysis> {
+/** Queues an analysis; with retry and without, one that leaves out the dependencies the retried one found missing. */
+export function queueAnalysis(projectId: string, retry?: string, without?: string[]): Promise<Analysis> {
   const query = retry ? `?retry=${encodeURIComponent(retry)}` : ""
-  return apiFetch<Analysis>(`/projects/${projectId}/analyses${query}`, { method: "POST" })
+  const body: components["schemas"]["QueueAnalysisRequest"] | undefined = retry && without?.length ? { without } : undefined
+  return apiFetch<Analysis>(`/projects/${projectId}/analyses${query}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) })
 }
 
 export function cancelAnalysis(projectId: string, analysisId: string): Promise<Analysis> {

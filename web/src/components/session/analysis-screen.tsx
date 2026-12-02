@@ -1,10 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ArrowLeft, ArrowRight, FileUp, LoaderCircle, RotateCcw } from "lucide-react"
+import { ArrowLeft, ArrowRight, FileUp, LoaderCircle, PackageMinus, RotateCcw } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { ApiError } from "@/api/client"
-import { cancelAnalysis, listProjects, queueAnalysis, type Analysis, type Project, type ProjectSummary } from "@/api/projects"
+import { cancelAnalysis, listProjects, queueAnalysis, type Analysis, type Missing, type Project, type ProjectSummary } from "@/api/projects"
 import { FailureBlock, type FailureCause } from "@/components/failure-block"
 import { CancelRow, JobProgress, type CancelWords } from "@/components/job-progress"
 import { ProblemNotice } from "@/components/problem-notice"
@@ -89,8 +89,58 @@ function requirementsProblems(message: string): FailureCause | undefined {
   }
 }
 
+type Cause = FailureCause & { action: "retry" | "replace" | "start-again" | "without"; without?: string[] }
+
+const dependencies = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "dependency" : "dependencies"}`
+
+/**
+ * The dependencies the registry or index answered it does not hold. The server decides whether an
+ * analysis without them may be asked; the page reads that offer and the bounds it was given, and only
+ * words them.
+ */
+function missingCause(missing: Missing, pip: boolean): Cause | undefined {
+  const listed = missing.dependencies
+  if (listed.length === 0) return undefined
+  const host = listed[0].registry
+  const count = Math.max(missing.count, listed.length)
+  const items = listed.map((d) => ({ name: d.name, value: d.version }))
+  const chip = { count: dependencies(count), items }
+  const files = pip ? "your requirements files name" : "your package.json names"
+  const direct = listed.filter((d) => d.direct)
+  if (missing.offered && direct.length > 0) {
+    const one = direct.length === 1
+    return {
+      title: count === 1 ? `A dependency is not on ${host}` : `${dependencies(count)} are not on ${host}`,
+      ...chip,
+      diagnosis: `sealift asked ${host}; a retry gives the same answer. Replace ${pip ? "the files" : "package.json"} with ${one ? "a version" : "versions"} ${host} holds, or analyse without ${one ? "it" : "them"}: the archive will not carry ${one ? "it" : "them"}.`,
+      action: "without",
+      without: direct.map((d) => d.name),
+    }
+  }
+  if (direct.length > 0 && (count > 10 || count * 2 >= missing.direct)) {
+    return {
+      title: `${COUNT.format(count)} of ${COUNT.format(missing.direct)} dependencies are not on ${host}`,
+      ...chip,
+      diagnosis: `So many at once means the deployment may read another registry than expected. sealift asked ${host}; your administrators can check the address it reads, then Retry.`,
+      action: "retry",
+    }
+  }
+  const asked = listed.find((d) => !d.direct)?.askedBy
+  return {
+    title: count === 1 ? `A dependency is not on ${host}` : `${dependencies(count)} are not on ${host}`,
+    ...chip,
+    diagnosis:
+      direct.length > 0
+        ? `sealift asked ${host}; a retry gives the same answer. Replace ${pip ? "the files" : "package.json"} with a version ${host} holds.`
+        : `${asked ? `${asked} asks for it. ` : ""}${host} holds every dependency ${files}, so a dependency of one asks for this version. A retry gives the same answer.`,
+    action: "replace",
+  }
+}
+
 /** The pip causes: problems in the files, a package with no wheel, no answer from the index, else the sentence. */
-function pipCause(analysis: Pick<Analysis, "failure" | "pipResult">, message: string, step: string): FailureCause & { action: "retry" | "replace" } {
+function pipCause(analysis: Pick<Analysis, "failure" | "pipResult">, message: string, step: string): Cause {
+  const missing = analysis.failure?.missing ? missingCause(analysis.failure.missing, true) : undefined
+  if (missing) return missing
   if (analysis.failure?.step === "validate") {
     const problems = requirementsProblems(message)
     if (problems) return { ...problems, action: "replace" }
@@ -154,13 +204,11 @@ export function hostIn(message: string): string | undefined {
 
 /**
  * What stopped an analysis, in words, and the one action that clears it: a version the registry lacks
- * needs a new package.json, a fetch with no answer or anything else a retry, a cancel or a restart a
- * new start. An unmapped cause reads as the tool wrote it, shortened to its first line.
+ * needs a new package.json or, when the server offers it, an analysis without it; a fetch with no
+ * answer or anything else a retry, a cancel or a restart a new start. An unmapped cause reads as the
+ * tool wrote it, shortened to its first line.
  */
-export function analysisCause(
-  analysis: Pick<Analysis, "state" | "failure" | "pipResult">,
-  ecosystem: Project["ecosystem"] = "npm",
-): FailureCause & { action: "retry" | "replace" | "start-again" } {
+export function analysisCause(analysis: Pick<Analysis, "state" | "failure" | "pipResult">, ecosystem: Project["ecosystem"] = "npm"): Cause {
   const pip = ecosystem === "pip"
   const kept = pip ? "Your requirements files are kept." : "Your package.json is kept."
   if (analysis.state === "cancelled") return { title: "You cancelled this analysis", diagnosis: kept, action: "start-again" }
@@ -170,6 +218,8 @@ export function analysisCause(
   const step = lower(doing(failure.step, pip))
   if (!message) return { title: "The cause was not recorded", diagnosis: failureMessage(analysis, pip), action: "retry" }
   if (pip) return pipCause(analysis, message, step)
+  const missing = failure.missing ? missingCause(failure.missing, false) : undefined
+  if (missing) return missing
   if (message.includes("ERR_PNPM_NO_MATCHING_VERSION")) {
     const pinned = message.match(/No matching version found for ((?:@[^\s/@]+\/)?[^\s@]+)@([^\s:,]+)/)
     return {
@@ -281,7 +331,7 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
     }
   }, [live, analysis.state, onNavigateStep])
 
-  const restart = useMutation({ mutationFn: () => queueAnalysis(projectId, analysis.id), onSuccess: onChanged })
+  const restart = useMutation({ mutationFn: (without?: string[]) => (without ? queueAnalysis(projectId, analysis.id, without) : queueAnalysis(projectId, analysis.id)), onSuccess: onChanged })
   const restartError = restart.error instanceof ApiError ? restart.error : null
 
   async function cancelRun() {
@@ -331,16 +381,22 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
       )}
     </Button>
   )
-  const again = (label: string) => (
+  const again = (label: string, without?: string[]) => (
     <Button
       type="button"
       size="page"
       aria-busy={restart.isPending ? true : undefined}
       onClick={() => {
-        if (!restart.isPending) restart.mutate()
+        if (!restart.isPending) restart.mutate(without)
       }}
     >
-      {restart.isPending ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <RotateCcw aria-hidden="true" />}
+      {restart.isPending ? (
+        <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
+      ) : without ? (
+        <PackageMinus aria-hidden="true" />
+      ) : (
+        <RotateCcw aria-hidden="true" />
+      )}
       {restart.isPending ? "Starting" : label}
     </Button>
   )
@@ -405,7 +461,18 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
         sub={keptLine(cause.diagnosis !== files)}
         cause={cause}
         tone="failure"
-        actions={cause.action === "replace" ? replace(true) : again("Retry")}
+        actions={
+          cause.action === "without" && cause.without ? (
+            <>
+              {replace(false)}
+              {again(cause.without.length === 1 ? `Analyse without ${cause.without[0]}` : `Analyse without these ${cause.without.length}`, cause.without)}
+            </>
+          ) : cause.action === "replace" ? (
+            replace(true)
+          ) : (
+            again("Retry")
+          )
+        }
       />
     )
   } else {
