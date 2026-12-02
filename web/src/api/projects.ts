@@ -45,7 +45,6 @@ export async function getAnalysisLog(projectId: string, analysisId: string): Pro
   return response.text()
 }
 
-// With retry, the server queues that analysis again: a stopped add stays an add.
 /** Queues an analysis; with retry and without, one that leaves out the dependencies the retried one found missing. */
 export function queueAnalysis(projectId: string, retry?: string, without?: string[]): Promise<Analysis> {
   const query = retry ? `?retry=${encodeURIComponent(retry)}` : ""
