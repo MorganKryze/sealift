@@ -2,18 +2,32 @@
 
 This page covers running sealift for a team: Compose, readiness, the policy file, a reverse proxy, the data volume, upgrades and backups. To deploy both sides from written steps, with a Helm chart for the import service on Kubernetes, read [the runbook](runbook.md), [Helm chart](helm.md) and [Request to the administrators](admin-request.md). [Getting started](getting-started.md) has the one-line `docker run` for a first try.
 
-## The image
+## The images
 
-`ghcr.io/morgankryze/sealift` is published for `linux/amd64` and `linux/arm64`. Tags carry no `v`: `0.2.2`, and `latest` for the newest release. Pin a version in production and upgrade on purpose.
+Each release publishes two images for `linux/amd64` and `linux/arm64`, built from one source:
 
-The image holds the sealift binary, the web interface and Node 22. The rest lands in the volume, downloaded at start with no action from anyone: the Trivy release the binary pins, its vulnerability database, and the pnpm and uv versions the default targets name. [Readiness](#readiness) says when the instance can take an analysis.
+| Image | Side | Runs | Holds | Size on amd64 |
+| --- | --- | --- | --- | --- |
+| `ghcr.io/morgankryze/sealift` | connected | the collection role: the interface, the analysis, the export | the binary, the web interface, Node 22, Python 3 | 419 MB |
+| `ghcr.io/morgankryze/sealift-import` | air-gapped | `sealift import`, `sealift import-server`, `sealift rollback-list` | one binary on Debian 12 slim, with no capability, no Node and no Python | 153 MB |
+
+Tags carry no `v`: `0.2.2`, and `latest` for the newest release. Pin a version in production and upgrade on purpose.
+
+Neither image runs the other's commands. Each exits with code 2 and names the image to use:
+
+```
+sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import
+sealift: this image runs the import roles; the collection role runs from ghcr.io/morgankryze/sealift
+```
+
+The exporter holds the sealift binary, the web interface and Node 22. The rest lands in the volume, downloaded at start with no action from anyone: the Trivy release the binary pins, its vulnerability database, and the pnpm and uv versions the default targets name. [Readiness](#readiness) says when the instance can take an analysis.
 
 ## Compose
 
 ```yaml
 services:
   sealift:
-    image: ghcr.io/morgankryze/sealift:0.9.0
+    image: ghcr.io/morgankryze/sealift:0.10.0
     restart: unless-stopped
     ports:
       - 127.0.0.1:8080:8080
@@ -261,13 +275,17 @@ Any other argument prints `usage: sealift signing-key regenerate [-data <dir>]` 
 
 `sealift import-server` runs on the air-gapped side. It lets each signed-in user import the archives in their own MinIO folder into Nexus. It serves the contract of [`api/import.yaml`](../api/import.yaml), described in [API](dev/api.md#the-import-service), and runs behind a gateway that signs users in. The lab in `lab/` runs it that way, and the statements below were checked against that lab. On Kubernetes, [Helm chart](helm.md) installs it, and [the runbook](runbook.md) takes the image and the chart through Harbor and checks every link.
 
-The image carries two copies of the binary. `sealift-import` holds no capability, and `docker-entrypoint.sh` starts `sealift import` and `sealift import-server` from it. Both start and run under `--cap-drop ALL` as user 10000, with an empty `CapPrm`, `CapEff` and `CapAmb`. An image cannot set `--cap-drop`: set it yourself, as the compose example below does. Without it, the container keeps Docker's default capability bounding set, which the setuid binaries of the base image can use. The collection role keeps its own copy, which holds `SETUID`, `SETGID` and `KILL`.
+The import service runs from `ghcr.io/morgankryze/sealift-import`. That image holds one binary with no capability, and no file in it has the setuid or setgid bit. `sealift import` and `sealift import-server` start and run under `--cap-drop ALL` as user 10000, with an empty `CapPrm`, `CapEff` and `CapAmb`. An image cannot set `--cap-drop`: set it yourself, as the compose example below does. The exporter `ghcr.io/morgankryze/sealift` refuses both commands and exits with code 2:
+
+```
+sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import
+```
 
 <!-- illustrative -->
 ```yaml
 services:
   import-server:
-    image: ghcr.io/morgankryze/sealift:<a release that carries the import>
+    image: ghcr.io/morgankryze/sealift-import:<a release that carries the import image>
     command: [sealift, import-server, -settings, /import/settings.yaml]
     cap_drop:
       - ALL
@@ -360,6 +378,18 @@ Take [a backup](#backing-up) first. Then:
 In the lab, at commit 8f5f3df, a copy of a 0.7.0 volume that held 6 projects, 7 analyses and 5 exports opened with every record and field unchanged. The public key's sha256 stayed the same, `private/settings.json` kept its sha256, and a re-export of a 0.7.0 analysis gave the same archive sha256 as 0.7.0's export.
 
 The API routes that listed or installed tools and saved settings are gone. Each answers 410 Gone with Problem Details that name `GET /api/instance`. [The CHANGELOG](../CHANGELOG.md) names what replaces each.
+
+### From 0.9.0
+
+The collection side changes nothing: `ghcr.io/morgankryze/sealift` keeps running it on the same volume.
+
+The import side changes its image name and nothing else. Replace `ghcr.io/morgankryze/sealift` with `ghcr.io/morgankryze/sealift-import` in the compose `image:`, the `docker run` line, or the chart's `image.repository` when it names a Harbor copy. Keep the volume, the settings and the dropped capabilities. A side that bumps only the tag stops at its first start, and its log reads:
+
+```
+sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import
+```
+
+In the lab, at commit 56d33ff, the importer opened a copy of an import volume that 0.9.0 wrote, under `--cap-drop ALL`, a read-only root and user 10000. It listed the same 24 imports with the same states and attempts, left the 25 records' sha256 unchanged, and ran a new import to `complete`. 0.9.0 then opened the copy again and listed the same imports plus the new one.
 
 ### Rolling back
 

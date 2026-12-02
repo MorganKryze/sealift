@@ -9,7 +9,7 @@ An air-gapped network installs npm packages from an internal registry, and someo
 - The collection role runs on a connected machine. It reads a `package.json`, finds the known CVEs in the packages it pulls in, ranks the newer version of each direct dependency, lets a person review the proposal, and packs the chosen versions into an archive with a signed manifest and reports.
 - The import role runs on the air-gapped network. It checks the manifest's signature and the archive against the manifest, and publishes its packages to a Nexus repository. It runs as `sealift import`, a command for one archive, or as `sealift import-server`, a service behind a gateway that signs users in. Each user imports from their own MinIO folder.
 
-The image `ghcr.io/morgankryze/sealift` carries both roles. The two sides share the archive format and no network: a person carries the files from one to the other. The collection side's screens handle npm, and its API also takes Python projects ([Python projects](python.md)). An npm project is a `package.json` whose direct dependencies are pinned to exact versions ([FAQ](faq.md)).
+Each side has its own image: `ghcr.io/morgankryze/sealift` runs the collection, and `ghcr.io/morgankryze/sealift-import` runs the import roles. Each image refuses the other's commands and names the image to use. The two sides share the archive format and no network: a person carries the files from one to the other. The collection side's screens handle npm, and its API also takes Python projects ([Python projects](python.md)). An npm project is a `package.json` whose direct dependencies are pinned to exact versions ([FAQ](faq.md)).
 
 ## The two sides
 
@@ -160,7 +160,7 @@ The import side trusts one Ed25519 public key. Compare its sha256 fingerprint on
 Least privilege shows up on each side:
 
 - The collection server runs as `app`. pnpm, uv and Trivy run as `tools`, which cannot read `private/`.
-- The import roles run from a copy of the binary with no capability, as user 10000, under `--cap-drop ALL`.
+- The import roles run from their own image, whose one binary holds no capability and which holds no Node or Python, as user 10000, under `--cap-drop ALL`.
 - The MinIO service user can list, read and delete under `packages/npm/` in the `user-*` buckets and nothing else. The service client never writes an object.
 - The Nexus user of the import holds browse, read, add and edit on one repository and the upload privilege ([The air gap](air-gap.md#the-import)).
 - A `POST` to the import API is refused when it looks cross-site, and the service sends a Content-Security-Policy and framing headers on every answer.

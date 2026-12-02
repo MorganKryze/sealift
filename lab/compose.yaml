@@ -20,7 +20,7 @@ volumes:
 
 services:
   sealift:
-    image: ${SEALIFT_IMAGE:-ghcr.io/morgankryze/sealift:0.9.0}
+    image: ${SEALIFT_IMAGE:-ghcr.io/morgankryze/sealift:0.10.0}
     networks: [connected]
     ports:
       - 127.0.0.1:18450:8080
@@ -102,10 +102,10 @@ services:
   # The import service, as the air-gapped side runs it: it checks the access
   # token the gateway forwards, reads the user's MinIO folder and publishes to
   # Nexus. The image's own default user is app; no capability is granted.
-  # Until a release carries the import, the default image is the local build
+  # Until a release carries the import image, the default is the local build
   # from `just image`.
   import-server:
-    image: ${SEALIFT_IMAGE:-ghcr.io/morgankryze/sealift:0.9.0}
+    image: ${SEALIFT_IMPORT_IMAGE:-sealift-import:dev}
     command: [sealift, import-server, -settings, /import/settings.yaml]
     # Without import/public-key.pem it exits with code 2; a stopped container
     # drops its DNS name and the gateway cannot start without it.
@@ -159,7 +159,7 @@ services:
   import:
     # The import as the air-gapped side runs it: settings read-only, the
     # archive from the transfer folder, Nexus on the internal network.
-    image: ${SEALIFT_IMAGE:-ghcr.io/morgankryze/sealift:0.9.0}
+    image: ${SEALIFT_IMPORT_IMAGE:-sealift-import:dev}
     profiles: [tools]
     networks: [airgap]
     volumes:

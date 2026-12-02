@@ -4,7 +4,7 @@
 # from the Secret that secret.name names.
 
 image:
-  repository: ghcr.io/morgankryze/sealift
+  repository: ghcr.io/morgankryze/sealift-import
   # Empty means the chart's appVersion.
   tag: ""
   # Optional. When set, the pod pulls this digest.

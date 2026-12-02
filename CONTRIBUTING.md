@@ -133,5 +133,5 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and s
 1. Move the `Unreleased` entries of `CHANGELOG.md` under the new version, with the date. Entries describe what a user notices.
 2. Commit `chore(release): vX.Y.Z`.
 3. Tag it: `git tag -a vX.Y.Z --cleanup=verbatim`, with the CHANGELOG section as the message. `--cleanup=verbatim` keeps its `###` headings.
-4. Push `main` and the tag. The image workflow builds `linux/amd64` and `linux/arm64` and publishes `ghcr.io/morgankryze/sealift:X.Y.Z` and `:latest`. Image tags carry no `v`.
+4. Push `main` and the tag. The image workflow builds both images for `linux/amd64` and `linux/arm64` and publishes `ghcr.io/morgankryze/sealift:X.Y.Z` and `ghcr.io/morgankryze/sealift-import:X.Y.Z`, each with `:latest` when the tag is the highest plain `vX.Y.Z` tag. Image tags carry no `v`. The first push to `main` that carries the importer creates the GHCR package `sealift-import`, and a new package can start private. Make it public on GitHub right after that push, before any tag: the tag run checks the version with a pull that has no login, so a private package fails that check and the chart does not publish.
 5. Create the GitHub release `vX.Y.Z` from the tag, with the CHANGELOG section as its body.

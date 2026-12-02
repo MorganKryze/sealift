@@ -24,8 +24,12 @@ RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist/app ./web/dist/app
 COPY --from=web /src/web/dist/import ./web/dist/import
+# Two links of the same packages: the role stamp makes each binary refuse
+# the commands the other image runs.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w -X github.com/MorganKryze/sealift/internal/jobs.ToolVersion=$VERSION" -o /out/sealift ./cmd/sealift
+    go build -trimpath -ldflags="-s -w -X github.com/MorganKryze/sealift/internal/jobs.ToolVersion=$VERSION -X main.imageRole=collection" -o /out/sealift ./cmd/sealift \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w -X github.com/MorganKryze/sealift/internal/jobs.ToolVersion=$VERSION -X main.imageRole=import" -o /out/sealift-import ./cmd/sealift
 
 # Runs on TARGETPLATFORM, under emulation for a non-native target: setcap
 # needs to run on the binary it marks, and the capabilities it sets survive
@@ -39,7 +43,30 @@ COPY --from=build /out/sealift /sealift
 # cancelled.
 RUN setcap cap_setuid,cap_setgid,cap_kill=ep /sealift
 
-FROM node:${NODE_VERSION}-bookworm-slim AS final
+# The import roles: sealift import, sealift import-server. They parse
+# untrusted archives, so this image holds the one binary, with no file
+# capability, and no setuid or setgid file: it starts under --cap-drop ALL
+# and gains nothing if a capability is granted. The binary trusts the OS
+# CA store, which the base image does not carry, to reach Nexus and MinIO
+# over HTTPS. The upgrade takes the Debian security fixes published after
+# the base image was built.
+FROM debian:bookworm-slim AS importer
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+RUN groupadd --gid 2000 data \
+    && useradd --uid 10000 --gid data --home-dir /data/home --no-create-home app \
+    && mkdir -p /data && chown app:data /data && chmod 0770 /data
+COPY --from=build /out/sealift-import /usr/local/bin/sealift
+VOLUME /data
+USER app
+EXPOSE 8080
+CMD ["sealift", "import-server"]
+
+# The collection role. It stays the last stage, so a build with no target
+# produces it.
+FROM node:${NODE_VERSION}-bookworm-slim AS exporter
 # Node bundles its own root CA store, but the Go binary trusts the OS one,
 # which this base image does not carry; without it every HTTPS call sealift
 # makes to the npm registry or the GitHub API fails to verify its
@@ -65,10 +92,6 @@ ENV SEALIFT_TOOLS_UID=10001
 ENV SEALIFT_TOOLS_GID=2000
 
 COPY --from=caps /sealift /usr/local/bin/sealift
-# The import roles parse untrusted archives and need no capability: this copy
-# carries none, so it can run under --cap-drop ALL (the operator sets the flag;
-# an image cannot) and holds nothing if one is granted. docker-entrypoint.sh starts them from here.
-COPY --from=build /out/sealift /usr/local/bin/sealift-import
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
