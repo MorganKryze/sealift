@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client"
 
 import { RouteError, RouteNotFound } from "./components/route-error"
 import { applyTheme, readStoredTheme } from "./components/theme-toggle"
+import { adoptStyleNonce } from "./lib/nonce"
 import { routeTree } from "./routeTree.gen"
 
 const router = createRouter({
@@ -26,6 +27,8 @@ declare module "@tanstack/react-router" {
     router: typeof router
   }
 }
+
+adoptStyleNonce(document)
 
 // The theme control lives on Instance, which other pages do not mount.
 applyTheme(readStoredTheme())
