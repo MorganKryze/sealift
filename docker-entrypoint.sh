@@ -1,16 +1,14 @@
 #!/bin/sh
-# The import roles read no HOME and write only under /tmp or their own data
-# volume, so they skip the setup below. They run from the copy of the binary
-# that carries no capability, and are built to run under --cap-drop ALL, which
-# only the operator can set (compose file or docker run). A bare
-# `sealift` or its full path both select them.
+# The import roles run from ghcr.io/morgankryze/sealift-import. The binary
+# refuses them too, but it carries file capabilities, so under
+# --cap-drop ALL the kernel refuses to start it and the operator would read
+# "operation not permitted" instead of the image to use.
 case "${1:-}" in
 sealift | /usr/local/bin/sealift)
 	case "${2:-}" in
-	import | import-server)
-		role=$2
-		shift 2
-		exec /usr/local/bin/sealift-import "$role" "$@"
+	import | import-server | rollback-list)
+		echo "sealift: this image runs the collection role; sealift $2 runs from ghcr.io/morgankryze/sealift-import" >&2
+		exit 2
 		;;
 	esac
 	;;

@@ -41,13 +41,15 @@ generate:
 integration:
     go test -tags integration -race ./...
 
-# Build the image for the host's own architecture and load it into the local daemon.
+# Build the exporter (sealift:dev) and the importer (sealift-import:dev) for the host's own architecture and load both into the local daemon.
 image:
     docker buildx build --load -t sealift:dev .
+    docker buildx build --load --target importer -t sealift-import:dev .
 
-# Build for both published platforms without loading, to check the Dockerfile cross-builds.
+# Build both images for both published platforms without loading, to check the Dockerfile cross-builds.
 image-check:
     docker buildx build --platform linux/amd64,linux/arm64 .
+    docker buildx build --platform linux/amd64,linux/arm64 --target importer .
 
 # Run the end-to-end test: publish the archive to Verdaccio, then pnpm install against it.
 e2e:
