@@ -99,6 +99,10 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   })
   const answer = check.data
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  // A re-ask of a request with no answer clears its error while it runs, so the wait holds until an answer or another error.
+  const [toolsWait, setToolsWait] = useState<ProblemError | null>(null)
+  const waiting = check.isError ? (toolsMissing(check.error) ? check.error : null) : answer && !check.isPlaceholderData ? null : toolsWait
+  if (waiting !== toolsWait) setToolsWait(waiting)
   // Seal reads only the answer to the request as it stands.
   const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? answer : undefined
 
@@ -109,7 +113,6 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const groups = needGroups(answer?.needs ?? [])
   const refusals = answer?.refusals ?? []
   const named = added.map((p) => p.name)
-  const waiting = toolsMissing(check.error) ? check.error : null
   const cause = waiting ? "Opens once its tools are ready." : check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
   const count = refusals.length + groups.filter((g) => !g.covered).length
   const title = waiting ? "This instance is still preparing its tools" : !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`

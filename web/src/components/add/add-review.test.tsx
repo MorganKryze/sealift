@@ -450,6 +450,33 @@ describe("AddReview while the instance prepares its tools", () => {
     expect(screen.getByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
   })
 
+  it("keeps its title and its one alert while it asks again", async () => {
+    showPreparing(Infinity)
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    const alert = screen.getByRole("alert")
+    // A slow re-ask: the query holds neither an answer nor an error while it runs.
+    vi.mocked(checkReview).mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(preparing()), 200)))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked + 1)
+    expect(screen.getByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(screen.getAllByRole("alert")).toEqual([alert])
+    expect(seal()).toHaveAccessibleDescription("Opens once its tools are ready.")
+    await vi.advanceTimersByTimeAsync(200)
+    expect(screen.getByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(screen.getAllByRole("alert")).toEqual([alert])
+  })
+
+  it("drops the wait when the check fails for another cause", async () => {
+    showPreparing(Infinity)
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    vi.mocked(checkReview).mockRejectedValue(new ProblemError(500, { type: "about:blank", title: "check review", status: 500, detail: "read analysis: permission denied" }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    await waitFor(() => expect(seal()).toHaveAccessibleDescription("Opens once the check answers."))
+    expect(screen.queryByRole("heading", { level: 1, name: WAIT })).not.toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
   it("opens on the next answer once the tools are ready", async () => {
     showPreparing(1)
     await screen.findByRole("heading", { level: 1, name: WAIT })
