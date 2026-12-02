@@ -132,6 +132,9 @@ type Service struct {
 	// beforeSubmit, when set by a test, runs as QueueAdd submits its job,
 	// with the pending directory.
 	beforeSubmit func(dir string)
+	// beforeSeed, when set by a test, runs as QueueAdd writes the queued
+	// status.json, with the pending directory.
+	beforeSeed func(dir string)
 	// afterFinalize, when set by a test, runs once a job's directory is
 	// committed and the job is no longer tracked, with its store id.
 	afterFinalize func(id string)

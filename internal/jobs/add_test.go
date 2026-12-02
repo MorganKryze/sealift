@@ -1275,6 +1275,47 @@ func TestQueueAddWritesAddJSONWholeBeforeItSubmitsTheJob(t *testing.T) {
 	}
 }
 
+// A crash between the two first writes of an add must never leave a queued
+// status.json without its add.json: the start would keep it, and Start
+// again would queue an update in its place. With add.json first, the crash
+// leaves no status.json, and the start removes the directory.
+func TestQueueAddWritesAddJSONBeforeTheQueuedStatus(t *testing.T) {
+	f, p := reactShop(t)
+	crashed := t.TempDir()
+	var copied string
+	f.svc.beforeSeed = func(dir string) {
+		copied = filepath.Join(crashed, "projects", p.ID, "analyses", filepath.Base(dir))
+		if err := os.CopyFS(copied, os.DirFS(dir)); err != nil {
+			t.Errorf("copy the pending directory: %v", err)
+		}
+	}
+	queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if copied == "" {
+		t.Fatal("the add never seeded its status")
+	}
+	if _, err := os.Stat(filepath.Join(copied, "add.json")); err != nil {
+		t.Errorf("add.json before the queued status: %v, want it written", err)
+	}
+	if _, err := os.Stat(filepath.Join(copied, "status.json")); !os.IsNotExist(err) {
+		t.Errorf("status.json before add.json: %v, want it absent", err)
+	}
+
+	s, err := store.Open(crashed)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(copied))
+	if err != nil {
+		t.Fatalf("read analyses: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the start kept %d directories of a crashed add, want none", len(entries))
+	}
+}
+
 func TestQueueAddRefusesAMoveThatBreaksARuleWithTheRule(t *testing.T) {
 	f, p := reactShop(t)
 	many := make([]Pin, 51)

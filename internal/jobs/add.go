@@ -1018,15 +1018,18 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 	}
 	createdAt, _ := store.JobCreatedAt(pending.ID())
 	raw := mustJSON(add)
-	if err := s.seedPending(pending, createdAt, project); err != nil {
-		_ = pending.Discard()
-		return store.AnalysisInfo{}, err
-	}
 	// Written before the submit, so a job that starts at once and a
 	// reader of the directory both find it whole.
 	if err := s.store.WriteAdd(pending.Path(), raw); err != nil {
 		_ = pending.Discard()
 		return store.AnalysisInfo{}, fmt.Errorf("jobs: write add.json: %w", err)
+	}
+	if s.beforeSeed != nil {
+		s.beforeSeed(pending.Path())
+	}
+	if err := s.seedPending(pending, createdAt, project); err != nil {
+		_ = pending.Discard()
+		return store.AnalysisInfo{}, err
 	}
 	settings := s.store.Settings()
 	var job Job = &Analysis{
