@@ -1050,8 +1050,9 @@ func TestQueueExportRefusesPipWithoutTheIndexBeforeTheReasons(t *testing.T) {
 	noExportReserved(t, f.project)
 }
 
-// The check refuses as the export does, before it reads the analysis: an
-// unreadable result still answers that the server cannot export pip.
+// The check refuses as the export does, before it decodes the analysis's
+// result: an unreadable result still answers that the server cannot export
+// pip.
 func TestCheckExportRefusesPipWithoutTheIndex(t *testing.T) {
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	if err := os.WriteFile(filepath.Join(f.ref.Dir, "pip-result.json"), []byte("{"), 0o660); err != nil {
@@ -1063,6 +1064,31 @@ func TestCheckExportRefusesPipWithoutTheIndex(t *testing.T) {
 		t.Fatalf("CheckExport = %v, want ErrPipNotSetUp", err)
 	}
 	noExportReserved(t, f.project)
+}
+
+// The missing index comes before the analysis is even looked up: an id
+// that names no analysis still answers that the server cannot export pip.
+func TestPipExportRefusesWithoutTheIndexBeforeReadingTheAnalysis(t *testing.T) {
+	svc, st := newTestService(t)
+	project, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", "requests==2.32.3\n")}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	const unknown = "20260917T101502Z"
+	req := ExportRequest{Selection: map[string][]string{}}
+
+	if _, err := svc.QueueExport(project.ID, unknown, req); !errors.Is(err, ErrPipNotSetUp) {
+		t.Errorf("QueueExport = %v, want ErrPipNotSetUp", err)
+	}
+	if _, err := svc.CheckExport(project.ID, unknown, req); !errors.Is(err, ErrPipNotSetUp) {
+		t.Errorf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, project)
+
+	svc.SetPip(nil, &pip.Client{})
+	if _, err := svc.QueueExport(project.ID, unknown, req); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("with an index, QueueExport = %v, want store.ErrNotFound", err)
+	}
 }
 
 // The import refuses a manifest that lists no package, so an archive of an
