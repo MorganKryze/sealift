@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -691,6 +692,44 @@ func TestKeptQueuedAnalysisGetsAnEmptyLogWhenItHadNone(t *testing.T) {
 	}
 	if !info.Mode().IsRegular() || info.Size() != 0 {
 		t.Errorf("log.txt is %v of %d bytes, want an empty regular file", info.Mode(), info.Size())
+	}
+}
+
+// A log.txt planted as a link to a file outside the store is left as it is:
+// the sweep writes nothing through it and still keeps the analysis.
+func TestKeptQueuedAnalysisWritesNothingThroughALinkedLog(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		t.Run(fmt.Sprintf("target exists %v", exists), func(t *testing.T) {
+			s := openTestStore(t)
+			tmp := seedQueuedAdd(t, s)
+			outside := filepath.Join(t.TempDir(), "outside.txt")
+			if exists {
+				if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := filepath.Join(tmp, "log.txt")
+			if err := os.Remove(log); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, log); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := s.RemoveOrphanDirs(); err != nil {
+				t.Fatalf("RemoveOrphanDirs: %v", err)
+			}
+			raw, err := os.ReadFile(outside)
+			switch {
+			case exists && (err != nil || string(raw) != "untouched"):
+				t.Errorf("outside file = %q, %v; want it untouched", raw, err)
+			case !exists && !os.IsNotExist(err):
+				t.Errorf("the link's absent target was created: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(s.Root(), "projects", "proj-1", "analyses", queuedID, "status.json")); err != nil {
+				t.Errorf("analysis not kept: %v", err)
+			}
+		})
 	}
 }
 

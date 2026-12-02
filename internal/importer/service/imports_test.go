@@ -1770,6 +1770,8 @@ func TestAgainOfEachRefusal(t *testing.T) {
 		{"the wrong folder", wrongFolder, now, ""},
 		{"an unsigned archive", archive.Unsigned(archive.SignatureFile).Reason, now, ""},
 		{"a signature that does not match", mismatch, now, ""},
+		{"the expected-digest refusal inside a longer reason", "import failed: " + digestRefusal(t, true) + ", check the file", then, ""},
+		{"another key, with no trusted key", otherKey, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := imports.Attempt{Outcome: importer.OutcomeRefused, Report: importer.Report{Outcome: importer.OutcomeRefused, Reason: c.reason, PublicKeySHA256: then}}
