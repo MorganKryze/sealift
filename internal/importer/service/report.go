@@ -464,8 +464,8 @@ func reviewOf(imp imports.Import, signed *archive.Review) ReportReview {
 }
 
 // signedOf is the contract's shape of the review's lists, none of them null.
-// An add's packages and peer conflicts stay absent from a review without
-// them, an update's among them.
+// An add's packages and peer conflicts, and the dependencies left out, stay
+// absent from a review without them, an update's among them.
 func signedOf(r *archive.Review) *SignedReview {
 	var out SignedReview
 	// The review's lists and the contract share their field names.

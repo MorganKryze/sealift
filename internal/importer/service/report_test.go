@@ -1066,3 +1066,118 @@ func TestCarriesNothingButTheCheckedLists(t *testing.T) {
 		t.Errorf("the report answers a field the review's rules do not keep: %s", rec.Body)
 	}
 }
+
+// leftOutReview is the signed review of an update sealed without two
+// dependencies the registry did not hold, each with its reason.
+func leftOutReview() *archive.Review {
+	return &archive.Review{
+		Project: "web-portal", CVEDatabase: "2026-11-19",
+		Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0"}},
+		Missing: []archive.ReviewMissing{
+			{Dependency: "@acme/pdf-kit", Version: "4.2.0", Registry: "npm.acme.internal:8443", Reason: "The vendor ships it on its own key."},
+			{Dependency: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Reason: "Published on the vendor's CDN only."},
+		},
+	}
+}
+
+func TestAnswersTheLeftOutDependenciesOfTheKeptReviewOnly(t *testing.T) {
+	carried := []imports.Carried{{Kind: "missing", Subject: "xlsx@0.20.3", Reason: "Published on the vendor's CDN only."}}
+
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: carried}
+	r.plant(t, imp)
+	r.plantReview(t, imp, leftOutReview())
+	got := readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	want := []SignedMissing{
+		{Dependency: "@acme/pdf-kit", Version: "4.2.0", Registry: "npm.acme.internal:8443", Reason: "The vendor ships it on its own key."},
+		{Dependency: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Reason: "Published on the vendor's CDN only."},
+	}
+	if got.Review.Signed == nil || got.Review.Signed.Missing == nil || !reflect.DeepEqual(*got.Review.Signed.Missing, want) {
+		t.Fatalf("signed %s, want the left-out dependencies %s", mustJSON(got.Review.Signed), mustJSON(want))
+	}
+
+	// The audit's carried record names a left-out dependency the kept
+	// review does not hold: the report answers the review's lists alone.
+	r = newReportRig(t)
+	imp = record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: carried}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "web-portal", Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0"}}})
+	got = readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Review.Signed == nil || got.Review.Signed.Missing != nil {
+		t.Errorf("signed %s, want no left-out list the kept review does not hold", mustJSON(got.Review.Signed))
+	}
+
+	// A review kept out leaves its file unread, whatever it holds.
+	r = newReportRig(t)
+	imp = record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Problem: "review.missing[0].registry is not a host name", Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, leftOutReview())
+	got = readReport(t, r.get("/api/reports/alice/"+id1, "b"))
+	if got.Review.State != ReviewStateKeptOut || got.Review.Signed != nil {
+		t.Errorf("review %s, want kept-out with no signed list", mustJSON(got.Review))
+	}
+}
+
+func TestAnswersNoLeftOutListForAReviewWithoutIt(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "web-portal", Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0"}}})
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	var body struct {
+		Review struct {
+			Signed map[string]json.RawMessage `json:"signed"`
+		} `json:"review"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Review.Signed == nil {
+		t.Fatalf("no signed review in %s", rec.Body)
+	}
+	if _, ok := body.Review.Signed["missing"]; ok {
+		t.Errorf("a review without left-out dependencies answers the key missing: %s", rec.Body)
+	}
+}
+
+func TestKeepsTheContractsVersion1WithTheLeftOutListAnAddition(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "import.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift import service\n  version: \"1\"\n") {
+		t.Error("api/import.yaml no longer says version \"1\"")
+	}
+	// block is one schema's text, up to the next schema at its indent.
+	block := func(name string) string {
+		i := strings.Index(spec, "\n    "+name+":\n")
+		if i < 0 {
+			t.Fatalf("api/import.yaml has no schema %s", name)
+		}
+		lines := strings.Split(spec[i+1:], "\n")
+		n := 1
+		for n < len(lines) && (lines[n] == "" || strings.HasPrefix(lines[n], "     ")) {
+			n++
+		}
+		return "\n" + strings.Join(lines[:n], "\n") + "\n"
+	}
+	signed := block("SignedReview")
+	if !strings.Contains(signed, "\n        missing:\n") {
+		t.Fatalf("SignedReview has no missing list:\n%s", signed)
+	}
+	_, required, ok := strings.Cut(signed, "\n      required:\n")
+	if !ok {
+		t.Fatalf("SignedReview names no required list:\n%s", signed)
+	}
+	if strings.Contains(required, "- missing") {
+		t.Error("SignedReview requires missing, which no archive sealed before it carries")
+	}
+	if !strings.Contains(block("CarriedItem"), "\n            - missing\n") {
+		t.Error("CarriedItem's kind does not name missing")
+	}
+}

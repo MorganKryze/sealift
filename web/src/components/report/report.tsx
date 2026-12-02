@@ -9,7 +9,7 @@ import { Term } from "@/components/ui/term"
 import type { ImportReport } from "@/import/api/queries"
 import { cn, formatBytes } from "@/lib/utils"
 
-import { Changes, CvesLeft, Jumps, PackagesAdded, PeerConflicts, SeverityMark, Yanked } from "./report-lists"
+import { Changes, CvesLeft, Jumps, NotInArchive, PackagesAdded, PeerConflicts, SeverityMark, Yanked } from "./report-lists"
 import { allInNexus, Change, Fact, MissingPackages, Move, ResultBand, ReviewAbsent } from "./report-states"
 
 export { allInNexus }
@@ -211,6 +211,7 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
           <ReviewAbsent review={report.review} />
         </div>
         {report.missing.length > 0 ? <MissingPackages missing={report.missing} ecosystem={report.ecosystem} /> : null}
+        {signed?.missing && signed.missing.length > 0 ? <NotInArchive missing={signed.missing} /> : null}
         {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} kept={signed.kept} /> : null}
         {signed && signed.jumps.length > 0 ? <Jumps jumps={signed.jumps} /> : null}
         {signed && signed.yanked.length > 0 ? <Yanked yanked={signed.yanked} /> : null}

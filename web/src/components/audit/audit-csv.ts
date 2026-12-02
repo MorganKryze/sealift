@@ -23,7 +23,7 @@ export function counted(row: AuditRow): boolean {
   return row.outcome === "complete" && total > 0 && inNexus === total && row.review.figures?.cvesAfter !== undefined
 }
 
-/** How many CVEs, jumped packages, yanked releases or peer conflicts a carried item stands for. */
+/** How many CVEs, jumped packages, yanked releases, peer conflicts or dependencies not carried a carried item stands for. */
 const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : 1)
 
 function carriedParts(items: Carried[]): string[] {
@@ -33,10 +33,11 @@ function carriedParts(items: Carried[]): string[] {
   if (of("jump") > 0) parts.push(plural(of("jump"), "major jump"))
   if (of("yanked") > 0) parts.push(plural(of("yanked"), "yanked release"))
   if (of("peer") > 0) parts.push(plural(of("peer"), "peer conflict"))
+  if (of("missing") > 0) parts.push(plural(of("missing"), "dependency not in the archive", "dependencies not in the archive"))
   return parts
 }
 
-/** What a carried item is, as its opened row names it: "1 known CVE", "major jump · 3 packages", "peer conflict · react ^18.0.0, project 19.1.0". */
+/** What a carried item is, as its opened row names it: "1 known CVE", "major jump · 3 packages", "peer conflict · react ^18.0.0, project 19.1.0", "1 dependency not in the archive". */
 export function carriedLabel(item: Carried): string {
   switch (item.kind) {
     case "cve":
@@ -45,6 +46,8 @@ export function carriedLabel(item: Carried): string {
       return `major jump · ${plural(weight(item), "package")}`
     case "peer":
       return item.peer ? `peer conflict · ${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}` : "peer conflict"
+    case "missing":
+      return "1 dependency not in the archive"
     default:
       return "yanked release"
   }
@@ -151,6 +154,7 @@ function itemLine(item: Carried): string {
   if (item.kind === "cve") return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
   if (item.kind === "jump") return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
   if (item.kind === "peer") return item.peer ? `Peer conflict in ${item.subject} (${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}): ${item.reason}` : `Peer conflict in ${item.subject}: ${item.reason}`
+  if (item.kind === "missing") return `${item.subject} not in the archive: ${item.reason}`
   return `Yanked release ${item.subject}: ${item.reason}`
 }
 
