@@ -206,7 +206,7 @@ func TestChartRunsOneImportService(t *testing.T) {
 	if n := len(at(d, "spec", "template", "spec", "containers").([]any)); n != 1 {
 		t.Errorf("containers = %d, want 1", n)
 	}
-	if got := at(c, "image"); got != "ghcr.io/morgankryze/sealift:0.9.0" {
+	if got := at(c, "image"); got != "ghcr.io/morgankryze/sealift-import:0.9.0" {
 		t.Errorf("image = %v, want the image at appVersion", got)
 	}
 	wantArgs := []any{"sealift", "import-server", "-settings", "/etc/sealift/config/settings.yaml", "-addr", "0.0.0.0:8080", "-data", "/data"}
@@ -291,7 +291,7 @@ func TestChartImageDigestAndPullSecrets(t *testing.T) {
 		wantImage string
 	}{
 		{"a tag", []string{"--set", "image.repository=harbor.example.internal/team/sealift", "--set", "image.tag=0.9.0"}, "harbor.example.internal/team/sealift:0.9.0"},
-		{"a digest", []string{"--set", "image.digest=" + digest}, "ghcr.io/morgankryze/sealift:0.9.0@" + digest},
+		{"a digest", []string{"--set", "image.digest=" + digest}, "ghcr.io/morgankryze/sealift-import:0.9.0@" + digest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -912,7 +912,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 	t.Run("the reach check runs the pinned image", func(t *testing.T) {
 		const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		notes := installNotes(t, "--set", "image.digest="+digest)
-		if want := "--image=ghcr.io/morgankryze/sealift:0.9.0@" + digest + " "; !strings.Contains(notes, want) {
+		if want := "--image=ghcr.io/morgankryze/sealift-import:0.9.0@" + digest + " --command -- bash -c '"; !strings.Contains(notes, want) {
 			t.Errorf("notes lack %q:\n%s", want, notes)
 		}
 	})
@@ -920,23 +920,26 @@ func TestChartNetworkPolicy(t *testing.T) {
 		notes := installNotes(t)
 		for _, want := range []string{
 			"kubectl -n <other-namespace> run reach-check",
-			"--image=ghcr.io/morgankryze/sealift:",
-			"--command -- node -e",
-			"AbortSignal.timeout(5000)",
-			"http://rel-sealift.default.svc:8080/healthz",
-			"proves nothing",
-			`["blocked:",e.name,e.cause&&e.cause.code].filter(Boolean).join(" ")`,
-			`"blocked: TimeoutError" is the only line`,
-			"ENOTFOUND",
-			"ECONNREFUSED",
+			"--image=ghcr.io/morgankryze/sealift-import:0.9.0 --command -- bash -c '",
+			`out=$(timeout 5 bash -c "exec 3<>/dev/tcp/rel-sealift.default.svc/8080" 2>&1); case $? in `,
+			`0) echo reached ;; `,
+			`124) echo "blocked: timeout" ;; `,
+			`*) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'`,
+			`"blocked: timeout" is the only line that means the policy holds.`,
+			`"reached" means the network plugin ignores the policy.`,
+			`"blocked: Name or service not known" means the address is wrong`,
+			`"blocked: Connection refused" means nothing answers behind it`,
 			"get endpoints rel-sealift",
+			"proves nothing",
 		} {
 			if !strings.Contains(notes, want) {
 				t.Errorf("notes lack %q:\n%s", want, notes)
 			}
 		}
-		if strings.Contains(notes, `"blocked: TypeError" means the policy holds`) {
-			t.Errorf("notes accept a TypeError as proof:\n%s", notes)
+		for _, node := range []string{"node -e", "fetch(", "TimeoutError", "ENOTFOUND", "ECONNREFUSED"} {
+			if strings.Contains(notes, node) {
+				t.Errorf("notes run or read Node, which the image does not hold (%q):\n%s", node, notes)
+			}
 		}
 		if strings.Contains(notes, "<curl-image>") {
 			t.Errorf("notes name an image the kit never brings:\n%s", notes)
