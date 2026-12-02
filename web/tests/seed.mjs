@@ -3,9 +3,9 @@
 // stand-ins for the tools the start prepares, laid out as internal/tools leaves them, so the instance
 // is ready with no download.
 import { createHash, generateKeyPairSync, sign } from "node:crypto"
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = process.argv[2]
 if (!root) throw new Error("usage: node seed.mjs <data-dir>")
@@ -291,3 +291,10 @@ tool(
 )
 tool(`tools/pnpm/${pnpm}/package/bin/pnpm.cjs`, "process.exit(0)\n", 0o644)
 tool(`tools/uv/${uv}/uv`, "#!/bin/sh\nexit 0\n", 0o755)
+
+// A module of tests/gate/ that exports `seed` writes its own projects here, for states the server reads from disk.
+const gate = join(repo, "web", "tests", "gate")
+for (const name of readdirSync(gate).filter((f) => f.endsWith(".mjs")).sort()) {
+  const module = await import(pathToFileURL(join(gate, name)).href)
+  module.seed?.(root)
+}
