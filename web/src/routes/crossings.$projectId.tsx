@@ -87,7 +87,11 @@ function CrossingRoute() {
     void navigate({ to: "/crossings/$projectId", params: { projectId }, search: { ...(named ? { analysis: named } : {}), ...(to ? { step: to } : {}) } })
   }
 
-  const onChanged = () => void queryClient.invalidateQueries({ queryKey: ["project", projectId] })
+  // A retry opens the analysis it queued, even when the address named the one it retries.
+  const onChanged = (queued?: Analysis) => {
+    void queryClient.invalidateQueries({ queryKey: ["project", projectId] })
+    if (queued) void navigate({ to: "/crossings/$projectId", params: { projectId }, search: { analysis: queued.id } })
+  }
 
   const pip = project.ecosystem === "pip"
   if (step === "check" || !analysis) {

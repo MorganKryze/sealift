@@ -21,7 +21,8 @@ interface AnalysisScreenProps {
   project: Project
   analysis: Analysis
   /** Refetches the project so the route sees the next analysis or its result. */
-  onChanged: () => void
+  /** Called when the project changed; with the analysis a retry queued. */
+  onChanged: (queued?: Analysis) => void
   onNavigateStep: (step: StepId) => void
 }
 
@@ -331,7 +332,7 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
     }
   }, [live, analysis.state, onNavigateStep])
 
-  const restart = useMutation({ mutationFn: (without?: string[]) => (without ? queueAnalysis(projectId, analysis.id, without) : queueAnalysis(projectId, analysis.id)), onSuccess: onChanged })
+  const restart = useMutation({ mutationFn: (without?: string[]) => (without ? queueAnalysis(projectId, analysis.id, without) : queueAnalysis(projectId, analysis.id)), onSuccess: (queued) => onChanged(queued) })
   const restartError = restart.error instanceof ApiError ? restart.error : null
 
   async function cancelRun() {

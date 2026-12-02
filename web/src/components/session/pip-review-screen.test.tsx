@@ -104,14 +104,22 @@ describe("a pin the index does not hold", () => {
   it("shows Not on the host and Analyse without in the red block", async () => {
     vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261202T120000Z" } as Analysis)
     renderReview(notOnIndex, WRITTEN)
-    const block = screen.getByRole("region", { name: /with no wheel for the target/ })
+    const block = screen.getByRole("region", { name: "1 package not on pypi.org" })
     expect(within(block).getByText("Not on pypi.org")).toBeInTheDocument()
+    expect(within(block).queryByText(/no wheel/)).not.toBeInTheDocument()
     expect(within(block).getByRole("button", { name: "Replace files" })).toBeInTheDocument()
     expect(seal()).toHaveAttribute("aria-disabled", "true")
     fireEvent.click(within(block).getByRole("button", { name: "Analyse without redis" }))
     await waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID, ["redis"]))
-    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" } }))
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261202T120000Z" } }))
     expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
+  })
+
+  it("offers no Analyse without when the analysis does not offer it", () => {
+    renderReview({ ...notOnIndex, missing: { ...notOnIndex.missing!, offered: false } }, WRITTEN)
+    const block = screen.getByRole("region", { name: "1 package not on pypi.org" })
+    expect(within(block).getByRole("button", { name: "Replace files" })).toBeInTheDocument()
+    expect(within(block).queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
   })
 
   it("keeps Publishes no file for this version for a version listed with no file", () => {

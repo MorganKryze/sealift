@@ -182,9 +182,9 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // A new analysis of the project without the pins the index lacks; the crossing opens on it.
   const leave = useMutation({
     mutationFn: (names: string[]) => queueAnalysis(project.id, analysis.id, names),
-    onSuccess: async () => {
+    onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["project", project.id] })
-      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id } })
+      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id }, search: { analysis: created.id } })
     },
   })
   const leaveError = leave.error instanceof ApiError ? leave.error : null
@@ -424,15 +424,19 @@ interface Offer {
  * the index does not hold when the server offers it, Analyse without.
  */
 function NoWheelBlock({ result, names, onReplace, offer }: { result: PipAnalysisResult; names: string[]; onReplace: () => void; offer?: Offer }) {
-  const heading = `${plural(names.length, "package", "packages")} with no wheel for the target`
+  const hosts = new Set(names.map((name) => result.blocking.find((b) => b.name === name)).map((b) => (b?.kind === "missing" ? b.registry : undefined)))
+  // A block whose every row is a pin the index does not hold says so, as its rows do.
+  const host = hosts.size === 1 ? [...hosts][0] : undefined
+  const what = host ? `not on ${host}` : "with no wheel for the target"
+  const heading = `${plural(names.length, "package", "packages")} ${what}`
   return (
     <section aria-label={heading} className="mb-3 overflow-hidden rounded-xl border border-bad-line bg-bg">
       <div className="flex min-h-12 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-bad-line/60 bg-bad-tint px-4 py-1.5">
         <CircleX aria-hidden="true" className="size-4 flex-none text-bad" />
         <p className="text-[13px] text-ink-2">
-          <span className="figure text-bad">{plural(names.length, "package", "packages")}</span> with no wheel for the target
+          <span className="figure text-bad">{plural(names.length, "package", "packages")}</span> {what}
         </p>
-        <Term id="wheel" />
+        {host ? null : <Term id="wheel" />}
         <Button type="button" variant="outline" className="ml-auto" onClick={onReplace}>
           <FileUp aria-hidden="true" />
           Replace files

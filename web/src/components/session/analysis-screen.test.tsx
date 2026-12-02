@@ -443,7 +443,7 @@ describe("a dependency the registry lacks", () => {
     const { onChanged } = renderScreen(stopped([dep("ghost-pad", "1.0.0", { unknown: true }), dep("xlsx", "0.20.3")]))
     fireEvent.click(screen.getByRole("button", { name: "Analyse without these 2" }))
     await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID, ["ghost-pad", "xlsx"]))
-    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ id: "20261126T150000Z" })))
   })
 
   it("renders a registry text as text", () => {
