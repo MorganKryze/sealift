@@ -348,10 +348,28 @@ describe("AddReview", () => {
     show(reviewOf({ xlsx: false }), () => {
       throw new ProblemError(500, { title: "Internal Server Error", status: 500 } as never)
     })
-    expect(await screen.findByText("Opens once the check answers.")).toBeInTheDocument()
-    expect(seal()).toHaveAttribute("aria-disabled", "true")
-    fireEvent.click(seal())
-    expect(queueExport).not.toHaveBeenCalled()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      expect(await screen.findByText("Opens once the check answers.")).toBeInTheDocument()
+      expect(seal()).toHaveAttribute("aria-disabled", "true")
+      fireEvent.click(seal())
+      expect(queueExport).not.toHaveBeenCalled()
+      // Only the tools' wait asks again: another failure stays as it is.
+      const asked = vi.mocked(checkReview).mock.calls.length
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(checkReview).toHaveBeenCalledTimes(asked)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("shows a short loading line before the first answer, never 0 packages added", async () => {
+    // An answer that never comes: the one-shot mock wins over the usual one.
+    vi.mocked(checkReview).mockImplementationOnce(() => new Promise(() => {}))
+    show(reviewOf({ xlsx: false }))
+    expect(await screen.findByText("Loading the packages added.")).toBeInTheDocument()
+    expect(screen.queryByText(/0 packages/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /packages added/ })).not.toBeInTheDocument()
   })
 
   it("shows a reason the check finds wrong where the reasons are", async () => {
@@ -511,6 +529,19 @@ describe("AddReview while the instance prepares its tools", () => {
     const asked = vi.mocked(checkReview).mock.calls.length
     await vi.advanceTimersByTimeAsync(10_000)
     expect(checkReview).toHaveBeenCalledTimes(asked)
+  })
+
+  it("enters the wait when Seal meets the tools being prepared", async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    show(ready)
+    vi.mocked(queueExport).mockRejectedValue(preparing())
+    await screen.findByRole("heading", { level: 1, name: "Ready to seal" })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    // The tools went missing after the check answered: only Seal learns it.
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    fireEvent.click(seal())
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 
   it("offers Follow their preparation on Home", async () => {

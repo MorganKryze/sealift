@@ -130,6 +130,10 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) => (prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev))
       go("export")
     },
+    // The check answered before the tools went missing: drop it so the page waits with them.
+    onError: (error) => {
+      if (toolsMissing(error)) void queryClient.invalidateQueries({ queryKey: ["review-check", project.id, analysis.id] })
+    },
   })
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
   const sealCause = useRef<HTMLDivElement>(null)
@@ -369,6 +373,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           ))}
         </div>
 
+        {answer ? (
         <table className="w-full min-w-[44rem] border-collapse text-[13px]">
           <colgroup>
             <col />
@@ -419,6 +424,9 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
             </tbody>
           )}
         </table>
+        ) : (
+          <p className="px-4 py-3 text-[13px] text-muted">Loading the packages added.</p>
+        )}
       </div>
 
       <div className="mt-7 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
