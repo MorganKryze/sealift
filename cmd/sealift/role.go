@@ -21,7 +21,7 @@ func refusal(role string, args []string) (message string, refused bool) {
 		}
 	case "import":
 		switch command {
-		case "import", "import-server", "version":
+		case "import", "import-server", "rollback-list", "version":
 		default:
 			return "sealift: this image runs the import roles; the collection role runs from ghcr.io/morgankryze/sealift", true
 		}

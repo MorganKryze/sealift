@@ -19,6 +19,7 @@ exporter_refusal() {
 }
 importer_refusal="sealift: this image runs the import roles; the collection role runs from ghcr.io/morgankryze/sealift"
 no_settings="sealift import-server: -settings is required"
+rollback_usage="usage: sealift rollback-list <import.json>"
 
 # Both images run on the importer's platform: docker run names it, so an
 # image built for another architecture runs without a platform warning in
@@ -110,12 +111,20 @@ check_importer_version() {
 	expect_any_output importer-version 0 "$importer" sealift version
 }
 
+check_importer_runs_rollback_list() {
+	expect importer-rollback-list 2 "$rollback_usage" --cap-drop ALL --read-only "$importer" sealift rollback-list
+}
+
 check_importer_default_command() {
 	expect importer-default 2 "$no_settings" "$importer"
 }
 
 check_exporter_refuses_import_server() {
 	expect exporter-script-refusal 2 "$(exporter_refusal import-server)" --cap-drop ALL --read-only "$exporter" sealift import-server -settings /x
+}
+
+check_exporter_refuses_rollback_list() {
+	expect exporter-rollback-list-refusal 2 "$(exporter_refusal rollback-list)" --cap-drop ALL "$exporter" sealift rollback-list /x
 }
 
 check_exporter_binary_refuses_import() {
@@ -152,8 +161,10 @@ check_importer_starts_without_capabilities
 check_importer_user
 check_importer_refuses_collection
 check_importer_version
+check_importer_runs_rollback_list
 check_importer_default_command
 check_exporter_refuses_import_server
+check_exporter_refuses_rollback_list
 check_exporter_binary_refuses_import
 check_exporter_has_one_binary
 check_exporter_version

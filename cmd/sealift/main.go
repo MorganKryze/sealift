@@ -42,6 +42,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "signing-key" {
 		os.Exit(runSigningKey(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "rollback-list" {
+		os.Exit(runRollbackList(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	// The subcommand is chosen before flag.Parse, so `sealift -addr ...` is unchanged.
 	switch name, rest := subcommand(os.Args[1:]); name {
 	case "import":

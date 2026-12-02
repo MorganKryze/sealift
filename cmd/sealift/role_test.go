@@ -27,6 +27,7 @@ func TestRefusalNamesTheImageThatRunsTheRole(t *testing.T) {
 		{"import refuses an unknown command", "import", []string{"foo"}, true, importerMessage},
 		{"import runs import", "import", []string{"import", "-settings", "/x"}, false, ""},
 		{"import runs import-server", "import", []string{"import-server"}, false, ""},
+		{"import runs rollback-list", "import", []string{"rollback-list", "/data/x.json"}, false, ""},
 		{"import runs version", "import", []string{"version"}, false, ""},
 	}
 	for _, tt := range tests {
