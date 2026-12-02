@@ -397,7 +397,7 @@ A route for the import service follows the same steps with `api/import.yaml`, `i
 
 ### An import screen
 
-Use `web/src/import/routes/` for the route, `web/src/components/import/` for components and `web/src/import/api/` for the client. Import only what the ESLint boundary allows. A new call must also pass the `CONTRACT` pattern and the path type of `importFetch` in `web/src/import/api/client.ts`. Add a route to `IMPORT.routes` in the gate and a record to `web/tests/import-fixtures.mjs` for any state it shows. Check it on the lab with `SEALIFT_IMAGE=sealift:dev`, as [Web](web.md#the-import-screens) lists. Update `docs/importing.md` and `docs/air-gap.md`.
+Use `web/src/import/routes/` for the route, `web/src/components/import/` for components and `web/src/import/api/` for the client. Import only what the ESLint boundary allows. A new call must also pass the `CONTRACT` pattern and the path type of `importFetch` in `web/src/import/api/client.ts`. Add a route to `IMPORT.routes` in the gate and a record to `web/tests/import-fixtures.mjs` for any state it shows. Check it on the lab with `SEALIFT_IMPORT_IMAGE=sealift-import:dev`, as [Web](web.md#the-import-screens) lists. Update `docs/importing.md` and `docs/air-gap.md`.
 
 ### A policy key
 
