@@ -93,9 +93,17 @@ The file parses, but holds an array, a string or a number at its top level.
 
 When an analysis stops, the screen reads Analysis stopped, and its block names one of four causes. A pip analysis has three more: problems in the requirements files, a package with no wheel, and no answer from the index. The database and any other cause read as they do for npm.
 
-### A pinned version is not on npm
+### A dependency is not on registry.npmjs.org
 
-pnpm found no such version on the registry (`ERR_PNPM_NO_MATCHING_VERSION` in the log). The block names the package and the version, such as lodash 4.17.99. A retry gives the same answer, since the version comes from your `package.json`. Fix the version, then press **Replace package.json** and drop the file again.
+pnpm stopped on a version or a package the registry does not hold (`ERR_PNPM_NO_MATCHING_VERSION` or `ERR_PNPM_FETCH_404` in the log). sealift then asks the registry for each dependency your `package.json` names and lists those it lacks by name and version, such as xlsx 0.20.3. The title names the registry's host, and reads 3 dependencies are not on registry.npmjs.org for several. A retry gives the same answer.
+
+Two actions clear it. **Replace package.json** takes a file that pins a version the registry holds. **Analyse without xlsx** (**Analyse without these 3** for several) starts a new analysis that leaves those dependencies out; your stored `package.json` does not change. The archive of that analysis does not carry them, and Review asks a reason for each before Seal opens.
+
+sealift offers no **Analyse without** in three cases:
+
+- The registry holds every dependency your `package.json` names. A dependency of one of them asks for the missing version: the block names that package, the version or range asked, and the package that asked when pnpm names it. Press **Replace package.json** with a version of the asking package that works.
+- More than 10 dependencies, or half or more of them, are missing. The title reads 12 of 20 dependencies are not on registry.npmjs.org: the deployment may read another registry than expected. Check the registry set in [Deployment](deployment.md#outbound-access), then press **Retry**.
+- The registry did not answer, or answered past its size or time bound. The block shows pnpm's words, as A pinned version is not on npm.
 
 ![Analysis stopped: A pinned version is not on npm, lodash 4.17.99](assets/analysis-failed.png)
 
@@ -109,7 +117,7 @@ The scan needs Trivy's database, and its download failed. The file is not the ca
 
 ### Any other cause
 
-The block's title is the first line of the tool's message, such as a package name pnpm does not find (`ERR_PNPM_FETCH_404`): sealift reads the public registry, or the mirror set in [Deployment](deployment.md#outbound-access). The log holds the whole message. Fix what it names, then press **Retry**.
+The block's title is the first line of the tool's message. The log holds the whole message. Fix what it names, then press **Retry**.
 
 ### 3 problems in the requirements files
 
