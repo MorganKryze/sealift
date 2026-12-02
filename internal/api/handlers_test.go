@@ -3365,3 +3365,138 @@ func TestQueueExportProjectTreeRefusalsAnswer409(t *testing.T) {
 		})
 	}
 }
+
+// getAnalysisFields answers GET /api/projects/{id}/analyses/{analysisId}
+// as raw fields, so a test can tell an absent field from a false one.
+func getAnalysisFields(t *testing.T, srv *httptest.Server, projectID, id string) map[string]json.RawMessage {
+	t.Helper()
+	resp, err := http.Get(srv.URL + "/api/projects/" + projectID + "/analyses/" + id)
+	if err != nil {
+		t.Fatalf("GET analysis: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("GET analysis = %d %s, want 200", resp.StatusCode, body)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&fields); err != nil {
+		t.Fatalf("decode analysis: %v", err)
+	}
+	return fields
+}
+
+func TestAnalysisAnswersNeverStartedOnlyWhenTrue(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, id, status string
+		want             string
+	}{
+		{"dropped from the queue", "20260401T100000Z", `{"state":"interrupted","neverStarted":true}`, "true"},
+		{"interrupted while it ran", "20260401T100001Z", `{"state":"interrupted","steps":[{"name":"resolve","state":"running","durationMs":0}]}`, ""},
+		{"a false flag", "20260401T100002Z", `{"state":"interrupted","neverStarted":false}`, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(p.Dir, "analyses", tc.id)
+			if err := os.MkdirAll(dir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(tc.status), 0o664); err != nil {
+				t.Fatal(err)
+			}
+			fields := getAnalysisFields(t, srv, p.ID, tc.id)
+			if got := string(fields["neverStarted"]); got != tc.want {
+				t.Errorf("neverStarted = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An add a restart found still queued is kept by the start's sweep, and
+// Start again, the analyses route's retry, queues the same request under
+// the same project.
+func TestStartAgainQueuesTheAddARestartDropped(t *testing.T) {
+	q := jobs.NewQueue(nil)
+	h := newTestHandlers(t, q)
+	t.Cleanup(q.Close)
+	srv := httptest.NewServer(Routes(h, testStatic()))
+	t.Cleanup(srv.Close)
+	hold := holdJob{started: make(chan struct{}), release: make(chan struct{})}
+	if _, err := q.Submit(hold); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-hold.started
+	defer close(hold.release)
+
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dropped = "20260401T100000Z"
+	const add = `{"alone":false,"packages":[{"name":"zod","version":"3.23.8"}],"moves":[{"name":"lodash","version":"4.17.20"}]}`
+	tmp := filepath.Join(p.Dir, "analyses", dropped+".tmp")
+	if err := os.MkdirAll(tmp, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"status.json": `{"state":"queued","createdAt":"2026-04-01T10:00:00Z","steps":null,"pnpmVersion":"","trivyVersion":"","trivyDbDate":"0001-01-01T00:00:00Z","target":` + mustJSONString(t, p.Target) + `}`,
+		"log.txt":     "",
+		"add.json":    add,
+	} {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.Store.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	if got := string(getAnalysisFields(t, srv, p.ID, dropped)["neverStarted"]); got != "true" {
+		t.Fatalf("the swept add answers neverStarted %q, want true", got)
+	}
+
+	resp, err := http.Post(srv.URL+"/api/projects/"+p.ID+"/analyses?retry="+dropped, "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var queued Analysis
+	if err := json.NewDecoder(resp.Body).Decode(&queued); err != nil || resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("Start again = %d (%v), want 202", resp.StatusCode, err)
+	}
+	t.Cleanup(func() {
+		if _, err := h.Service.Cancel(p.ID, "analysis", queued.Id); err != nil {
+			t.Errorf("cancel the queued add: %v", err)
+		}
+	})
+	if queued.Id == dropped || queued.ProjectId != p.ID || queued.State != Queued {
+		t.Fatalf("Start again queued %s in %s as %s, want a new queued analysis of %s", queued.Id, queued.ProjectId, queued.State, p.ID)
+	}
+	raw, err := os.ReadFile(filepath.Join(p.Dir, "analyses", queued.Id+".tmp", "add.json"))
+	if err != nil {
+		t.Fatalf("read the new add.json: %v", err)
+	}
+	var got, want jobs.Add
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(add), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("add.json = %s, want %s", raw, add)
+	}
+}
+
+func mustJSONString(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}

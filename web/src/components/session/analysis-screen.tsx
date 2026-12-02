@@ -415,7 +415,7 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
         projectId={projectId}
         analysisId={analysis.id}
         heading={cancelled ? "Analysis cancelled" : "Analysis interrupted"}
-        sub={cancelled ? kept : `The server restarted while it ran. ${files}`}
+        sub={cancelled ? kept : `The server restarted ${analysis.neverStarted ? "before it started" : "while it ran"}. ${files}`}
         tone="neutral"
         actions={
           <>

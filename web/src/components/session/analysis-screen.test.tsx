@@ -325,6 +325,31 @@ describe("a stopped analysis", () => {
     expect(screen.getByRole("button", { name: "Start again" })).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
+
+  it("says the server restarted before it started", () => {
+    renderScreen(analysisIn("interrupted", { neverStarted: true }))
+
+    expect(screen.getByRole("heading", { level: 1, name: "Analysis interrupted" })).toBeInTheDocument()
+    expect(screen.getByText("The server restarted before it started. Your package.json is kept.")).toBeInTheDocument()
+    expect(screen.queryByText(/while it ran/)).not.toBeInTheDocument()
+  })
+
+  it("keeps the running wording for an analysis interrupted while it ran", () => {
+    renderScreen(analysisIn("interrupted", { neverStarted: false }))
+
+    expect(screen.getByText("The server restarted while it ran. Your package.json is kept.")).toBeInTheDocument()
+    expect(screen.queryByText(/before it started/)).not.toBeInTheDocument()
+  })
+
+  it("offers Start again and Replace for an analysis that never started", async () => {
+    const { container } = renderScreen(analysisIn("interrupted", { neverStarted: true, add: { alone: false, packages: [{ name: "zod", version: "3.23.8" }] } }))
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    const actions = [...container.querySelectorAll("a, button")].slice(-2).map((element) => element.textContent)
+    expect(actions).toEqual(["Back to Check", "Start again"])
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }))
+    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID))
+  })
 })
 
 describe("a pip analysis", () => {

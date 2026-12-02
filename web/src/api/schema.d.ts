@@ -823,6 +823,8 @@ export interface components {
             /** @description uv version a pip analysis used, absent when it did not record one */
             uvVersion?: string;
             failure?: components["schemas"]["Failure"];
+            /** @description True when a restart found the analysis waiting in the queue, so no step ran. Absent otherwise, and from every analysis recorded before this field existed. */
+            neverStarted?: boolean;
         };
         /** @description Which step failed and why */
         Failure: {

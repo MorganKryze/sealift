@@ -1434,6 +1434,12 @@ components:
           description: uv version a pip analysis used, absent when it did not record one
         failure:
           $ref: "#/components/schemas/Failure"
+        neverStarted:
+          type: boolean
+          description: >
+            True when a restart found the analysis waiting in the queue, so
+            no step ran. Absent otherwise, and from every analysis recorded
+            before this field existed.
       required:
         - id
         - projectId
