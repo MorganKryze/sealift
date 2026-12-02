@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,10 +11,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/tools"
 )
 
 // checkAddAnalysis stores a done npm add of a and b, which share a hidden
@@ -134,5 +137,121 @@ func TestReviewCheckFlagsTheSignedMovesThatJumpAMajor(t *testing.T) {
 	want := []SignedMove{{Name: "react", From: "18.3.1", To: "19.0.0", Jump: true}, {Name: "qs", From: "6.0.0", To: "6.0.1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("moves = %+v, want %+v", got, want)
+	}
+}
+
+// TestReviewCheckAnswersToolsMissingLikeTheExport asks the check of an
+// analysis that does not exist while Trivy is still being prepared: the
+// service would answer 404, so a 409 tools-missing proves the check refused
+// before it asked the service, as the export does.
+func TestReviewCheckAnswersToolsMissingLikeTheExport(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	h.Ready = fixedReadiness{Items: []tools.Item{
+		{Name: "trivy", Version: "0.70.0", State: tools.ItemPreparing},
+		{Name: "trivy-db", State: tools.ItemReady},
+		{Name: "pnpm", Version: "10.34.5", State: tools.ItemReady},
+	}}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20990101T000000Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"a": {"1.0.0"}}}
+
+	var check, export Problem
+	if status := postJSON(t, base+"review-check", req, &check); status != http.StatusConflict {
+		t.Fatalf("check status = %d, want 409", status)
+	}
+	if status := postJSON(t, base+"exports", req, &export); status != http.StatusConflict {
+		t.Fatalf("export status = %d, want 409", status)
+	}
+	if check.Type == nil || *check.Type != "tools-missing" {
+		t.Errorf("check type = %v, want tools-missing", check.Type)
+	}
+	if check.Missing == nil || !slices.Equal(*check.Missing, []string{"trivy"}) {
+		t.Errorf("check missing = %v, want [trivy]", check.Missing)
+	}
+	if got, want := refusalOf(check), refusalOf(export); !reflect.DeepEqual(got, want) {
+		t.Errorf("check refused %+v, the export %+v", got, want)
+	}
+}
+
+// refusal is what a client reads of a refused request.
+type refusal struct {
+	Status       int
+	Type, Detail string
+	Missing      []string
+}
+
+func refusalOf(p Problem) refusal {
+	r := refusal{Status: p.Status}
+	if p.Type != nil {
+		r.Type = *p.Type
+	}
+	if p.Detail != nil {
+		r.Detail = *p.Detail
+	}
+	if p.Missing != nil {
+		r.Missing = *p.Missing
+	}
+	return r
+}
+
+// answered writes a handler's answer as the server would and reads it back.
+func answered(t *testing.T, visit func(http.ResponseWriter) error) refusal {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	if err := visit(rec); err != nil {
+		t.Fatal(err)
+	}
+	var p Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	if p.Status != rec.Code {
+		t.Errorf("problem status %d, answer status %d", p.Status, rec.Code)
+	}
+	return refusalOf(p)
+}
+
+func TestExportAndCheckRefuseTheSameEarlyCasesInOrder(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	ready := h.Ready
+	preparing := fixedReadiness{Items: []tools.Item{{Name: "trivy", State: tools.ItemPreparing}}}
+	fits := &ExportRequest{Selection: map[string][]string{"a": {"1.0.0"}}}
+	tooLong := &ExportRequest{Selection: map[string][]string{strings.Repeat("a", maxNameBytes+1): {"1.0.0"}}}
+	toolsMissing := refusal{Status: http.StatusConflict, Type: "tools-missing", Detail: "the start has not prepared every tool yet; missing lists what it waits for", Missing: []string{"trivy"}}
+	noBody := refusal{Status: http.StatusBadRequest, Type: "about:blank", Detail: "an export request body is required"}
+
+	for _, tc := range []struct {
+		name  string
+		ready Readiness
+		body  *ExportRequest
+		want  refusal
+	}{
+		{"no body", ready, nil, noBody},
+		{"no body while the tools are prepared", preparing, nil, noBody},
+		{"tools not ready", preparing, fits, toolsMissing},
+		{"a body past its bounds", ready, tooLong, refusal{Status: http.StatusBadRequest, Type: "about:blank", Detail: "a dependency name in the export selection is longer than 214 bytes"}},
+		{"tools not ready with a body past its bounds", preparing, tooLong, toolsMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.Ready = tc.ready
+			ctx := context.Background()
+			export, err := h.QueueExport(ctx, QueueExportRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z", Body: tc.body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check, err := h.CheckReview(ctx, CheckReviewRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z", Body: tc.body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotExport := answered(t, export.VisitQueueExportResponse)
+			gotCheck := answered(t, check.VisitCheckReviewResponse)
+			if !reflect.DeepEqual(gotExport, tc.want) {
+				t.Errorf("export refused %+v, want %+v", gotExport, tc.want)
+			}
+			if !reflect.DeepEqual(gotCheck, tc.want) {
+				t.Errorf("check refused %+v, want %+v", gotCheck, tc.want)
+			}
+		})
 	}
 }

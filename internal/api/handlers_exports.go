@@ -12,22 +12,32 @@ import (
 
 // QueueExport queues an export of one analysis with a version selection.
 func (h *Handlers) QueueExport(_ context.Context, req QueueExportRequestObject) (QueueExportResponseObject, error) {
-	if req.Body == nil {
-		return QueueExportdefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "queue export", errors.New("an export request body is required"))), nil
+	if refused := h.exportRefused("queue export", req.Body); refused != nil {
+		return QueueExportdefaultApplicationProblemPlusJSONResponse(*refused), nil
 	}
-	if missing := h.notReady(); missing != nil {
-		return QueueExportdefaultApplicationProblemPlusJSONResponse(toolsMissingProblem(missing)), nil
-	}
-	body := *req.Body
-	if bound := exportRequestBound(body); bound != "" {
-		p := NewProblem(http.StatusBadRequest, "export request too large", bound)
-		return QueueExportdefaultApplicationProblemPlusJSONResponse(problemBody{Body: p, StatusCode: http.StatusBadRequest}), nil
-	}
-	info, err := h.Service.QueueExport(req.ProjectId, req.AnalysisId, exportRequestOf(body))
+	info, err := h.Service.QueueExport(req.ProjectId, req.AnalysisId, exportRequestOf(*req.Body))
 	if err != nil {
 		return QueueExportdefaultApplicationProblemPlusJSONResponse(exportProblem(err)), nil
 	}
 	return QueueExport202JSONResponse(exportToAPI(info)), nil
+}
+
+// exportRefused is what QueueExport and CheckReview refuse before the
+// service reads anything, in this order: no body, tools not ready, a body
+// past its bounds. nil lets the request go on.
+func (h *Handlers) exportRefused(op string, body *ExportRequest) *problemBody {
+	if body == nil {
+		p := problem(http.StatusBadRequest, op, errors.New("an export request body is required"))
+		return &p
+	}
+	if missing := h.notReady(); missing != nil {
+		p := toolsMissingProblem(missing)
+		return &p
+	}
+	if bound := exportRequestBound(*body); bound != "" {
+		return &problemBody{Body: NewProblem(http.StatusBadRequest, "export request too large", bound), StatusCode: http.StatusBadRequest}
+	}
+	return nil
 }
 
 // exportRequestOf is the jobs request a body asks for.
@@ -59,15 +69,13 @@ func exportProblem(err error) problemBody {
 }
 
 // CheckReview answers what QueueExport would say of the same body, from
-// the export's own checks, and the lists the seal would sign. A refusal
-// before the reasons is its one cause, worded as the export words it.
+// the export's own checks, and the lists the seal would sign. It refuses
+// what the export refuses before the service, with the same answer; a
+// refusal of the service before the reasons is its one cause, worded as
+// the export words it.
 func (h *Handlers) CheckReview(_ context.Context, req CheckReviewRequestObject) (CheckReviewResponseObject, error) {
-	if req.Body == nil {
-		return CheckReviewdefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "check review", errors.New("a request body is required"))), nil
-	}
-	if bound := exportRequestBound(*req.Body); bound != "" {
-		p := NewProblem(http.StatusBadRequest, "export request too large", bound)
-		return CheckReviewdefaultApplicationProblemPlusJSONResponse(problemBody{Body: p, StatusCode: http.StatusBadRequest}), nil
+	if refused := h.exportRefused("check review", req.Body); refused != nil {
+		return CheckReviewdefaultApplicationProblemPlusJSONResponse(*refused), nil
 	}
 	check, err := h.Service.CheckExport(req.ProjectId, req.AnalysisId, exportRequestOf(*req.Body))
 	if err != nil {

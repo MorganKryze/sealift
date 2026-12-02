@@ -243,7 +243,7 @@ export interface paths {
         put?: never;
         /**
          * Check an export request against the export's own rules
-         * @description Answers what queueExport would say of the same request, through the same checks, and the review the seal would sign. It writes nothing and queues nothing. A request the export refuses before reading its reasons answers 200 with that refusal as its one cause; an unknown project or analysis answers 404.
+         * @description Answers what queueExport would say of the same request, through the same checks, and the review the seal would sign. It writes nothing and queues nothing. A request the export refuses before reading its reasons answers 200 with that refusal as its one cause; an unknown project or analysis answers 404. While the instance prepares its tools it answers 409 tools-missing, as queueExport does.
          */
         post: operations["checkReview"];
         delete?: never;
