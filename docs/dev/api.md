@@ -110,6 +110,27 @@ The states are `queued`, `running`, `done`, `failed`, `cancelled` and `interrupt
 {"message":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for left-pad@99.0.0: exit status 1","step":"resolve-project"}
 ```
 
+### A dependency the registry does not hold
+
+When pnpm stops at `resolve-project` on a version or a package the registry does not hold, sealift asks the deployment's registry about every dependency the project's set names. `failure.missing` then lists each one the registry's own answer confirms missing:
+
+```json
+{"message":"resolve project: pnpm install: exit status 1","step":"resolve-project","missing":{"dependencies":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":12,"offered":true}}
+```
+
+Each entry carries `name`, `version`, `registry` (the host and port asked, never its credentials), `unknown` when the registry knows no package of that name, and `direct` when the project's set names it. `dependencies` lists at most 50, sorted by name; `count` counts every one, and `direct` the dependencies the set names. When the registry holds every dependency the set names, the entry is the package pnpm names, with `direct` false and `askedBy`, the package that asked for it, when pnpm names one. `missing` is absent when the registry read fails or does not answer within 2 minutes, and from an analysis written before sealift recorded it.
+
+`offered` is true for 1 to 10 dependencies, each named by the set, fewer than half of the set, on an analysis that is not an add. The client may then queue the same project without them:
+
+```
+POST /api/projects/{projectId}/analyses?retry={analysisId}
+{"without":["xlsx"]}
+```
+
+The server takes each name only from the retried analysis's offered record, or from the list it left out itself, and copies the facts from that record. It answers 400 with the cause for any other name, more than 10, a list of half the set or more, a version the set no longer pins, a retried add, or a body without `retry`, and 409 while one of the project's jobs is queued or running. A plain retry leaves out what the retried analysis left out; a new analysis without `retry` leaves out nothing. The project's stored files never change. An analysis still queued when the server restarts is dropped with the list it was to leave out; the analysis it retried stays, so the request can be sent again.
+
+A done analysis that left dependencies out lists them in `result.without`, in the same shape. The export refuses such an analysis.
+
 An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
 
 A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed` or `not-available`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
@@ -126,7 +147,7 @@ A pip analysis runs these steps:
 | --- | --- |
 | `validate` | Reads the project's files again and copies them into the analysis. |
 | `prepare-tools` | Installs the target's uv from the package index, held to the minimum release age, and refreshes the Trivy database. |
-| `check-pins` | Reads the index page of every requirement the target installs, and records each one with no wheel the target can install, or none its `--hash` options list, in `blocking`. `resolve` gives uv its line as a constraint, which keeps its version without requiring it, and it joins the set at that version, without a wheel. |
+| `check-pins` | Reads the index page of every requirement the target installs, and records each one with no wheel the target can install, or none its `--hash` options list, in `blocking`, and each one not on the index as kind `missing`. `resolve` gives uv its line as a constraint, which keeps its version without requiring it, and it joins the set at that version, without a wheel. |
 | `resolve` | Resolves every file together with uv, at the target's exact Python version and platform, with `--no-build`, and writes `project/requirements.lock`. The files' pins keep their versions; every other package is held to the minimum release age. |
 | `choose-wheels` | Records, for every package of the set, the wheel the target's installer prefers, with the index's sha256 and upload time. A package with none stays in the set without a wheel and joins `blocking`. It reads index pages only and downloads no file. For a package no file pins, it chooses among the files uploaded before the minimum release age, as uv does. A wheel added later to an older release, or a file with no upload date, is never recorded. |
 | `scan` | Scans the set and each version the previous crossing held for known CVEs, in one Trivy run. |
@@ -139,7 +160,9 @@ A done pip analysis carries `pipResult` in place of `result`, and `uvVersion` in
 | `files` | The requirements files the set comes from. |
 | `packages` | Every package of the set, sorted by name: `name`, normalized, `declared`, the spelling the first file that pins it writes when it differs from `name`, `version`, `files` (the files that pin it, empty for a package no file pins), `pinnedAt` (each `file` and `line` that pins it), `wheel` (`file`, `url`, `sha256`, `size`, and `uploadedAt` in UTC when the index gives one), `cves` (`id`, `severity`, `fixedVersions`, `title`), `yanked` (`reason`, empty when the index gives none) for a release the index has yanked, and `previous` (`version`, `cves` and `majorJump`) for a package the previous crossing held. `cves[].title` stays beside `advisories`. |
 | `advisories` | The same table as an npm analysis's `advisories`, by CVE id, for every id a package's `cves` names. An analysis written by sealift 0.7.0 has none. |
-| `blocking` | Each package with no wheel the target can install: `name`, `version`, `kind`, `detail` and `pinnedAt`. `kind` is `source-only`, `other-platforms`, `no-files` or `hash-mismatch`. For a package no file pins, the kind counts only the files uploaded before the minimum release age, and `detail` says so. |
+| `blocking` | Each package with no wheel the target can install: `name`, `version`, `kind`, `detail` and `pinnedAt`. `kind` is `source-only`, `other-platforms`, `no-files`, `hash-mismatch` or `missing`. `no-files` is a version the index lists with no file. `missing` is a pin whose project the index does not know, or whose version the index names in no file and, from api-version 1.1, not in its versions list; it adds `registry`, the index's host. An analysis written before sealift told them apart says `no-files` for both. For a package no file pins, the kind counts only the files uploaded before the minimum release age, and `detail` says so. |
+| `missing` | The pins of kind `missing`, in the shape of an npm `failure.missing`, with `offered` under the same bounds. A request with `without` takes them as it takes an npm analysis's. Absent when there are none. |
+| `without` | The pins this analysis left out, in the same shape. uv and the index never read them, and the export refuses the analysis. Absent when it left none out. |
 | `previous` | The previous crossing: `projectId`, `projectName`, `exportId`, `analysisId` and `sealedAt`. It is the latest done export, created before the analysis started, of a pip project with the same name, trimmed and compared without case, this project included. |
 | `removed` | Each package of the previous crossing that the set no longer holds: `name`, `version` and `cves`. |
 | `warnings` | A pin uploaded within the minimum release age, a database that could not be refreshed, findings Trivy reported for packages outside the set, and a previous crossing that could not be read. |
@@ -147,6 +170,8 @@ A done pip analysis carries `pipResult` in place of `result`, and `uvVersion` in
 A done pip analysis may carry a non-empty `blocking`: each package in it stays in `packages` without a `wheel`, and the export refuses the set. An analysis fails on a package with no wheel only when uv itself names it, at `resolve`, since uv then gives no set. A blocked pin that another package needs fails `resolve` too. uv gets its line as a constraint, keeps its version and stops on it. A resolution that still brings it back at another version fails with the cause "1 package has no wheel the target can install and another package needs it", followed by the package, the files that pin it and why it has no wheel. A pip analysis that fails after finding a package with no wheel still carries `pipResult`: `blocking` lists every such package, and `packages` is empty. With no previous crossing, `previous` and `removed` are absent. An analysis written by sealift 0.7.0 has no `pinnedAt`, `yanked`, `uploadedAt`, `previous` or `removed`, and names a yanked release in `warnings`.
 
 uv stops at the first package with no usable wheel, so such a package that no file pins shows alone. A second one behind it shows at the next analysis.
+
+When uv stops on a package no file pins because the index does not hold it ("there is no version of", "was not found in the package registry" in uv 0.13's words), `failure.missing` names it with the version asked, `direct` false and no offer.
 
 A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
 
