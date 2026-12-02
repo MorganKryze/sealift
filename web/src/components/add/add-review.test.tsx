@@ -118,11 +118,12 @@ function show(review = reviewOf(), server: Server = usual, p: Project = project)
   vi.mocked(getInstance).mockResolvedValue({ policy: { review: {} } } as never)
   vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answerOf(req, review.result, server))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <AddReview project={p} analysis={review.analysis} result={review.result} />
     </QueryClientProvider>,
   )
+  return { ...view, client }
 }
 const before = (a: Element, b: Element) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 const seal = () => screen.getByRole("button", { name: /^Seal/ })
@@ -393,5 +394,76 @@ describe("AddReview", () => {
     expect(within(band).getByRole("link", { name: "Back to Check" })).toHaveAttribute("href", "/add?from=20261130T104200Z&project=web-portal")
     expect(within(band).queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument()
     expect(screen.getByText("Take xlsx out at Check.")).toBeInTheDocument()
+  })
+})
+
+describe("AddReview while the instance prepares its tools", () => {
+  const WAIT = "This instance is still preparing its tools"
+  // The body the export's own check writes while the start still prepares Trivy.
+  const preparing = () => new ProblemError(409, { type: "tools-missing", title: "tools not ready", status: 409, detail: "the start has not prepared every tool yet; missing lists what it waits for", missing: ["trivy"] })
+  const ready = reviewOf({ xlsx: false })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // The first answers given are tools-missing, the ones after them the usual check's.
+  function showPreparing(answers: number) {
+    let calls = 0
+    return show(ready, (req, result) => {
+      calls += 1
+      if (calls <= answers) throw preparing()
+      return usual(req, result)
+    })
+  }
+
+  it("titles the page with the tools still being prepared and keeps Seal disabled", async () => {
+    showPreparing(Infinity)
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once its tools are ready.")
+  })
+
+  it("never reads Ready to seal on a tools-missing answer", async () => {
+    const { client } = show(ready)
+    await screen.findByRole("heading", { level: 1, name: "Ready to seal" })
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    await client.invalidateQueries({ queryKey: ["review-check"] })
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(screen.queryByText("Ready to seal")).not.toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("asks the check again every 5 seconds while the tools are prepared", async () => {
+    showPreparing(Infinity)
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked + 1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked + 2)
+    expect(screen.getByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+  })
+
+  it("opens on the next answer once the tools are ready", async () => {
+    showPreparing(1)
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await screen.findByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(screen.queryByText("Follow their preparation on Home")).not.toBeInTheDocument()
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked)
+  })
+
+  it("offers Follow their preparation on Home", async () => {
+    showPreparing(Infinity)
+    expect(await screen.findByRole("link", { name: "Follow their preparation on Home" })).toHaveAttribute("href", "/")
   })
 })

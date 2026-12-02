@@ -20,6 +20,8 @@ const COLUMNS = ["critical", "high", "medium", "low"] as const
 const SHOWN = 15
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
+/** How often the page asks the check again while the instance prepares its tools. */
+const TOOLS_WAIT_MS = 5_000
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
@@ -37,6 +39,11 @@ function analysedWhen(createdAt: string, now = new Date()): string {
 function publisherOf(p: AddedPackage): string {
   if (p.publisher.state === "named") return p.publisher.name ?? "Not available"
   return p.publisher.state === "no-attestation" ? "No attestation" : "Not available"
+}
+
+/** Whether the check refused because the instance still prepares its tools. */
+function toolsMissing(error: unknown): error is ProblemError {
+  return error instanceof ProblemError && error.problem?.type === "tools-missing"
 }
 
 /** value once it has stayed the same for ms. */
@@ -87,6 +94,8 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
     placeholderData: keepPreviousData,
     staleTime: Infinity,
+    // The tools turn ready on their own, so the page asks again until the answer changes.
+    refetchInterval: (q) => (toolsMissing(q.state.error) ? TOOLS_WAIT_MS : false),
   })
   const answer = check.data
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
@@ -100,9 +109,10 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const groups = needGroups(answer?.needs ?? [])
   const refusals = answer?.refusals ?? []
   const named = added.map((p) => p.name)
-  const cause = check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
+  const waiting = toolsMissing(check.error) ? check.error : null
+  const cause = waiting ? "Opens once its tools are ready." : check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
   const count = refusals.length + groups.filter((g) => !g.covered).length
-  const title = !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
+  const title = waiting ? "This instance is still preparing its tools" : !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
 
   const go = (step: StepId) => {
     if (onNavigateStep) onNavigateStep(step)
@@ -166,6 +176,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           </>
         ) : null}
       </p>
+      {waiting ? <ProblemNotice status={waiting.status} problem={waiting.problem} className="mb-5" /> : null}
 
       {refusals.length + groups.length + (answer?.reasonProblems.length ?? 0) > 0 ? (
         <div data-add-needs className="mb-5 flex flex-col gap-4">

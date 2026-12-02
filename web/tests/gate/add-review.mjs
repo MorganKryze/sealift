@@ -125,6 +125,15 @@ const check = (add, { needs = [], refusals = [] } = {}) => (page) =>
     const peers = add.peers.filter((p) => kept(p.dependency))
     return route.fulfill({ json: { ready: refused.length === 0 && asked.every((n) => n.covered), needs: asked, refusals: refused, reasonProblems: [], signed: { added, moves: [], peers } } })
   })
+// The review-check route while the start still prepares Trivy, in the body the export's own check writes.
+const preparing = (page) =>
+  page.route((url) => url.pathname === `/api/projects/${ID}/analyses/${ANALYSIS}/review-check`, (route) =>
+    route.fulfill({
+      status: 409,
+      contentType: "application/problem+json",
+      body: JSON.stringify({ detail: "the start has not prepared every tool yet; missing lists what it waits for", missing: ["trivy"], status: 409, title: "tools not ready", type: "tools-missing" }),
+    }),
+  )
 const XLSX_NEED = { kind: "cve-without-fix", dependencies: ["xlsx"], version: "0.18.5", cves: ["CVE-2023-30533", "CVE-2024-22363"] }
 const XLSX_REFUSAL = { name: "xlsx", words: "review.cveWithoutFix is refuse: xlsx 0.18.5 keeps CVE-2023-30533 and CVE-2024-22363, which no version fixes, and cannot cross" }
 const WORST_NEEDS = [
@@ -170,6 +179,7 @@ export const states = [
   { path: PATH, name: "an add with a reason missing", before: xlsx, ready: "Opens once xlsx has a reason." },
   { path: PATH, name: "an add with Decide open on xlsx", before: xlsx, click: [button("Decide xlsx")], ready: "sheetjs" },
   { path: PATH, name: "an add refused by the instance", before: xlsxRefused, ready: "Opens once xlsx is out of the add." },
+  { path: PATH, name: "an add waiting for the tools", before: both(answer(projectOf({ name: "web-portal", analysis: doneAdd(XLSX_ADD) })), preparing), ready: "Opens once its tools are ready." },
   {
     path: PATH,
     name: "an add with 40 hidden and a peer conflict",

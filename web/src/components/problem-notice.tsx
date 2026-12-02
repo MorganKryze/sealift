@@ -47,7 +47,7 @@ export function ProblemNotice({ status, problem, className, children }: ProblemN
             <p className="text-muted">The server answered, but no detail reached the browser, which a proxy in front of sealift can cause. The sealift container's log names the cause.</p>
           ) : null}
           {problem?.type === "tools-missing" ? (
-            <Link to="/" className="mt-2 inline-block font-medium text-accent underline underline-offset-2">
+            <Link to="/" className="mt-1 inline-flex min-h-8 items-center font-medium text-accent underline underline-offset-2">
               Follow their preparation on Home
             </Link>
           ) : null}
