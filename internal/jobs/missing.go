@@ -1,17 +1,21 @@
 package jobs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
 )
 
@@ -210,4 +214,159 @@ func (r *run) findMissing(m npm.Manifest, output string) *Missing {
 	// belongs to an update.
 	missing.Offered = r.a.Add == nil && offered(*missing)
 	return missing
+}
+
+// ErrWithout reports a request to leave out dependencies the server will
+// not take.
+var ErrWithout = errors.New("jobs: cannot analyse without these dependencies")
+
+// AnalyseWithout queues an update of project that leaves out the
+// dependencies names, each found missing under an offer by the analysis
+// analysisID retries, or left out by it. Only names cross from the
+// request: the facts come from that analysis' record.
+func (s *Service) AnalyseWithout(projectID, analysisID string, names []string) (store.AnalysisInfo, error) {
+	if names == nil {
+		names = []string{}
+	}
+	return s.queueAnalysis(projectID, analysisID, names)
+}
+
+// withoutOf is the list an analysis retrying retried leaves out when asked
+// to leave out names: its own left-out list, and each name it found
+// missing under an offer, sorted by name.
+func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency, error) {
+	switch {
+	case len(names) == 0:
+		return nil, fmt.Errorf("%w: the request names at least one dependency", ErrWithout)
+	case len(names) > MaxWithout:
+		return nil, fmt.Errorf("%w: at most %d dependencies can be left out, the request names %d", ErrWithout, MaxWithout, len(names))
+	case retried.Add != nil:
+		return nil, fmt.Errorf("%w: analysis %s is an add, which goes back to Check", ErrWithout, retried.ID)
+	}
+	list, err := leftOut(retried)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]MissingDependency{}
+	for _, d := range list {
+		found[d.Name] = d
+	}
+	if retried.Failure != nil && retried.Failure.Missing != "" {
+		var m Missing
+		// The record's own offer is checked again: the server never takes
+		// a record's word for its bounds.
+		if json.Unmarshal([]byte(retried.Failure.Missing), &m) == nil && m.Offered && offered(m) {
+			for _, d := range m.Dependencies {
+				found[d.Name] = d
+			}
+		}
+	}
+	for _, name := range names {
+		if !npm.ValidName(name) {
+			return nil, fmt.Errorf("%w: the request holds a name npm refuses", ErrWithout)
+		}
+		d, ok := found[name]
+		if !ok {
+			return nil, fmt.Errorf("%w: analysis %s did not find %s missing", ErrWithout, retried.ID, name)
+		}
+		if !slices.ContainsFunc(list, func(w MissingDependency) bool { return w.Name == name }) {
+			list = append(list, d)
+		}
+	}
+	slices.SortFunc(list, func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
+	if len(list) > MaxWithout {
+		return nil, fmt.Errorf("%w: at most %d dependencies can be left out, with those analysis %s left out the request makes %d", ErrWithout, MaxWithout, retried.ID, len(list))
+	}
+	return list, checkWithout(list)
+}
+
+// leftOut reads the list an analysis left out from its without.json, nil
+// when it left none out.
+func leftOut(info store.AnalysisInfo) ([]MissingDependency, error) {
+	if len(info.Without) == 0 {
+		return nil, nil
+	}
+	var list []MissingDependency
+	if err := json.Unmarshal(info.Without, &list); err != nil {
+		return nil, fmt.Errorf("jobs: read the dependencies analysis %s left out: %w", info.ID, err)
+	}
+	if err := checkWithout(list); err != nil {
+		return nil, fmt.Errorf("jobs: read the dependencies analysis %s left out: %w", info.ID, err)
+	}
+	return list, nil
+}
+
+// checkWithout refuses a left-out list past its bounds or with an entry an
+// analysis could not have recorded.
+func checkWithout(list []MissingDependency) error {
+	if len(list) > MaxWithout {
+		return fmt.Errorf("%w: more than %d dependencies left out", ErrWithout, MaxWithout)
+	}
+	for _, d := range list {
+		if !npm.ValidName(d.Name) || !npm.IsExactVersion(d.Version) || len(d.Version) > maxMissingVersion ||
+			!d.Direct || d.Registry == "" || len(d.Registry) > maxRegistryHost || !printable(d.Registry) {
+			return fmt.Errorf("%w: a left-out entry is not a pin of the set with its registry", ErrWithout)
+		}
+	}
+	return nil
+}
+
+// withoutFor is the list a new analysis of project leaves out: names taken
+// against the analysis retry retries, or that analysis' own list on a
+// plain retry, or none for a new update.
+func (s *Service) withoutFor(project store.Project, retry string, names []string) ([]MissingDependency, error) {
+	if retry == "" {
+		if names != nil {
+			return nil, fmt.Errorf("%w: a request that leaves dependencies out names the analysis it retries", ErrWithout)
+		}
+		return nil, nil
+	}
+	info, err := s.store.AnalysisInfo(project.ID, retry)
+	if err != nil {
+		return nil, err
+	}
+	if names == nil {
+		return leftOut(info)
+	}
+	if project.Ecosystem == store.Pip {
+		return nil, fmt.Errorf("%w: only an npm project leaves a dependency out", ErrWithout)
+	}
+	list, err := withoutOf(info, names)
+	if err != nil {
+		return nil, err
+	}
+	size, err := setSize(s.store, project)
+	if err != nil {
+		return nil, err
+	}
+	if 2*len(list) >= size {
+		return nil, fmt.Errorf("%w: %d left out must be fewer than half of the %d dependencies the set names", ErrWithout, len(list), size)
+	}
+	return list, nil
+}
+
+// setSize counts the dependencies the project's set names: its stored
+// package.json with what its adds brought.
+func setSize(st *store.Store, p store.Project) (int, error) {
+	raw, err := readAllRegular(filepath.Join(p.Dir, "package.json"))
+	if err != nil {
+		return 0, fmt.Errorf("jobs: read package.json: %w", err)
+	}
+	m, err := npm.ParseManifest(bytes.NewReader(raw))
+	if err != nil {
+		return 0, fmt.Errorf("jobs: parse package.json: %w", err)
+	}
+	set, err := projectPinsOf(st, p)
+	if err != nil {
+		return 0, err
+	}
+	return len(withVersions(m, set.Versions).Dependencies), nil
+}
+
+// dropWithout is m without the dependencies list names.
+func dropWithout(m npm.Manifest, list []MissingDependency) npm.Manifest {
+	m.Dependencies = slices.DeleteFunc(slices.Clone(m.Dependencies), func(d npm.Dependency) bool {
+		return slices.ContainsFunc(list, func(w MissingDependency) bool { return w.Name == d.Name })
+	})
+	return m
 }

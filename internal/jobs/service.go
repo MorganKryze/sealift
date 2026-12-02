@@ -129,8 +129,8 @@ type Service struct {
 	// afterNewDir, when set by a test, runs once a queued job has its
 	// directory and before the service tracks it.
 	afterNewDir func()
-	// beforeSubmit, when set by a test, runs as QueueAdd submits its job,
-	// with the pending directory.
+	// beforeSubmit, when set by a test, runs as QueueAdd or queueAnalysis
+	// submits its job, with the pending directory.
 	beforeSubmit func(dir string)
 	// afterFinalize, when set by a test, runs once a job's directory is
 	// committed and the job is no longer tracked, with its store id.
@@ -180,16 +180,20 @@ func (s *Service) SetPip(uv runner.Uv, index *pip.Client) {
 // committing that directory, on every path including failure and
 // cancellation.
 func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, "")
+	return s.queueAnalysis(projectID, "", nil)
 }
 
 // RetryAnalysis queues the analysis analysisID of project again: its add,
-// moves included, when it is an add that stopped, an update otherwise.
+// moves included, when it is an add that stopped, an update otherwise,
+// leaving out what that update left out.
 func (s *Service) RetryAnalysis(projectID, analysisID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, analysisID)
+	return s.queueAnalysis(projectID, analysisID, nil)
 }
 
-func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, error) {
+// queueAnalysis queues an update of project, or the analysis retry names
+// again. names, when not nil, are the dependencies the update leaves out
+// (see AnalyseWithout).
+func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.AnalysisInfo, error) {
 	unlock := s.lockProject(projectID)
 	defer unlock()
 	s.queueing.RLock()
@@ -205,7 +209,7 @@ func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, er
 	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
 		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
 	}
-	if retry != "" {
+	if retry != "" && names == nil {
 		add, err := s.stoppedAdd(projectID, retry)
 		if err != nil {
 			return store.AnalysisInfo{}, err
@@ -213,6 +217,18 @@ func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, er
 		if add != nil {
 			return s.queueAddLocked(project, *add)
 		}
+	}
+	if names != nil {
+		s.mu.Lock()
+		_, busy := s.byProjectID[projectID]
+		s.mu.Unlock()
+		if busy {
+			return store.AnalysisInfo{}, fmt.Errorf("%w: wait for its analysis or export to end", store.ErrBusy)
+		}
+	}
+	without, err := s.withoutFor(project, retry, names)
+	if err != nil {
+		return store.AnalysisInfo{}, err
 	}
 
 	pending, err := s.store.NewDir("analyses", projectID)
@@ -233,6 +249,14 @@ func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, er
 		_ = pending.Discard()
 		return store.AnalysisInfo{}, err
 	}
+	// Written whole before the job can start, so a retry or a restart
+	// finds the same list.
+	if len(without) > 0 {
+		if err := s.store.WriteJSON(filepath.Join(pending.Path(), "without.json"), without); err != nil {
+			_ = pending.Discard()
+			return store.AnalysisInfo{}, fmt.Errorf("jobs: write without.json: %w", err)
+		}
+	}
 
 	var job Job = &Analysis{
 		Store:    s.store,
@@ -245,6 +269,7 @@ func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, er
 		Review:   s.Review,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
+		Without:  without,
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{
@@ -258,6 +283,9 @@ func (s *Service) queueAnalysis(projectID, retry string) (store.AnalysisInfo, er
 			Dir:      pending.Path(),
 			ID:       pending.ID(),
 		}
+	}
+	if s.beforeSubmit != nil {
+		s.beforeSubmit(pending.Path())
 	}
 	// Registered before the worker can start the job: tracking it after
 	// Submit returns races a job that has already finished, and the

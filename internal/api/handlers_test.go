@@ -3456,6 +3456,11 @@ func TestReadsA090FailedAnalysisWithItsCauseAsBefore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "without.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("without.json appeared on a read: %v", err)
 	}
+	// An analysis that leaves nothing out writes the keys 0.9.0 wrote.
+	written, err := json.Marshal(jobs.Result{})
+	if err != nil || bytes.Contains(written, []byte(`"without"`)) {
+		t.Errorf("a result with nothing left out reads %s, want no without key", written)
+	}
 }
 
 func TestMissingKeepsTheContractsVersion1(t *testing.T) {
@@ -3471,5 +3476,92 @@ func TestMissingKeepsTheContractsVersion1(t *testing.T) {
 		if !strings.Contains(spec, schema) {
 			t.Errorf("api/openapi.yaml has no %s", strings.TrimSpace(schema))
 		}
+	}
+}
+
+// postWithout posts a queue request with body to the project's analyses,
+// retrying retry when it is not empty.
+func postWithout(t *testing.T, srv *httptest.Server, projectID, retry, body string) (int, map[string]any) {
+	t.Helper()
+	url := fmt.Sprintf("%s/api/projects/%s/analyses", srv.URL, projectID)
+	if retry != "" {
+		url += "?retry=" + retry
+	}
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	return resp.StatusCode, got
+}
+
+func newWithoutProject(t *testing.T, h *Handlers) store.Project {
+	t.Helper()
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", missingXlsxRecord)
+	return p
+}
+
+func TestQueuesAnAnalysisWithoutTheNamedDependencies(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["xlsx"]}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("status = %d (%v), want 202", status, body)
+	}
+	id, _ := body["id"].(string)
+	waitForTerminalState(t, h, p.ID, "analysis", id)
+	info, err := h.Store.AnalysisInfo(p.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var without []jobs.MissingDependency
+	if err := json.Unmarshal(info.Without, &without); err != nil || len(without) != 1 || without[0].Name != "xlsx" || without[0].Registry != "registry.npmjs.org" {
+		t.Errorf("without.json = %s (%v), want xlsx with its registry", info.Without, err)
+	}
+}
+
+func TestAnswers400WithTheCauseForANameTheRetriedAnalysisDidNotRecord(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["react"]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "did not find react missing") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+func TestAnswers400ForABodyWithoutRetry(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "", `{"without":["xlsx"]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "names the analysis it retries") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+func TestAnswers409WhileTheProjectIsBusy(t *testing.T) {
+	q := jobs.NewQueue(nil)
+	h := newTestHandlers(t, q)
+	t.Cleanup(q.Close)
+	srv := httptest.NewServer(Routes(h, testStatic()))
+	t.Cleanup(srv.Close)
+	hold := holdJob{started: make(chan struct{}), release: make(chan struct{})}
+	if _, err := q.Submit(hold); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-hold.started
+	defer close(hold.release)
+	p := newWithoutProject(t, h)
+	if _, err := h.Service.QueueAnalysis(p.ID); err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["xlsx"]}`)
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d (%v), want 409", status, body)
 	}
 }

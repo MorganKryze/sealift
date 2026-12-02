@@ -399,6 +399,9 @@ type AnalysisResult struct {
 	// Target The system a resolution or an export is prepared for
 	Target   Target   `json:"target"`
 	Warnings []string `json:"warnings"`
+
+	// Without The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out.
+	Without *[]MissingDependency `json:"without,omitempty"`
 }
 
 // Brand The name and the marks the interface shows.
@@ -1064,6 +1067,11 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
+// QueueAnalysisRequest The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names.
+type QueueAnalysisRequest struct {
+	Without []string `json:"without"`
+}
+
 // Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
@@ -1259,6 +1267,9 @@ type LookupPackageJSONRequestBody = LookupRequest
 
 // CreateProjectMultipartRequestBody defines body for CreateProject for multipart/form-data ContentType.
 type CreateProjectMultipartRequestBody CreateProjectMultipartBody
+
+// QueueAnalysisJSONRequestBody defines body for QueueAnalysis for application/json ContentType.
+type QueueAnalysisJSONRequestBody = QueueAnalysisRequest
 
 // QueueExportJSONRequestBody defines body for QueueExport for application/json ContentType.
 type QueueExportJSONRequestBody = ExportRequest
@@ -2721,6 +2732,7 @@ func (response GetProjectdefaultApplicationProblemPlusJSONResponse) VisitGetProj
 type QueueAnalysisRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 	Params    QueueAnalysisParams
+	Body      *QueueAnalysisJSONRequestBody
 }
 
 type QueueAnalysisResponseObject interface {
@@ -3671,6 +3683,16 @@ func (sh *strictHandler) QueueAnalysis(w http.ResponseWriter, r *http.Request, p
 
 	request.ProjectId = projectId
 	request.Params = params
+
+	var body QueueAnalysisJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.QueueAnalysis(ctx, request.(QueueAnalysisRequestObject))

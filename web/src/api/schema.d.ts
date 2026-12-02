@@ -117,7 +117,7 @@ export interface paths {
         put?: never;
         /**
          * Queue an analysis for the project
-         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise.
+         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise. A retried update leaves out the dependencies the retried analysis left out. A body naming dependencies to leave out needs `retry`, and takes only the dependencies the retried analysis found missing under an offer or left out itself.
          */
         post: operations["queueAnalysis"];
         delete?: never;
@@ -830,6 +830,10 @@ export interface components {
             message: string;
             missing?: components["schemas"]["Missing"];
         };
+        /** @description The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. */
+        QueueAnalysisRequest: {
+            without: string[];
+        };
         /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. */
         Missing: {
             /** @description Sorted by name, at most 50. */
@@ -929,6 +933,8 @@ export interface components {
             warnings: string[];
             /** @description The groups of dependencies whose jumps must move together, sorted by name. Absent from an analysis written before families existed. */
             families?: components["schemas"]["Family"][];
+            /** @description The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
+            without?: components["schemas"]["MissingDependency"][];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1446,7 +1452,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["QueueAnalysisRequest"];
+            };
+        };
         responses: {
             /** @description Analysis queued */
             202: {

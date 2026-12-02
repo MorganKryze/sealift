@@ -2,9 +2,11 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -514,4 +516,294 @@ func newMissingRun(t *testing.T, a *Analysis) *run {
 
 func equalMissing(a, b Missing) bool {
 	return a.Count == b.Count && a.Direct == b.Direct && a.Offered == b.Offered && slices.Equal(a.Dependencies, b.Dependencies)
+}
+
+var xlsxLeftOut = []MissingDependency{{Name: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Direct: true}}
+
+func TestResolvesAndScansTheSetWithoutTheLeftOutDependency(t *testing.T) {
+	st, proj, pending := newAnalysisProject(t, manifestOf("xlsx@0.20.3", "react@18.2.0", "lodash@4.17.21"))
+	reg := &countingRegistry{docs: map[string]string{"react": packumentOf("react", "18.2.0"), "lodash": packumentOf("lodash", "4.17.21")}}
+	srv := reg.serve(t)
+	pnpm := &outputPnpm{output: pnpm10NoVersion, failing: []string{"xlsx"}}
+	trivy := &fakeTrivy{db: map[string][]fakeFinding{}}
+	a := &Analysis{
+		Store: st, Tools: newTestToolsManager(t, st), Pnpm: pnpm, Trivy: trivy,
+		Registry: &npm.Client{Registry: srv.URL, Attempts: 1},
+		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: xlsxLeftOut,
+	}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v, want the set without xlsx resolved", err)
+	}
+	if len(pnpm.manifests) == 0 {
+		t.Fatal("pnpm never ran")
+	}
+	for _, m := range pnpm.manifests {
+		if strings.Contains(m, "xlsx") {
+			t.Errorf("pnpm read %s, want no xlsx", m)
+		}
+	}
+	var result Result
+	if err := st.ReadJSON(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "ranking.json"), &result); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range result.Dependencies {
+		names = append(names, d.Name)
+	}
+	if slices.Sort(names); !slices.Equal(names, []string{"lodash", "react"}) {
+		t.Errorf("ranked %v, want lodash and react", names)
+	}
+	if slices.Contains(reg.paths, "xlsx") {
+		t.Errorf("registry asked for xlsx: %v", reg.paths)
+	}
+}
+
+func TestRecordsEachLeftOutDependencyWithItsHost(t *testing.T) {
+	st, proj, pending := newAnalysisProject(t, manifestOf("xlsx@0.20.3", "left-padd@1.3.0", "react@18.2.0", "lodash@4.17.21", "zod@3.23.8"))
+	without := []MissingDependency{
+		{Name: "left-padd", Version: "1.3.0", Registry: "nexus.example:8443", Unknown: true, Direct: true},
+		{Name: "xlsx", Version: "0.20.3", Registry: "nexus.example:8443", Direct: true},
+	}
+	a := &Analysis{
+		Store: st, Tools: newTestToolsManager(t, st), Pnpm: &fakePnpm{}, Trivy: &fakeTrivy{db: map[string][]fakeFinding{}},
+		Registry: &npm.Client{Registry: registryServer(t, nil).URL, Attempts: 1},
+		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: without,
+	}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var result Result
+	if err := st.ReadJSON(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "ranking.json"), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.Without, without) {
+		t.Errorf("Without = %+v, want %+v", result.Without, without)
+	}
+}
+
+// missingFixture is a project of five dependencies whose earlier analysis
+// stopped on xlsx, which the registry lacks.
+type missingFixture struct {
+	svc     *Service
+	st      *store.Store
+	project store.Project
+	failed  string // the analysis that stopped on xlsx
+}
+
+const missingProject = `{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21","zod":"3.23.8","dayjs":"1.11.13"}}`
+
+func newMissingFixture(t *testing.T) missingFixture {
+	t.Helper()
+	svc, st := newTestService(t)
+	p, err := st.CreateProject("shop", []byte(missingProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := missingFixture{svc: svc, st: st, project: p, failed: "20261201T100000Z"}
+	f.writeAnalysis(t, f.failed, "failed", `{"dependencies":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":5,"offered":true}`, "")
+	return f
+}
+
+// writeAnalysis writes an ended analysis as the store keeps it: missing
+// goes to status.json, without to without.json, each when not empty.
+func (f missingFixture) writeAnalysis(t *testing.T, id, state, missing, without string) {
+	t.Helper()
+	dir := filepath.Join(f.project.Dir, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	status := `{"state":"` + state + `","steps":[{"name":"resolve-project","state":"` + state + `","error":"resolve project: pnpm install: exit status 1"}]`
+	if missing != "" {
+		status += `,"missing":` + missing
+	}
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(status+"}"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if without != "" {
+		if err := os.WriteFile(filepath.Join(dir, "without.json"), []byte(without), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// submitted records the left-out list each queued analysis holds as it is
+// submitted, read from its pending directory.
+func (f missingFixture) submitted(t *testing.T) *[][]MissingDependency {
+	t.Helper()
+	var got [][]MissingDependency
+	f.svc.beforeSubmit = func(dir string) {
+		raw, err := os.ReadFile(filepath.Join(dir, "without.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			got = append(got, nil)
+			return
+		}
+		var list []MissingDependency
+		if err != nil || json.Unmarshal(raw, &list) != nil {
+			t.Errorf("without.json unreadable at submit: %v", err)
+		}
+		got = append(got, list)
+	}
+	return &got
+}
+
+func (f missingFixture) analyses(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.project.Dir, "analyses"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range entries {
+		ids = append(ids, e.Name())
+	}
+	return ids
+}
+
+func TestRefusesToLeaveOutADependencyTheRetriedAnalysisDidNotFindMissing(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "failed", `{"dependencies":[{"name":"zod","version":"3.23.8","registry":"registry.npmjs.org","direct":true},{"name":"react","version":"18.2.0","registry":"registry.npmjs.org","direct":true},{"name":"dayjs","version":"1.11.13","registry":"registry.npmjs.org","direct":true}],"count":3,"direct":5,"offered":true}`, "")
+	f.writeAnalysis(t, "20261201T120000Z", "failed", `{"dependencies":[{"name":"left-pad","version":"^9.0.0","registry":"registry.npmjs.org","direct":false,"askedBy":"pad-all@1.0.0"}],"count":1,"direct":5,"offered":false}`, "")
+	before := f.analyses(t)
+	cases := []struct {
+		name, retry string
+		names       []string
+		cause       string
+	}{
+		{"a name the record does not hold", f.failed, []string{"react"}, "did not find react missing"},
+		{"a name npm refuses", f.failed, []string{"../x"}, "a name npm refuses"},
+		{"a record claiming an offer past half the set", "20261201T110000Z", []string{"zod"}, "did not find zod missing"},
+		{"a dependency of a dependency", "20261201T120000Z", []string{"left-pad"}, "did not find left-pad missing"},
+		{"no retried analysis", "", []string{"xlsx"}, "names the analysis it retries"},
+		{"no name", f.failed, []string{}, "names at least one dependency"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := f.svc.AnalyseWithout(f.project.ID, c.retry, c.names)
+			if !errors.Is(err, ErrWithout) || !strings.Contains(err.Error(), c.cause) {
+				t.Errorf("err = %v, want %q", err, c.cause)
+			}
+		})
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusals, want %v: nothing queued", after, before)
+	}
+}
+
+func TestRefusesMoreThan10OrHalfTheSetWithTheCause(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "failed",
+		`{"dependencies":[{"name":"zod","version":"3.23.8","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":5,"offered":true}`,
+		`[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true},{"name":"dayjs","version":"1.11.13","registry":"registry.npmjs.org","direct":true}]`)
+	var eleven []string
+	for i := range 11 {
+		eleven = append(eleven, fmt.Sprintf("dep-%d", i))
+	}
+	before := f.analyses(t)
+	for name, c := range map[string]struct {
+		retry string
+		names []string
+		cause string
+	}{
+		"eleven names":                        {f.failed, eleven, "at most 10 dependencies can be left out"},
+		"three of five with the earlier ones": {"20261201T110000Z", []string{"zod"}, "fewer than half of the 5 dependencies the set names"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.svc.AnalyseWithout(f.project.ID, c.retry, c.names)
+			if !errors.Is(err, ErrWithout) || !strings.Contains(err.Error(), c.cause) {
+				t.Errorf("err = %v, want %q", err, c.cause)
+			}
+		})
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusals, want %v", after, before)
+	}
+}
+
+func TestWritesTheLeftOutListWholeBeforeTheJobStarts(t *testing.T) {
+	f := newMissingFixture(t)
+	got := f.submitted(t)
+	info, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if len(*got) != 1 || !slices.Equal((*got)[0], xlsxLeftOut) {
+		t.Fatalf("without.json at submit = %+v, want %+v", *got, xlsxLeftOut)
+	}
+	ended, err := f.st.AnalysisInfo(f.project.ID, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []MissingDependency
+	if err := json.Unmarshal(ended.Without, &kept); err != nil || !slices.Equal(kept, xlsxLeftOut) {
+		t.Errorf("kept without.json = %s (%v), want xlsx", ended.Without, err)
+	}
+}
+
+func TestKeepsTheProjectsStoredFilesByteForByte(t *testing.T) {
+	f := newMissingFixture(t)
+	hashes := func() map[string]string {
+		out := map[string]string{}
+		err := filepath.WalkDir(f.project.Dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(f.project.Dir, path)
+			if d.IsDir() && (rel == "analyses" || rel == "exports") {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() {
+				data, rerr := os.ReadFile(path)
+				if rerr != nil {
+					return rerr
+				}
+				out[rel] = fmt.Sprintf("%x", sha256.Sum256(data))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := hashes()
+	info, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if after := hashes(); !maps.Equal(before, after) {
+		t.Errorf("the project's files changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if _, ok := before["package.json"]; !ok {
+		t.Fatal("the walk missed package.json")
+	}
+}
+
+func TestRetriesAnAnalysisWithTheSameDependenciesLeftOut(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "cancelled", "", `[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	got := f.submitted(t)
+	info, err := f.svc.RetryAnalysis(f.project.ID, "20261201T110000Z")
+	if err != nil {
+		t.Fatalf("RetryAnalysis: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if len(*got) != 1 || !slices.Equal((*got)[0], xlsxLeftOut) {
+		t.Fatalf("without.json at submit = %+v, want %+v", *got, xlsxLeftOut)
+	}
+}
+
+func TestStartsAnUpdateFromNewFilesWithNoneLeftOut(t *testing.T) {
+	f := newMissingFixture(t)
+	f.writeAnalysis(t, "20261201T110000Z", "failed", "", `[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	got := f.submitted(t)
+	info, err := f.svc.QueueAnalysis(f.project.ID)
+	if err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if len(*got) != 1 || (*got)[0] != nil {
+		t.Fatalf("without.json at submit = %+v, want none", *got)
+	}
 }

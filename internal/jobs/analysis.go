@@ -33,6 +33,9 @@ type Analysis struct {
 	Dir      string // the pending analyses/<id> directory
 	ID       string
 	Add      *Add // the add this analysis takes; nil for an update
+	// Without lists the dependencies of the set this update leaves out,
+	// as without.json holds them; nil when it leaves none out.
+	Without []MissingDependency
 
 	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 
@@ -50,6 +53,7 @@ type Result struct {
 	Families     []Family            `json:"families"`             // sorted by name; a result without the key predates families
 	Advisories   map[string]Advisory `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Add          *AddResult          `json:"add,omitempty"`        // an add's; absent for an update and before adds
+	Without      []MissingDependency `json:"without,omitempty"`    // the dependencies left out; absent when none, and before sealift could leave one out
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -393,7 +397,7 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 		// contract marks both required arrays, and a client that trusts it
 		// must never see null for an analysis that simply found nothing to
 		// report.
-		result: &Result{Target: a.Project.Target, Dependencies: []DependencyResult{}, Warnings: []string{}},
+		result: &Result{Target: a.Project.Target, Dependencies: []DependencyResult{}, Warnings: []string{}, Without: a.Without},
 	}
 
 	trivyVersion, trivyDBDate := "", time.Time{}

@@ -35,6 +35,9 @@ func (r *run) stepValidate() (npm.Manifest, error) {
 				return serr
 			}
 			m.Dependencies = withVersions(m, set.Versions).Dependencies
+			// What the update leaves out leaves every resolve; the stored
+			// file and the set stay as they are.
+			m = dropWithout(m, r.a.Without)
 			for _, w := range set.warnings() {
 				r.warn(w)
 			}
