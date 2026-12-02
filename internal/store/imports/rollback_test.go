@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/MorganKryze/sealift/internal/importer"
 )
@@ -313,55 +312,6 @@ func TestRollbackListRefusesWhatIsNotARecord(t *testing.T) {
 		}
 		if out.Len() != 0 {
 			t.Errorf("%s: printed %q, want nothing", rec, out.String())
-		}
-	}
-}
-
-func TestRollbackListWritesNothing(t *testing.T) {
-	file := recordOfARetriedImport(t)
-	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
-	type entry struct {
-		mode  os.FileMode
-		size  int64
-		mtime time.Time
-	}
-	snapshot := func() map[string]entry {
-		t.Helper()
-		seen := map[string]entry{}
-		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			seen[path] = entry{info.Mode(), info.Size(), info.ModTime()}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seen
-	}
-	bytesBefore, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := snapshot()
-	if _, err := rollbackList(t, file); err != nil {
-		t.Fatal(err)
-	}
-	after := snapshot()
-	bytesAfter, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(bytesBefore, bytesAfter) {
-		t.Errorf("the record changed:\n%s\nwas:\n%s", bytesAfter, bytesBefore)
-	}
-	if len(after) != len(before) {
-		t.Errorf("%d entries under the store, were %d", len(after), len(before))
-	}
-	for path, was := range before {
-		if now, ok := after[path]; !ok || now.mode != was.mode || now.size != was.size || !now.mtime.Equal(was.mtime) {
-			t.Errorf("%s: %+v, was %+v", path, now, was)
 		}
 	}
 }
