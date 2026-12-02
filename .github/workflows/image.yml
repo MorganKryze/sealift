@@ -18,17 +18,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: build for the runner's own architecture
+      - name: build the exporter for the runner's own architecture
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
           tags: sealift:smoke-test
+      - name: build the importer for the runner's own architecture
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: importer
+          load: true
+          tags: sealift-import:smoke-test
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
-      # Blocks the build and the publish when the image carries a fixable
+      # Blocks the build and the publish when an image carries a fixable
       # high or critical vulnerability.
-      - name: scan the image
+      - name: scan the exporter
         run: trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress sealift:smoke-test
+      - name: scan the importer
+        run: trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress sealift-import:smoke-test
       - name: healthz, volume permissions, cap_setuid and cap_setgid
         env:
           # Lifts the anonymous rate limit on the pinned Trivy release's
@@ -47,6 +56,8 @@ jobs:
           docker exec sealift-smoke sh -c 'test -d "$HOME"'
           docker rm -f sealift-smoke
           docker volume rm sealift-smoke-data
+      - name: what each image holds, its user, and its refusal of the other's roles
+        run: sh scripts/image-check.sh sealift:smoke-test sealift-import:smoke-test
 
   build:
     name: build (${{ matrix.arch }}, native)
@@ -83,7 +94,7 @@ jobs:
           else
             echo "value=dev" >> "$GITHUB_OUTPUT"
           fi
-      - name: build for this runner's own architecture, and push on main or a release tag
+      - name: build the exporter for this runner's own architecture, and push on main or a release tag
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -93,6 +104,16 @@ jobs:
           # same commit run side by side, and a shared name let the dev build
           # land under the release manifest.
           tags: ghcr.io/morgankryze/sealift:${{ github.sha }}-${{ steps.version.outputs.value }}-${{ matrix.arch }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+      - name: build the importer for this runner's own architecture, and push on main or a release tag
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: importer
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/morgankryze/sealift-import:${{ github.sha }}-${{ steps.version.outputs.value }}-${{ matrix.arch }}
           build-args: |
             VERSION=${{ steps.version.outputs.value }}
 
@@ -105,27 +126,42 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: create one manifest from the two native builds
+      - name: create one manifest per image from its two native builds
         env:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: |
           stamp=dev
-          tags=(-t "ghcr.io/morgankryze/sealift:$SHA")
+          exporter=(-t "ghcr.io/morgankryze/sealift:$SHA")
+          importer=(-t "ghcr.io/morgankryze/sealift-import:$SHA")
           if [[ "$REF" == refs/tags/v* ]]; then
             stamp="${REF#refs/tags/}"
             version="${REF#refs/tags/v}"
-            tags+=(-t "ghcr.io/morgankryze/sealift:$version" -t "ghcr.io/morgankryze/sealift:latest")
+            exporter+=(-t "ghcr.io/morgankryze/sealift:$version")
+            importer+=(-t "ghcr.io/morgankryze/sealift-import:$version")
+            # A rerun of an older tag would otherwise move latest back to it.
+            highest=$(git tag --list 'v*' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+            if [[ "$stamp" == "$highest" ]]; then
+              exporter+=(-t "ghcr.io/morgankryze/sealift:latest")
+              importer+=(-t "ghcr.io/morgankryze/sealift-import:latest")
+            fi
           fi
-          docker buildx imagetools create "${tags[@]}" \
+          docker buildx imagetools create "${exporter[@]}" \
             "ghcr.io/morgankryze/sealift:$SHA-$stamp-amd64" \
             "ghcr.io/morgankryze/sealift:$SHA-$stamp-arm64"
+          docker buildx imagetools create "${importer[@]}" \
+            "ghcr.io/morgankryze/sealift-import:$SHA-$stamp-amd64" \
+            "ghcr.io/morgankryze/sealift-import:$SHA-$stamp-arm64"
 
   check-version:
     name: check the published version (${{ matrix.arch }}, native)
@@ -142,19 +178,23 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - name: pull the release image and compare its binary's version with the tag
+      - name: pull both release images and compare each binary's version with the tag
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          image="ghcr.io/morgankryze/sealift:${GITHUB_REF_NAME#v}"
-          docker pull --quiet --platform "linux/$ARCH" "$image"
-          got=$(docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/sealift "$image" version)
-          if [[ "$got" != "$GITHUB_REF_NAME" ]]; then
-            echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"
-            exit 1
-          fi
-          echo "linux/$ARCH reports $got"
+          check() {
+            image="ghcr.io/morgankryze/$1:${GITHUB_REF_NAME#v}"
+            docker pull --quiet --platform "linux/$ARCH" "$image"
+            got=$(docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/sealift "$image" version)
+            if [[ "$got" != "$GITHUB_REF_NAME" ]]; then
+              echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"
+              exit 1
+            fi
+            echo "$image on linux/$ARCH reports $got"
+          }
+          check sealift
+          check sealift-import
 
   chart:
     name: publish the chart
@@ -171,7 +211,7 @@ jobs:
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
           version: v4.3.1
-      - name: package the chart and push it next to the image
+      - name: package the chart and push it next to the images
         env:
           ACTOR: ${{ github.actor }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}

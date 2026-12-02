@@ -162,7 +162,7 @@ A screenshot alone proves only that something rendered.
 
 ### The import screens
 
-The import screens (`web/src/import/` and `web/src/components/import/`) are served by `sealift import-server`, so a local server does not exercise them: the gateway, the signed-in user and MinIO are part of what they show. Check them on the lab (`lab/README.md`) with `SEALIFT_IMAGE=sealift:dev`, signed in through http://localhost:18440, and read the screen's words, not only its look:
+The import screens (`web/src/import/` and `web/src/components/import/`) are served by `sealift import-server`, so a local server does not exercise them: the gateway, the signed-in user and MinIO are part of what they show. Check them on the lab (`lab/README.md`) with `SEALIFT_IMPORT_IMAGE=sealift-import:dev`, which the lab's import services read, signed in through http://localhost:18440, and read the screen's words, not only its look:
 
 - Records written by an older release still read: the old `import-data` volume shows `Not recorded` and the general next action.
 - A wrong expected sha256 ends `Refused` with both digests, and starting again is allowed.

@@ -32,11 +32,18 @@ import (
 )
 
 func main() {
+	if message, refused := refusal(imageRole, os.Args[1:]); refused {
+		fmt.Fprintln(os.Stderr, message)
+		os.Exit(2)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		os.Exit(runVersion(os.Stdout))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "signing-key" {
 		os.Exit(runSigningKey(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "rollback-list" {
+		os.Exit(runRollbackList(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	// The subcommand is chosen before flag.Parse, so `sealift -addr ...` is unchanged.
 	switch name, rest := subcommand(os.Args[1:]); name {

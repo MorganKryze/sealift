@@ -6,6 +6,21 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The image `ghcr.io/morgankryze/sealift-import` runs `sealift import`, `sealift import-server` and `sealift rollback-list` for the air-gapped side. It holds one binary with no capability on Debian 12 slim, with no Node and no Python, at 153 MB against the exporter's 419 MB on amd64. [Deployment](docs/deployment.md#the-images) describes both images.
+- `sealift rollback-list <import.json>` lists what one import published, what it may have published and what it never uploaded, from the importer. [The runbook](docs/runbook.md#the-rollback-list) runs it in the pod.
+
+### Changed
+
+- The import roles leave `ghcr.io/morgankryze/sealift`, which now runs the collection role only. This is a breaking change for import deployments: they change their image name to `ghcr.io/morgankryze/sealift-import` and nothing else. A deployment that bumps only its tag stops at start with `sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import`. [Deployment](docs/deployment.md#from-090) gives the steps.
+- The chart's default image is `ghcr.io/morgankryze/sealift-import`.
+- The chart's network policy check prints a resolve line, then a connect line, and runs from the importer without Node.
+
+### Removed
+
+- The chart's `files/published.mjs`. `sealift rollback-list` replaces it.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added
