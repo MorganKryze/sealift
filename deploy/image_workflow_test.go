@@ -1,25 +1,35 @@
 package deploy
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
+// The types below declare every key the workflow uses: the workflow is
+// decoded strictly, so a key they do not declare fails every test.
 type workflowStep struct {
-	Name string
-	ID   string
-	Uses string
-	With map[string]any
-	Env  map[string]string
-	Run  string
+	Name            string
+	ID              string
+	If              string
+	Uses            string
+	With            map[string]any
+	Env             map[string]string
+	Run             string
+	ContinueOnError any `yaml:"continue-on-error"`
 }
 
 type workflowJob struct {
 	Name        string
+	RunsOn      string `yaml:"runs-on"`
 	Needs       any
 	If          string
 	Permissions map[string]string
@@ -28,10 +38,13 @@ type workflowJob struct {
 			Include []map[string]string
 		}
 	}
-	Steps []workflowStep
+	Steps           []workflowStep
+	ContinueOnError any `yaml:"continue-on-error"`
 }
 
 type workflow struct {
+	Name        string
+	On          map[string]any `yaml:"on"`
 	Permissions map[string]string
 	Jobs        map[string]workflowJob
 }
@@ -54,8 +67,17 @@ const (
 
 func imageWorkflow(t *testing.T) workflow {
 	t.Helper()
+	const path = "../.github/workflows/image.yml"
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	d.KnownFields(true)
 	var w workflow
-	load(t, "../.github/workflows/image.yml", &w)
+	if err := d.Decode(&w); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
 	return w
 }
 
@@ -464,6 +486,83 @@ func TestImageWorkflowPinsActionsAndCredentials(t *testing.T) {
 			}
 			if strings.Contains(s.Run, "secrets.") {
 				t.Errorf("%s: %q reads a secret on its command line", name, s.Name)
+			}
+		}
+	}
+}
+
+func TestImageWorkflowRunsOnMainTagsAndPullRequests(t *testing.T) {
+	want := map[string]any{
+		"push":         map[string]any{"branches": []any{"main"}, "tags": []any{"v*"}},
+		"pull_request": nil,
+	}
+	if got := imageWorkflow(t).On; !reflect.DeepEqual(got, want) {
+		t.Errorf("on = %v, want %v", got, want)
+	}
+}
+
+func TestImageWorkflowGrantsEachJobItsOwnPermissions(t *testing.T) {
+	publish := map[string]string{"contents": "read", "packages": "write"}
+	want := map[string]map[string]string{
+		"smoke-test":     nil,
+		"build":          publish,
+		"merge-manifest": publish,
+		"check-version":  {"contents": "read"},
+		"chart":          publish,
+	}
+	for name, j := range imageWorkflow(t).Jobs {
+		if perms, ok := want[name]; !ok || !maps.Equal(j.Permissions, perms) {
+			t.Errorf("%s: permissions = %v, want %v", name, j.Permissions, perms)
+		}
+	}
+}
+
+// The scans, the image check and the version check block the release only
+// while nothing can skip them or let them fail.
+func TestImageWorkflowNeverSkipsAChecksFailure(t *testing.T) {
+	w := imageWorkflow(t)
+	for name, j := range w.Jobs {
+		if j.ContinueOnError != nil {
+			t.Errorf("%s: continue-on-error = %v", name, j.ContinueOnError)
+		}
+		for _, s := range j.Steps {
+			if s.ContinueOnError != nil {
+				t.Errorf("%s: %q: continue-on-error = %v", name, s.Name, s.ContinueOnError)
+			}
+		}
+	}
+	if got := job(t, w, "smoke-test").If; got != "" {
+		t.Errorf("smoke-test: if = %q, want none", got)
+	}
+	checks := 0
+	for _, name := range []string{"smoke-test", "check-version"} {
+		j := job(t, w, name)
+		for _, s := range j.Steps {
+			if name == "smoke-test" && !strings.Contains(s.Run, "trivy image") && !strings.Contains(s.Run, "scripts/image-check.sh") {
+				continue
+			}
+			checks++
+			if s.If != "" {
+				t.Errorf("%s: %q: if = %q, want none", name, s.Name, s.If)
+			}
+		}
+	}
+	if checks != 4 {
+		t.Errorf("found %d check steps, want 2 scans, the image check and the version check", checks)
+	}
+}
+
+func TestImageWorkflowPassesASecretToTheLoginOnly(t *testing.T) {
+	for name, j := range imageWorkflow(t).Jobs {
+		for _, s := range j.Steps {
+			for key, v := range s.With {
+				login := strings.HasPrefix(s.Uses, "docker/login-action@") && key == "password"
+				if strings.Contains(fmt.Sprint(v), "secrets.") && !login {
+					t.Errorf("%s: %s: with.%s reads a secret", name, s.Uses, key)
+				}
+				if login && v != "${{ secrets.GITHUB_TOKEN }}" {
+					t.Errorf("%s: login password = %v, want the job's GITHUB_TOKEN", name, v)
+				}
 			}
 		}
 	}
