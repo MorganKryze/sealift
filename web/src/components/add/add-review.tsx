@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCir
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReviewCheck } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
 import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
@@ -84,9 +84,9 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const noBefore = alone || pip
 
   // The last answer stays until the next one comes, so the needs it lists shape the next request.
-  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
+  const [lastAnswer, setLastAnswer] = useState<ReviewCheck>()
   // The reasons sent are those recorded for the needs the last answer listed, so none covers nothing.
-  const request: ExportRequest = { selection: addSelection(result, removed), includeProject: false, reasons: reasonsFor(lastNeeds, reasons.reasons) }
+  const request: ExportRequest = { selection: addSelection(result, removed), includeProject: false, reasons: reasonsFor(lastAnswer?.needs ?? [], reasons.reasons) }
   const asked = JSON.stringify(request)
   const settled = useSettled(asked, SETTLE_MS)
   const check = useQuery({
@@ -97,14 +97,15 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     // The tools turn ready on their own, so the page asks again until the answer changes.
     refetchInterval: (q) => (toolsMissing(q.state.error) ? TOOLS_WAIT_MS : false),
   })
-  const answer = check.data
-  if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  if (check.data && check.data !== lastAnswer) setLastAnswer(check.data)
   // A re-ask of a request with no answer clears its error while it runs, so the wait holds until an answer or another error.
   const [toolsWait, setToolsWait] = useState<ProblemError | null>(null)
-  const waiting = check.isError ? (toolsMissing(check.error) ? check.error : null) : answer && !check.isPlaceholderData ? null : toolsWait
+  const waiting = check.isError ? (toolsMissing(check.error) ? check.error : null) : check.data && !check.isPlaceholderData ? null : toolsWait
   if (waiting !== toolsWait) setToolsWait(waiting)
+  // A new request that meets the wait has no answer of its own, so the needs and lists stay those of the last one.
+  const answer = waiting ? lastAnswer : check.data
   // Seal reads only the answer to the request as it stands.
-  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? answer : undefined
+  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? check.data : undefined
 
   const signed = answer?.signed ?? { added: [], moves: [], peers: [] }
   const added = namedOf(result, signed)

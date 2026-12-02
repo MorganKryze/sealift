@@ -467,6 +467,30 @@ describe("AddReview while the instance prepares its tools", () => {
     expect(screen.getAllByRole("alert")).toEqual([alert])
   })
 
+  it("keeps the last answer's needs and lists while a new request waits for the tools", async () => {
+    show()
+    await screen.findByRole("heading", { level: 1, name: "One thing needs you" })
+    // From the recorded reason on, every check meets the tools being prepared and answers after 200 ms.
+    vi.mocked(checkReview).mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(preparing()), 200)))
+    await decide("xlsx", "No release fixes either CVE and the parser reads trusted files only")
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    const kept = () => {
+      expect(screen.getByRole("button", { name: /2 packages added/ })).toBeInTheDocument()
+      const needs = document.querySelector("[data-add-needs]") as HTMLElement
+      expect(within(needs).getByText("2 known CVEs")).toBeInTheDocument()
+      expect(within(needs).getByRole("button", { name: "Decide xlsx" })).toBeInTheDocument()
+    }
+    kept()
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked + 1)
+    kept()
+    await vi.advanceTimersByTimeAsync(200)
+    kept()
+    expect(screen.getByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
   it("drops the wait when the check fails for another cause", async () => {
     showPreparing(Infinity)
     await screen.findByRole("heading", { level: 1, name: WAIT })
