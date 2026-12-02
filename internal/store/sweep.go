@@ -65,13 +65,15 @@ func (s *Store) MarkRunningInterrupted() (int, error) {
 // An analysis .tmp whose status.json holds a state other than running was
 // started and marked, so it is renamed to analyses/<id>, the commit the
 // dead process never did, and shows as interrupted once
-// MarkRunningInterrupted has run first. A .tmp still in state running is
-// one MarkRunningInterrupted could not rewrite (a full disk, a directory it
-// cannot write to): committing it would list a job that does not exist, so
-// it is removed like an analysis .tmp still queued (never started), one with
-// no or an unreadable status.json, every export .tmp and a directory whose
-// rename fails. It returns how many it removed; a renamed directory
-// is kept, so it does not count.
+// MarkRunningInterrupted has run first. An analysis .tmp still queued never
+// started: keepQueued marks it interrupted and never started, and it is
+// renamed the same way, so the developer's request stays to start again.
+// A .tmp still in state running is one MarkRunningInterrupted could not
+// rewrite (a full disk, a directory it cannot write to): committing it
+// would list a job that does not exist, so it is removed like an analysis
+// .tmp with no or an unreadable status.json, every export .tmp and a
+// directory whose rewrite or rename fails. It returns how many it removed;
+// a renamed directory is kept, so it does not count.
 func (s *Store) RemoveOrphanDirs() (int, error) {
 	// Only these two folders hold job directories. A wider glob would also
 	// match a requirements file a pip project stores under a name ending
@@ -87,7 +89,7 @@ func (s *Store) RemoveOrphanDirs() (int, error) {
 
 	removed := 0
 	for _, dir := range matches {
-		if filepath.Base(filepath.Dir(dir)) == "analyses" && settledAnalysis(dir) {
+		if filepath.Base(filepath.Dir(dir)) == "analyses" && keepAnalysis(dir) {
 			final := strings.TrimSuffix(dir, ".tmp")
 			err := os.Rename(dir, final)
 			if err == nil {
@@ -107,11 +109,58 @@ func (s *Store) RemoveOrphanDirs() (int, error) {
 	return removed, nil
 }
 
+// keepAnalysis reports whether the analysis .tmp at dir is to be committed:
+// one that started and was marked, or one still queued that keepQueued
+// rewrote.
+func keepAnalysis(dir string) bool {
+	if settledAnalysis(dir) {
+		return true
+	}
+	kept, err := keepQueued(dir)
+	if err != nil {
+		slog.Warn("store: could not keep a queued analysis, removing it", "path", dir, "error", err)
+		return false
+	}
+	if kept {
+		slog.Warn("store: kept an analysis a restart found still queued", "path", dir)
+	}
+	return kept
+}
+
+// keepQueued rewrites dir's status.json from queued to interrupted and sets
+// neverStarted, keeping every other field as it was. It reports false when
+// the state is not queued.
+func keepQueued(dir string) (bool, error) {
+	path := filepath.Join(dir, "status.json")
+	raw, err := ReadRegularFile(path, storedFileLimit)
+	if err != nil {
+		return false, fmt.Errorf("store: read %s: %w", path, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, fmt.Errorf("store: unmarshal %s: %w", path, err)
+	}
+	if state, ok := fields["state"]; !ok || string(state) != queuedJSON {
+		return false, nil
+	}
+
+	fields["state"] = json.RawMessage(interruptedJSON)
+	fields["neverStarted"] = json.RawMessage("true")
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return false, fmt.Errorf("store: marshal %s: %w", path, err)
+	}
+	if err := atomicWriteFile(path, data, fileMode); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // settledAnalysis reports whether dir holds a readable status.json whose
 // state is no longer running: an analysis that started and was marked, safe
 // to commit under its final name. A queued status.json is the one the
-// service seeds before the job starts: committed, it would stay queued with
-// nothing to run it.
+// service seeds before the job starts: committed as is, it would stay
+// queued with nothing to run it, so keepQueued rewrites it first.
 func settledAnalysis(dir string) bool {
 	raw, err := ReadRegularFile(filepath.Join(dir, "status.json"), storedFileLimit)
 	if err != nil {
