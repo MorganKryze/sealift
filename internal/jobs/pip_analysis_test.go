@@ -1403,3 +1403,14 @@ func TestKeepsTheRequirementsFilesByteForByte(t *testing.T) {
 		t.Errorf("the analysis' copy = %q (%v), want the stored bytes", copied, err)
 	}
 }
+
+func TestKeepsAPinLeftOutAtAnotherVersionThanTheSetPins(t *testing.T) {
+	a, st, uv, _ := notOnIndexRun(t, "ghost==2.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", ghostLeftOut, "numpy", "requests")
+	if in := uv.Calls()[0]; !strings.Contains(string(in.Requirements)+string(in.Constraints), "ghost") {
+		t.Errorf("uv read requirements %q and constraints %q, want ghost 2.0.0 kept", in.Requirements, in.Constraints)
+	}
+	res, _ := readPipResult(t, st, a)
+	if res.Without != nil || res.Missing == nil || res.Missing.Dependencies[0].Version != "2.0.0" {
+		t.Errorf("without %+v, missing %+v, want nothing left out and ghost 2.0.0 found missing", res.Without, res.Missing)
+	}
+}

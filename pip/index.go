@@ -119,6 +119,7 @@ func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files 
 	}
 	for _, e := range pg.Files {
 		if !fileIsRelease(e.Filename, norm, version) {
+			named = named || namesRelease(e.Filename, norm, version)
 			continue
 		}
 		f, err := readFile(pageURL, e)
@@ -127,8 +128,38 @@ func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files 
 		}
 		files = append(files, f)
 	}
-	named = len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
+	named = named || len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
 	return files, named, nil
+}
+
+// oldDistExtensions are the kinds of file an index may still list beside
+// wheels and sdists: eggs, other tarballs and built installers.
+var oldDistExtensions = []string{".egg", ".tar.bz2", ".tar.xz", ".tgz", ".tbz", ".tar", ".exe", ".msi"}
+
+// namesRelease reports whether file, a kind of distribution no install
+// reads, names version of the project norm: name-version before its
+// extension, or before the tags an egg adds, as in demo-1.0-py2.7.egg.
+func namesRelease(file, norm, version string) bool {
+	if len(file) > maxFileNameBytes || strings.ContainsAny(file, "/\\") {
+		return false
+	}
+	for _, ext := range oldDistExtensions {
+		stem, ok := strings.CutSuffix(file, ext)
+		if !ok {
+			continue
+		}
+		for i := 0; i < len(stem); i++ {
+			if stem[i] != '-' || Normalize(stem[:i]) != norm {
+				continue
+			}
+			rest := stem[i+1:]
+			tagged, _, _ := strings.Cut(rest, "-")
+			if SameVersion(rest, version) || SameVersion(tagged, version) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Releases lists every release of a project the index publishes, newest

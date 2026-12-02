@@ -1035,3 +1035,31 @@ func TestTellsAVersionTheIndexNamesNowhereFromOneItListsWithNoFile(t *testing.T)
 		t.Errorf("kinds = %v, want %v: a version the index lists with no file publishes no file, one it names nowhere is not on it", kinds, want)
 	}
 }
+
+// A page of api-version 1.0 has no versions list: a file of any kind
+// that names the version shows the index publishes it.
+func TestKeepsNoFilesForAVersionAnOldPageListsOnlyInFilesNoWheelReads(t *testing.T) {
+	page := func(name, file string) string {
+		return `{"meta":{"api-version":"1.0"},"name":"` + name + `","files":[{"filename":"` + file + `","url":"/files/` + file +
+			`","hashes":{"sha256":"` + strings.Repeat("a", 64) + `"}}]}`
+	}
+	index := simpleIndex(t, map[string]string{
+		"alpha": page("alpha", "alpha-2.0.0-py2.7.egg"),
+		"beta":  page("beta", "beta-2.0.0.tar.bz2"),
+		"gamma": page("gamma", "gamma-2.0.0.tgz"),
+	})
+	a, st := newPipAnalysis(t, index, store.DefaultPipTarget, reqFile("requirements.txt", "alpha==2.0.0\nbeta==2.0.0\ngamma==2.0.0\n"))
+	a.Uv = &fakeUv{lock: "\n"}
+	a.Trivy = &cannedTrivy{report: pipTrivyReport()}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res, _ := readPipResult(t, st, a)
+	kinds := map[string]string{}
+	for _, b := range res.Blocking {
+		kinds[b.Name] = b.Kind
+	}
+	if want := map[string]string{"alpha": "no-files", "beta": "no-files", "gamma": "no-files"}; !maps.Equal(kinds, want) || res.Missing != nil {
+		t.Errorf("kinds = %v, missing %+v, want %v and nothing offered as missing", kinds, res.Missing, want)
+	}
+}
