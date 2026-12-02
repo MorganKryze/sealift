@@ -10,6 +10,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 - The image `ghcr.io/morgankryze/sealift-import` runs `sealift import`, `sealift import-server` and `sealift rollback-list` for the air-gapped side. It holds one binary with no capability on Debian 12 slim, with no Node and no Python, at 153 MB against the exporter's 419 MB on amd64. [Deployment](docs/deployment.md#the-images) describes both images.
 - `sealift rollback-list <import.json>` lists what one import published, what it may have published and what it never uploaded, from the importer. [The runbook](docs/runbook.md#the-rollback-list) runs it in the pod.
+- A refused import's page offers the one action its cause allows. **Retry** shows when this side now trusts another key than the one the attempt checked with, or when the cause was on this side; **Start again** when only the typed sha256 differed; **Import the new archive** when new files wait in the folder. Any other refusal says to carry a new archive into the folder. A refused archive's row on Archives offers `Open import` in place of `Start`. `again` on the import service's imports says which, if any. [Importing](docs/importing.md#what-a-refused-import-offers) lists them.
 
 ### Changed
 
@@ -26,6 +27,11 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - The Review of an add no longer reads Ready to seal while the instance prepares its tools. It reads This instance is still preparing its tools, keeps **Seal** disabled, and opens it once the tools are ready, with no reload. [Adding packages](docs/adding.md#seal) describes the wait.
 - **Follow their preparation on Home**, on a notice that the tools are not ready, now opens Preparing this instance. It used to land on Home with nothing to follow.
 - A pip export on a server with no package index is refused before its reasons are asked. API callers, and an add's Review through `review-check`, now see `this server is not set up to export pip projects` first. They used to be asked every reason, then refused.
+- An analysis still waiting in the queue when the server restarts is kept. Its Analyse step reads Analysis interrupted, then The server restarted before it started. **Start again** queues it with its request, an add's packages and moves included. It used to vanish from the session. `neverStarted` marks it in the API. [Troubleshooting](docs/troubleshooting.md#an-analysis-shows-analysis-interrupted-after-a-restart) describes it.
+
+### Security
+
+- The collection server sends the import service's `Content-Security-Policy`, `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` on every answer, so its pages load scripts, styles, images and fonts from their own origin only and no other site can frame them. The page carries one style nonce per response, and no cache may keep it. [Deployment](docs/deployment.md#reverse-proxy) says what a proxy in front must leave alone.
 
 ## [0.9.0] - 2026-12-01
 

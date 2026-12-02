@@ -4,6 +4,8 @@ This page lists every route of the HTTP API, what it is for, and how it fails, t
 
 Every route lives under `/api`, except `/healthz` and `/livez`. Request and response bodies are JSON unless stated.
 
+Every answer of the server, its screens, files and health routes included, carries `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, the import service's policy, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The page, at `/` and at every address of the interface, adds `'nonce-<n>'` to `style-src`: 16 random bytes in base64, drawn for each answer and named in the page's `csp-nonce` meta. The page is sent with `Cache-Control: no-store`. The logo route sends its own policy ([Instance](#instance)).
+
 ## Errors
 
 A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)):
@@ -109,6 +111,8 @@ The states are `queued`, `running`, `done`, `failed`, `cancelled` and `interrupt
 ```json
 {"message":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for left-pad@99.0.0: exit status 1","step":"resolve-project"}
 ```
+
+An `interrupted` analysis carries `neverStarted: true` when a restart found it still waiting in the queue, so no step ran. It keeps its request, and `POST /api/projects/{projectId}/analyses?retry=<analysisId>` queues it again from it, an add's packages and moves included. The field is absent otherwise, and from every analysis recorded by sealift 0.10.0 or earlier.
 
 An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
 
@@ -457,6 +461,16 @@ An import gives `id`, `createdAt`, the `archive`, `manifest` and `signature` obj
 | `refused` | A check failed, or the archive, its manifest or its signature changed in MinIO since the import was created (`the archive changed in MinIO; start a new import`, reading `the manifest` or `the signature` for `the archive` when that object moved). This attempt published nothing. |
 | `interrupted` | The service stopped, or restarted, before the attempt ended. |
 | `cancelled` | The user cancelled the attempt (see [Cancelling an import](#cancelling-an-import)). |
+
+An import whose latest attempt ended `refused` may carry `again`, why that attempt may pass on the same files. The service decides it from the attempt's record and the key it trusts now, and never stores it:
+
+| `again` | When |
+| --- | --- |
+| `key` | The signature check refused the manifest as signed by another key, and the key the service trusts now differs from the `publicKeySha256` the attempt recorded. An attempt with no recorded key never reads as `key`. |
+| `service` | The reason is the service's own and begins `could not check the archive: `. |
+| `expected-sha256` | The archive matched its manifest and only the sha256 typed at the start differed. |
+
+`again` is absent for any other refusal, and from every answer of sealift 0.10.0 or earlier. It drives the screens only: `POST /api/imports` and the retry accept the same files either way.
 
 An attempt reads the manifest, the signature and the archive from MinIO once each, on condition that each still has the ETag recorded at the start. Its working files sit in a private directory below the import's own and are removed when the attempt ends, whatever the outcome. A read waits at most 60 seconds for the next bytes, and a list or a description at most 30 seconds. The token is checked when a request arrives and not again: an attempt that started goes on after the token's expiry.
 

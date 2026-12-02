@@ -163,7 +163,7 @@ Least privilege shows up on each side:
 - The import roles run from their own image, whose one binary holds no capability and which holds no Node or Python, as user 10000, under `--cap-drop ALL`.
 - The MinIO service user can list, read and delete under `packages/npm/` in the `user-*` buckets and nothing else. The service client never writes an object.
 - The Nexus user of the import holds browse, read, add and edit on one repository and the upload privilege ([The air gap](air-gap.md#the-import)).
-- A `POST` to the import API is refused when it looks cross-site, and the service sends a Content-Security-Policy and framing headers on every answer.
+- A `POST` to the import API is refused when it looks cross-site. The collection server and the import service each send a Content-Security-Policy and framing headers on every answer.
 
 The collection side has no login. Keep it on a loopback address or behind a proxy that authenticates ([Deployment](deployment.md#access)).
 
