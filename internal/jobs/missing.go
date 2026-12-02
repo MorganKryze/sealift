@@ -220,6 +220,20 @@ func (r *run) findMissing(m npm.Manifest, output string) *Missing {
 // not take.
 var ErrWithout = errors.New("jobs: cannot analyse without these dependencies")
 
+// ErrLeftOut reports an export of an analysis that left dependencies of
+// the set out: its archive would lack them and declare nothing.
+var ErrLeftOut = errors.New("jobs: an archive packs the whole set, and the analysis left dependencies out")
+
+// leftOutRefusal is the refusal of an export of an analysis that left list
+// out, naming each dependency at its version.
+func leftOutRefusal(list []MissingDependency) error {
+	names := make([]string, len(list))
+	for i, d := range list {
+		names[i] = d.Name + " " + d.Version
+	}
+	return fmt.Errorf("%w: %s; start an update once the registry holds them", ErrLeftOut, andList(names))
+}
+
 // AnalyseWithout queues an update of project that leaves out the
 // dependencies names, each found missing under an offer by the analysis
 // analysisID retries, or left out by it. Only names cross from the

@@ -3565,3 +3565,34 @@ func TestAnswers409WhileTheProjectIsBusy(t *testing.T) {
 		t.Fatalf("status = %d (%v), want 409", status, body)
 	}
 }
+
+func TestAnswers409ToAnExportOfAnAnalysisThatLeftADependencyOut(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	const id = "20261201T110000Z"
+	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"dependencies":[` +
+		`{"name":"react","current":"18.2.0","vector":[0,0,0,0,0],"cves":[],"candidates":[{"version":"18.3.1","vector":[0,0,0,0,0],"cves":[],"signals":[],"key":true,"resolved":true}]}],"warnings":[],` +
+		`"without":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]}`
+	dir := filepath.Join(h.Store.Root(), "projects", p.ID, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/%s/", srv.URL, p.ID, id)
+	req := ExportRequest{Selection: map[string][]string{"react": {"18.3.1"}}}
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusConflict || problem.Detail == nil || !strings.Contains(*problem.Detail, "xlsx 0.20.3") {
+		t.Fatalf("export = %d %+v, want 409 naming xlsx 0.20.3", code, problem)
+	}
+	var check ReviewCheck
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready || !slices.Equal(check.Refusals, []string{*problem.Detail}) {
+		t.Errorf("review check = %d %+v, want the export's %q as its one refusal", code, check, *problem.Detail)
+	}
+	if exports, err := h.Store.Exports(p.ID); err != nil || len(exports) != 0 {
+		t.Errorf("Exports = %v, %v, want none", exports, err)
+	}
+}

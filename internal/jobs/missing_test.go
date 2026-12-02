@@ -807,3 +807,27 @@ func TestStartsAnUpdateFromNewFilesWithNoneLeftOut(t *testing.T) {
 		t.Fatalf("without.json at submit = %+v, want none", *got)
 	}
 }
+
+func TestRefusesToExportAnAnalysisThatLeftADependencyOut(t *testing.T) {
+	r := Result{
+		Dependencies: []DependencyResult{{Name: "react", Current: "18.2.0", Candidates: []Candidate{{Version: "18.3.1"}}}},
+		Without:      xlsxLeftOut,
+	}
+	svc, p, id := doneNpmAnalysis(t, r)
+	for _, req := range []ExportRequest{
+		{Selection: map[string][]string{"react": {"18.3.1"}}},
+		{IncludeProject: true},
+	} {
+		_, queueErr := svc.QueueExport(p.ID, id, req)
+		_, checkErr := svc.CheckExport(p.ID, id, req)
+		if !errors.Is(queueErr, ErrLeftOut) || !strings.Contains(fmt.Sprint(queueErr), "xlsx 0.20.3") {
+			t.Errorf("QueueExport(%+v) = %v, want it refused naming xlsx 0.20.3", req, queueErr)
+		}
+		if fmt.Sprint(checkErr) != fmt.Sprint(queueErr) {
+			t.Errorf("CheckExport(%+v) = %v, want the export's refusal %v", req, checkErr, queueErr)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "exports")); len(entries) != 0 {
+		t.Errorf("exports holds %d entries, want none", len(entries))
+	}
+}

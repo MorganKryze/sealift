@@ -424,6 +424,9 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
 		return Result{}, req, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
 	}
+	if len(result.Without) > 0 {
+		return Result{}, req, leftOutRefusal(result.Without)
+	}
 	if result.Add != nil && req.IncludeProject {
 		return Result{}, req, ErrAddProjectTree
 	}
