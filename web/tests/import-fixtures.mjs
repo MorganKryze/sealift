@@ -176,7 +176,7 @@ export const IMPORT = {
     { path: `/imports/${IDS.refusedService}`, user: "alice", ready: "The cause was on this side, not in the archive." },
     { path: `/imports/${IDS.refusedTyped}`, user: "alice", ready: "Start again" },
     { path: `/imports/${IDS.refusedNewFiles}`, user: "alice", ready: "Import the new archive" },
-    { path: `/imports/${IDS.refusedArchiveWorst}`, user: "alice", ready: "Carry a new archive into" },
+    { path: `/imports/${IDS.refusedArchiveWorst}`, user: "alice", ready: `Carry a new archive into ${FOLDER}${WORST_FOLDER} to import again.` },
     { path: `/imports/${IDS.interrupted}`, user: "alice", ready: "The service stopped or restarted before this attempt ended." },
     // Queued, checking, publishing and its cancel confirm, then cancelled.
     { path: `/imports/${IDS.queued}`, user: "alice", ready: "Waiting its turn" },
