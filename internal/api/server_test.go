@@ -277,21 +277,28 @@ func TestEveryAnswerCarriesThePolicyAndFramingHeaders(t *testing.T) {
 		name, method, path string
 		status             int
 		shell              bool
+		contentType        string
 	}{
-		{"the shell", http.MethodGet, "/", http.StatusOK, true},
-		{"a deep link", http.MethodGet, "/projects/abc/analyses/1", http.StatusOK, true},
-		{"an asset", http.MethodGet, "/assets/app.js", http.StatusOK, false},
-		{"a missing asset", http.MethodGet, "/assets/missing.js", http.StatusNotFound, false},
-		{"an API read", http.MethodGet, "/api/projects", http.StatusOK, false},
-		{"an unknown API path", http.MethodGet, "/api/does-not-exist", http.StatusNotFound, false},
-		{"a wrong method", http.MethodDelete, "/api/instance", http.StatusMethodNotAllowed, false},
-		{"a removed route", http.MethodGet, "/api/tools", http.StatusGone, false},
-		{"the readiness check", http.MethodGet, "/healthz", http.StatusOK, false},
-		{"the liveness check", http.MethodGet, "/livez", http.StatusOK, false},
+		{"the shell", http.MethodGet, "/", http.StatusOK, true, ""},
+		{"a deep link", http.MethodGet, "/projects/abc/analyses/1", http.StatusOK, true, ""},
+		{"an asset", http.MethodGet, "/assets/app.js", http.StatusOK, false, ""},
+		{"a missing asset", http.MethodGet, "/assets/missing.js", http.StatusNotFound, false, ""},
+		{"an API read", http.MethodGet, "/api/projects", http.StatusOK, false, ""},
+		{"an unknown API path", http.MethodGet, "/api/does-not-exist", http.StatusNotFound, false, ""},
+		{"a wrong method", http.MethodDelete, "/api/instance", http.StatusMethodNotAllowed, false, ""},
+		{"a removed route", http.MethodGet, "/api/tools", http.StatusGone, false, ""},
+		{"the readiness check", http.MethodGet, "/healthz", http.StatusOK, false, ""},
+		{"the liveness check", http.MethodGet, "/livez", http.StatusOK, false, ""},
+		{"a body that is not JSON", http.MethodPost, "/api/projects", http.StatusUnsupportedMediaType, false, "text/plain"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+			req := httptest.NewRequest(c.method, c.path, nil)
+			if c.contentType != "" {
+				req = httptest.NewRequest(c.method, c.path, strings.NewReader("name"))
+				req.Header.Set("Content-Type", c.contentType)
+			}
+			h.ServeHTTP(rec, req)
 			if rec.Code != c.status {
 				t.Fatalf("%s %s: status = %d, want %d", c.method, c.path, rec.Code, c.status)
 			}
