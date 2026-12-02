@@ -491,7 +491,7 @@ func TestImageWorkflowPinsActionsAndCredentials(t *testing.T) {
 			if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["persist-credentials"] != false {
 				t.Errorf("%s: checkout keeps its credentials", name)
 			}
-			if strings.Contains(s.Run, "secrets.") {
+			if readsSecret(s.Run) {
 				t.Errorf("%s: %q reads a secret on its command line", name, s.Name)
 			}
 		}
@@ -559,12 +559,52 @@ func TestImageWorkflowNeverSkipsAChecksFailure(t *testing.T) {
 	}
 }
 
+// secretRead matches the secrets context in any form (secrets.X,
+// secrets['X'], toJSON(secrets)) and github.token, the same token as
+// secrets.GITHUB_TOKEN. Expressions ignore case.
+var secretRead = regexp.MustCompile(`(?i)\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token['"]\s*\])`)
+
+func readsSecret(expr string) bool {
+	return secretRead.MatchString(expr)
+}
+
+var envRead = regexp.MustCompile(`(?i)\benv\b`)
+
+func TestReadsSecretCatchesEveryFormOfTheSecretsAndToken(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		want bool
+	}{
+		{"${{ secrets.GITHUB_TOKEN }}", true},
+		{"${{ secrets['GITHUB_TOKEN'] }}", true},
+		{`${{ secrets["NPM_TOKEN"] }}`, true},
+		{"${{ toJSON(secrets) }}", true},
+		{"${{ Secrets.GITHUB_TOKEN }}", true},
+		{"${{ github.token }}", true},
+		{"${{ github . token }}", true},
+		{"${{ github['token'] }}", true},
+		{"${{ GITHUB.TOKEN }}", true},
+		{"${{ github.sha }}", false},
+		{"${{ github.ref_name }}", false},
+		{"${{ steps.version.outputs.value }}", false},
+		{"${{ github.tokenless }}", false},
+		{"linux/amd64", false},
+	} {
+		if got := readsSecret(tc.expr); got != tc.want {
+			t.Errorf("readsSecret(%q) = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+}
+
 func TestImageWorkflowPassesASecretToTheLoginOnly(t *testing.T) {
 	for name, j := range imageWorkflow(t).Jobs {
 		for _, s := range j.Steps {
+			// A secret in the step's env reaches a with value through env.X.
+			envSecret := slices.ContainsFunc(slices.Collect(maps.Values(s.Env)), readsSecret)
 			for key, v := range s.With {
 				login := strings.HasPrefix(s.Uses, "docker/login-action@") && key == "password"
-				if strings.Contains(fmt.Sprint(v), "secrets.") && !login {
+				expr := fmt.Sprint(v)
+				if (readsSecret(expr) || envSecret && envRead.MatchString(expr)) && !login {
 					t.Errorf("%s: %s: with.%s reads a secret", name, s.Uses, key)
 				}
 				if login && v != "${{ secrets.GITHUB_TOKEN }}" {
