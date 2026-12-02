@@ -53,6 +53,9 @@ type AnalysisInfo struct {
 type StepFailure struct {
 	Step    string
 	Message string
+	// Missing is status.json's missing as raw JSON, empty before sealift
+	// recorded it. A string keeps the failure comparable.
+	Missing string
 }
 
 // analysisStatus is the subset of status.json this package reads back.
@@ -66,6 +69,7 @@ type analysisStatus struct {
 	PnpmVersion  string            `json:"pnpmVersion"`
 	UvVersion    string            `json:"uvVersion"`
 	Steps        []analysisStepRow `json:"steps"`
+	Missing      json.RawMessage   `json:"missing"`
 }
 
 // analysisStepRow is the subset of internal/jobs' stepRecord this package
@@ -178,7 +182,7 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 		info.UvVersion = status.UvVersion
 		for _, step := range status.Steps {
 			if step.State == string(Failed) {
-				info.Failure = &StepFailure{Step: step.Name, Message: step.Error}
+				info.Failure = &StepFailure{Step: step.Name, Message: step.Error, Missing: string(status.Missing)}
 				break
 			}
 		}

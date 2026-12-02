@@ -147,6 +147,7 @@ type statusFile struct {
 	TrivyDBDate  time.Time        `json:"trivyDbDate"`
 	Target       store.Target     `json:"target,omitzero"`
 	PipTarget    *store.PipTarget `json:"pipTarget,omitempty"`
+	Missing      *Missing         `json:"missing,omitempty"` // set only on a failed resolve; absent before sealift recorded it
 }
 
 // stepRecord is one entry of status.json's step timings.
@@ -268,6 +269,9 @@ type run struct {
 	// projectOutput is pnpm's output for the project as given, kept so
 	// step 9 reports only the peer issues the proposals bring.
 	projectOutput string
+	// missing is what the registry lacks, once the project's resolve
+	// failed on it.
+	missing *Missing
 }
 
 // warn records msg as one of the result's warnings, cleaned as a failure
@@ -401,7 +405,7 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 		case err != nil:
 			state = store.Failed
 		}
-		commitErr := commitAnalysis(a.Store, a.Dir, statusFile{
+		status := statusFile{
 			State:        state,
 			CreatedAt:    createdAt,
 			Steps:        r.steps,
@@ -409,7 +413,11 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 			TrivyVersion: trivyVersion,
 			TrivyDBDate:  trivyDBDate,
 			Target:       a.Project.Target,
-		})
+		}
+		if state == store.Failed {
+			status.Missing = r.missing
+		}
+		commitErr := commitAnalysis(a.Store, a.Dir, status)
 		if commitErr != nil {
 			err = errors.Join(err, commitErr)
 		}

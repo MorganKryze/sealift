@@ -828,6 +828,32 @@ export interface components {
         Failure: {
             step: string;
             message: string;
+            missing?: components["schemas"]["Missing"];
+        };
+        /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. */
+        Missing: {
+            /** @description Sorted by name, at most 50. */
+            dependencies: components["schemas"]["MissingDependency"][];
+            /** @description Every missing dependency found, including those past the 50 listed. */
+            count: number;
+            /** @description The number of dependencies the project's set names. */
+            direct: number;
+            /** @description Whether an analysis without them may be asked: 1 to 10 of them, fewer than half the set, each named by the set, and the analysis not an add. */
+            offered: boolean;
+        };
+        /** @description One dependency the registry does not hold. */
+        MissingDependency: {
+            name: string;
+            /** @description The pin, or for a dependency the set does not name, the version or range pnpm asked for; empty when pnpm named none. */
+            version: string;
+            /** @description The host, and port when given, of the registry asked; never its credentials. */
+            registry: string;
+            /** @description The registry knows no package of that name. Absent when it knows it. */
+            unknown?: boolean;
+            /** @description The project's set names it; only these can be left out. */
+            direct: boolean;
+            /** @description For a dependency the set does not name, the package pnpm says asked for it. */
+            askedBy?: string;
         };
         /** @description CVE counts by severity, critical to unknown */
         Vector: number[];

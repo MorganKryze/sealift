@@ -112,6 +112,7 @@ func (r *run) stepResolveProject(manifest npm.Manifest) ([]npm.LockPackage, erro
 		lockRaw, output, rerr := r.a.resolve(r.ctx, buildFullManifest(manifest, nil))
 		if rerr != nil {
 			r.log("pnpm: " + output)
+			r.missing = r.findMissing(manifest, output)
 			return fmt.Errorf("resolve project: %w", rerr)
 		}
 		r.projectOutput = output

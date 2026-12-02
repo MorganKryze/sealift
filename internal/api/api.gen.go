@@ -563,7 +563,10 @@ type ExportRequest struct {
 // Failure Which step failed and why
 type Failure struct {
 	Message string `json:"message"`
-	Step    string `json:"step"`
+
+	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time.
+	Missing *Missing `json:"missing,omitempty"`
+	Step    string   `json:"step"`
 }
 
 // Family Dependencies whose jumps must move together
@@ -706,6 +709,40 @@ type LookupTree struct {
 
 	// Total The packages it pulls in
 	Total int `json:"total"`
+}
+
+// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time.
+type Missing struct {
+	// Count Every missing dependency found, including those past the 50 listed.
+	Count int `json:"count"`
+
+	// Dependencies Sorted by name, at most 50.
+	Dependencies []MissingDependency `json:"dependencies"`
+
+	// Direct The number of dependencies the project's set names.
+	Direct int `json:"direct"`
+
+	// Offered Whether an analysis without them may be asked: 1 to 10 of them, fewer than half the set, each named by the set, and the analysis not an add.
+	Offered bool `json:"offered"`
+}
+
+// MissingDependency One dependency the registry does not hold.
+type MissingDependency struct {
+	// AskedBy For a dependency the set does not name, the package pnpm says asked for it.
+	AskedBy *string `json:"askedBy,omitempty"`
+
+	// Direct The project's set names it; only these can be left out.
+	Direct bool   `json:"direct"`
+	Name   string `json:"name"`
+
+	// Registry The host, and port when given, of the registry asked; never its credentials.
+	Registry string `json:"registry"`
+
+	// Unknown The registry knows no package of that name. Absent when it knows it.
+	Unknown *bool `json:"unknown,omitempty"`
+
+	// Version The pin, or for a dependency the set does not name, the version or range pnpm asked for; empty when pnpm named none.
+	Version string `json:"version"`
 }
 
 // MissingPeer A peer that added packages name and the project lacks.

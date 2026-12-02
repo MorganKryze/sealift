@@ -3365,3 +3365,111 @@ func TestQueueExportProjectTreeRefusalsAnswer409(t *testing.T) {
 		})
 	}
 }
+
+// writeFailedAnalysis writes a failed analysis of project as the store
+// keeps it, with status, the step's cause and the record that follows.
+func writeFailedAnalysis(t *testing.T, h *Handlers, projectID, id, record string) {
+	t.Helper()
+	dir := filepath.Join(h.Store.Root(), "projects", projectID, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	status := `{"state":"failed","createdAt":"2026-12-01T10:00:00Z","steps":[{"name":"validate","state":"done","durationMs":1},` +
+		`{"name":"resolve-project","state":"failed","durationMs":2,"error":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for xlsx@0.20.3"}],` +
+		`"pnpmVersion":"10.34.5","trivyVersion":"0.69.3","trivyDbDate":"0001-01-01T00:00:00Z"` + record + `}`
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(status), 0o664); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const missingXlsxRecord = `,"missing":{"dependencies":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":3,"offered":true}`
+
+func getAnalysisBody(t *testing.T, srv *httptest.Server, projectID, id string) []byte {
+	t.Helper()
+	resp, err := http.Get(fmt.Sprintf("%s/api/projects/%s/analyses/%s", srv.URL, projectID, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET analysis = %d, body: %s", resp.StatusCode, data)
+	}
+	return data
+}
+
+func TestAnswersAFailedAnalysisWithWhatIsMissing(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", missingXlsxRecord)
+	var got Analysis
+	if err := json.Unmarshal(getAnalysisBody(t, srv, p.ID, "20261201T100000Z"), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Failure == nil || got.Failure.Missing == nil {
+		t.Fatalf("failure = %+v, want what is missing", got.Failure)
+	}
+	m := *got.Failure.Missing
+	if m.Count != 1 || m.Direct != 3 || !m.Offered || len(m.Dependencies) != 1 {
+		t.Fatalf("missing = %+v, want xlsx alone, offered, of 3", m)
+	}
+	d := m.Dependencies[0]
+	if d.Name != "xlsx" || d.Version != "0.20.3" || d.Registry != "registry.npmjs.org" || !d.Direct || d.Unknown != nil || d.AskedBy != nil {
+		t.Errorf("dependency = %+v, want xlsx 0.20.3 on registry.npmjs.org, named by the set", d)
+	}
+	if !strings.Contains(got.Failure.Message, "No matching version found for xlsx@0.20.3") {
+		t.Errorf("message = %q, want pnpm's cause kept", got.Failure.Message)
+	}
+}
+
+func TestReadsA090FailedAnalysisWithItsCauseAsBefore(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", "")
+	dir := filepath.Join(h.Store.Root(), "projects", p.ID, "analyses", "20261201T100000Z")
+	before, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := getAnalysisBody(t, srv, p.ID, "20261201T100000Z")
+	var got Analysis
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != Failed || got.Failure == nil || got.Failure.Step != "resolve-project" ||
+		got.Failure.Message != "resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for xlsx@0.20.3" {
+		t.Fatalf("analysis = %+v, want the failed step and its cause as 0.9.0 recorded them", got)
+	}
+	if got.Failure.Missing != nil || bytes.Contains(data, []byte(`"missing"`)) || bytes.Contains(data, []byte(`"without"`)) {
+		t.Errorf("body = %s, want no missing or without for a record written before", data)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("status.json changed by a read")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "without.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without.json appeared on a read: %v", err)
+	}
+}
+
+func TestMissingKeepsTheContractsVersion1(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift\n  version: \"1\"\n") {
+		t.Error("api/openapi.yaml no longer says version \"1\"")
+	}
+	for _, schema := range []string{"\n    MissingDependency:\n", "\n    Missing:\n"} {
+		if !strings.Contains(spec, schema) {
+			t.Errorf("api/openapi.yaml has no %s", strings.TrimSpace(schema))
+		}
+	}
+}

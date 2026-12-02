@@ -324,6 +324,10 @@ func analysisToAPI(info store.AnalysisInfo) Analysis {
 	}
 	if info.Failure != nil {
 		a.Failure = &Failure{Step: info.Failure.Step, Message: info.Failure.Message}
+		var missing Missing
+		if len(info.Failure.Missing) > 0 && json.Unmarshal([]byte(info.Failure.Missing), &missing) == nil && missing.Dependencies != nil {
+			a.Failure.Missing = &missing
+		}
 	}
 	return a
 }
