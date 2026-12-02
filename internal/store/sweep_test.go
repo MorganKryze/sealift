@@ -565,6 +565,41 @@ func TestRemoveOrphanDirsRemovesAQueuedAnalysisItCannotRename(t *testing.T) {
 	}
 }
 
+// A queued analysis whose status.json the sweep can read but not rewrite
+// (a full disk, a .tmp it cannot write to) is not committed: under its id it
+// would stay queued with nothing to run it.
+func TestRemoveOrphanDirsDoesNotKeepAQueuedAnalysisItCannotRewrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions, so the rewrite cannot be made to fail")
+	}
+	s := openTestStore(t)
+	const id = queuedID
+	tmp := seedQueuedAdd(t, s)
+	if err := os.Chmod(tmp, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(tmp, 0o755)
+		_ = os.Chmod(strings.TrimSuffix(tmp, ".tmp"), 0o755)
+	})
+
+	if _, err := s.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	if info, err := s.AnalysisInfo("proj-1", id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AnalysisInfo = state %q, %v, want ErrNotFound", info.State, err)
+	}
+	infos, err := s.Analyses("proj-1")
+	if err != nil {
+		t.Fatalf("Analyses: %v", err)
+	}
+	for _, info := range infos {
+		if info.ID == id {
+			t.Errorf("Analyses lists %s in state %q, want it absent", id, info.State)
+		}
+	}
+}
+
 func writeCommittedStatus(t *testing.T, s *Store, id, status string) {
 	t.Helper()
 	dir := filepath.Join(s.Root(), "projects", "proj-1", "analyses", id)
