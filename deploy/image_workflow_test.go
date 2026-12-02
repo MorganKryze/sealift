@@ -1,0 +1,393 @@
+package deploy
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type workflowStep struct {
+	Name string
+	ID   string
+	Uses string
+	With map[string]any
+	Run  string
+}
+
+type workflowJob struct {
+	Name        string
+	Needs       any
+	If          string
+	Permissions map[string]string
+	Strategy    struct {
+		Matrix struct {
+			Include []map[string]string
+		}
+	}
+	Steps []workflowStep
+}
+
+type workflow struct {
+	Permissions map[string]string
+	Jobs        map[string]workflowJob
+}
+
+// workflowImage is one image the workflow builds, with its Dockerfile
+// target.
+type workflowImage struct {
+	name, target string
+}
+
+var workflowImages = []workflowImage{{"sealift", ""}, {"sealift-import", "importer"}}
+
+const (
+	buildPushAction = "docker/build-push-action@"
+	releaseGuard    = "startsWith(github.ref, 'refs/tags/v')"
+	runTag          = ":${{ github.sha }}-${{ steps.version.outputs.value }}-${{ matrix.arch }}"
+)
+
+func imageWorkflow(t *testing.T) workflow {
+	t.Helper()
+	var w workflow
+	load(t, "../.github/workflows/image.yml", &w)
+	return w
+}
+
+func job(t *testing.T, w workflow, name string) workflowJob {
+	t.Helper()
+	j, ok := w.Jobs[name]
+	if !ok {
+		t.Fatalf("no job %s", name)
+	}
+	return j
+}
+
+func (j workflowJob) needs() []string {
+	switch v := j.Needs.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, n := range v {
+			out = append(out, fmt.Sprint(n))
+		}
+		return out
+	}
+	return nil
+}
+
+func (j workflowJob) arches() []string {
+	var out []string
+	for _, row := range j.Strategy.Matrix.Include {
+		out = append(out, row["arch"])
+	}
+	return out
+}
+
+// imageBuild returns the index and the step of j that builds image with
+// docker/build-push-action, or -1 when none does or more than one does.
+func imageBuild(t *testing.T, j workflowJob, image workflowImage) (int, workflowStep) {
+	t.Helper()
+	found := -1
+	for i, s := range j.Steps {
+		if !strings.HasPrefix(s.Uses, buildPushAction) {
+			continue
+		}
+		if target, _ := s.With["target"].(string); target != image.target {
+			continue
+		}
+		if found >= 0 {
+			t.Errorf("%s: two steps build the %q target", j.Name, image.target)
+			return -1, workflowStep{}
+		}
+		found = i
+	}
+	if found < 0 {
+		t.Errorf("%s: no step builds %s", j.Name, image.name)
+		return -1, workflowStep{}
+	}
+	return found, j.Steps[found]
+}
+
+// runLines returns the trimmed lines of every run script of j.
+func runLines(j workflowJob) []string {
+	var lines []string
+	for _, s := range j.Steps {
+		for line := range strings.SplitSeq(s.Run, "\n") {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
+}
+
+func runIndex(j workflowJob, line string) int {
+	for i, s := range j.Steps {
+		for l := range strings.SplitSeq(s.Run, "\n") {
+			if strings.TrimSpace(l) == line {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func TestImageWorkflowKeepsTheRequiredJobNames(t *testing.T) {
+	w := imageWorkflow(t)
+	want := []string{"build", "chart", "check-version", "merge-manifest", "smoke-test"}
+	if got := slices.Sorted(maps.Keys(w.Jobs)); !slices.Equal(got, want) {
+		t.Errorf("jobs = %v, want %v", got, want)
+	}
+	if got := job(t, w, "smoke-test").Name; got != "smoke test (native amd64)" {
+		t.Errorf("smoke-test name = %q, want %q", got, "smoke test (native amd64)")
+	}
+	build := job(t, w, "build")
+	var names []string
+	for _, arch := range build.arches() {
+		names = append(names, strings.ReplaceAll(build.Name, "${{ matrix.arch }}", arch))
+	}
+	if want := []string{"build (amd64, native)", "build (arm64, native)"}; !slices.Equal(names, want) {
+		t.Errorf("build names = %v, want %v", names, want)
+	}
+}
+
+func TestImageWorkflowScansBothImages(t *testing.T) {
+	smoke := job(t, imageWorkflow(t), "smoke-test")
+	check := runIndex(smoke, "sh scripts/image-check.sh sealift:smoke-test sealift-import:smoke-test")
+	if check < 0 {
+		t.Error("smoke-test does not run scripts/image-check.sh on both images")
+	}
+	for _, image := range workflowImages {
+		local := image.name + ":smoke-test"
+		i, s := imageBuild(t, smoke, image)
+		if i < 0 {
+			continue
+		}
+		if s.With["load"] != true || s.With["tags"] != local {
+			t.Errorf("%s: build loads %v with tags %v, want true and %s", image.name, s.With["load"], s.With["tags"], local)
+		}
+		scan := runIndex(smoke, "trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress "+local)
+		switch {
+		case scan < 0:
+			t.Errorf("%s: smoke-test does not scan it with trivy", local)
+		case scan < i:
+			t.Errorf("%s: scanned before it is built", local)
+		}
+		if check >= 0 && check < i {
+			t.Errorf("%s: image-check runs before it is built", local)
+		}
+	}
+}
+
+func TestImageWorkflowPublishesBothImages(t *testing.T) {
+	w := imageWorkflow(t)
+	build := job(t, w, "build")
+	if want := []string{"amd64", "arm64"}; !slices.Equal(build.arches(), want) {
+		t.Errorf("build arches = %v, want %v", build.arches(), want)
+	}
+	version := slices.IndexFunc(build.Steps, func(s workflowStep) bool { return s.ID == "version" })
+	if version < 0 {
+		t.Fatal("build has no version step")
+	}
+	for _, image := range workflowImages {
+		i, s := imageBuild(t, build, image)
+		if i < 0 {
+			continue
+		}
+		if i < version {
+			t.Errorf("%s: built before the version step", image.name)
+		}
+		if got := fmt.Sprint(s.With["platforms"]); got != "linux/${{ matrix.arch }}" {
+			t.Errorf("%s: platforms = %s", image.name, got)
+		}
+		if got := fmt.Sprint(s.With["push"]); got != "${{ github.event_name != 'pull_request' }}" {
+			t.Errorf("%s: push = %s", image.name, got)
+		}
+		if got := strings.TrimSpace(fmt.Sprint(s.With["build-args"])); got != "VERSION=${{ steps.version.outputs.value }}" {
+			t.Errorf("%s: build-args = %q", image.name, got)
+		}
+	}
+	merged := mergeCommands(t, job(t, w, "merge-manifest"))
+	if got := slices.Sorted(maps.Keys(merged)); !slices.Equal(got, []string{"sealift", "sealift-import"}) {
+		t.Errorf("merge-manifest merges %v, want sealift and sealift-import", got)
+	}
+}
+
+var ghcrRef = regexp.MustCompile(`ghcr\.io/morgankryze/([a-z-]+):([^"\s]*)`)
+
+// mergeCommand is one docker buildx imagetools create of the merge script:
+// the tags it writes and the per-run tags it reads.
+type mergeCommand struct {
+	tags, sources []string
+}
+
+// mergeCommands reads the merge script of j and returns its imagetools
+// commands by image. A command whose tags and sources name more than one
+// image fails the test.
+func mergeCommands(t *testing.T, j workflowJob) map[string]mergeCommand {
+	t.Helper()
+	script := strings.ReplaceAll(strings.Join(runLines(j), "\n"), "\\\n", " ")
+	arrays := map[string][]string{}
+	assign := regexp.MustCompile(`^(\w+)\+?=\((.*)\)$`)
+	for line := range strings.SplitSeq(script, "\n") {
+		if m := assign.FindStringSubmatch(line); m != nil {
+			arrays[m[1]] = append(arrays[m[1]], m[2])
+		}
+	}
+	expand := regexp.MustCompile(`"\$\{(\w+)\[@\]\}"`)
+	out := map[string]mergeCommand{}
+	for line := range strings.SplitSeq(script, "\n") {
+		rest, ok := strings.CutPrefix(line, "docker buildx imagetools create ")
+		if !ok {
+			continue
+		}
+		var c mergeCommand
+		for _, m := range expand.FindAllStringSubmatch(rest, -1) {
+			for _, a := range arrays[m[1]] {
+				c.tags = append(c.tags, ghcrRefs(a)...)
+			}
+		}
+		c.sources = ghcrRefs(expand.ReplaceAllString(rest, ""))
+		images := map[string]bool{}
+		for _, ref := range append(slices.Clone(c.tags), c.sources...) {
+			images[ghcrRef.FindStringSubmatch(ref)[1]] = true
+		}
+		if len(images) != 1 {
+			t.Errorf("merge-manifest: %q names %d images, want 1", line, len(images))
+			continue
+		}
+		image := slices.Collect(maps.Keys(images))[0]
+		if _, dup := out[image]; dup {
+			t.Errorf("merge-manifest merges %s twice", image)
+		}
+		out[image] = c
+	}
+	return out
+}
+
+func ghcrRefs(s string) []string {
+	return ghcrRef.FindAllString(s, -1)
+}
+
+func TestImageWorkflowTagsEachRunPerImage(t *testing.T) {
+	w := imageWorkflow(t)
+	build := job(t, w, "build")
+	for _, image := range workflowImages {
+		if i, s := imageBuild(t, build, image); i >= 0 {
+			if want := "ghcr.io/morgankryze/" + image.name + runTag; s.With["tags"] != want {
+				t.Errorf("%s: tags = %v, want %s", image.name, s.With["tags"], want)
+			}
+		}
+	}
+	merged := mergeCommands(t, job(t, w, "merge-manifest"))
+	for _, image := range workflowImages {
+		c, ok := merged[image.name]
+		if !ok {
+			t.Errorf("merge-manifest does not merge %s", image.name)
+			continue
+		}
+		base := "ghcr.io/morgankryze/" + image.name + ":"
+		if want := []string{base + "$SHA-$stamp-amd64", base + "$SHA-$stamp-arm64"}; !slices.Equal(c.sources, want) {
+			t.Errorf("%s: merges %v, want %v", image.name, c.sources, want)
+		}
+		if want := []string{base + "$SHA", base + "$version", base + "latest"}; !slices.Equal(c.tags, want) {
+			t.Errorf("%s: tags %v, want %v", image.name, c.tags, want)
+		}
+	}
+}
+
+func TestImageWorkflowGuardsTheReleaseJobs(t *testing.T) {
+	w := imageWorkflow(t)
+	for _, name := range []string{"check-version", "chart"} {
+		if got := job(t, w, name).If; got != releaseGuard {
+			t.Errorf("%s: if = %q, want %q", name, got, releaseGuard)
+		}
+	}
+	if got := job(t, w, "merge-manifest").If; got != "github.event_name != 'pull_request'" {
+		t.Errorf("merge-manifest: if = %q", got)
+	}
+	lines := runLines(job(t, w, "merge-manifest"))
+	open := slices.Index(lines, `if [[ "$REF" == refs/tags/v* ]]; then`)
+	if open < 0 {
+		t.Fatal("merge-manifest has no refs/tags/v* branch")
+	}
+	end := open + slices.Index(lines[open:], "fi")
+	if end < open {
+		t.Fatal("merge-manifest: the refs/tags/v* branch has no fi")
+	}
+	release := 0
+	for i, line := range lines {
+		if !strings.Contains(line, "$version") && !strings.Contains(line, ":latest") && !strings.HasPrefix(line, "version=") {
+			continue
+		}
+		if i <= open || i >= end {
+			t.Errorf("merge-manifest: %q sits outside the refs/tags/v* branch", line)
+			continue
+		}
+		release++
+	}
+	if release == 0 {
+		t.Error("merge-manifest adds no release tag in the refs/tags/v* branch")
+	}
+}
+
+func TestImageWorkflowChecksBothVersionsBeforeTheChart(t *testing.T) {
+	w := imageWorkflow(t)
+	if got := job(t, w, "chart").needs(); !slices.Equal(got, []string{"check-version"}) {
+		t.Errorf("chart needs %v, want check-version", got)
+	}
+	check := job(t, w, "check-version")
+	if got := check.needs(); !slices.Equal(got, []string{"merge-manifest"}) {
+		t.Errorf("check-version needs %v, want merge-manifest", got)
+	}
+	if want := []string{"amd64", "arm64"}; !slices.Equal(check.arches(), want) {
+		t.Errorf("check-version arches = %v, want %v", check.arches(), want)
+	}
+	lines := runLines(check)
+	for _, want := range []string{
+		"set -euo pipefail",
+		`image="ghcr.io/morgankryze/$1:${GITHUB_REF_NAME#v}"`,
+		`docker pull --quiet --platform "linux/$ARCH" "$image"`,
+		`got=$(docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/sealift "$image" version)`,
+		`if [[ "$got" != "$GITHUB_REF_NAME" ]]; then`,
+		`echo "::error::$image on linux/$ARCH reports version $got, want $GITHUB_REF_NAME"`,
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("check-version does not run %s", want)
+		}
+	}
+	for _, image := range workflowImages {
+		if !slices.Contains(lines, "check "+image.name) {
+			t.Errorf("check-version does not check %s", image.name)
+		}
+	}
+}
+
+var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
+
+func TestImageWorkflowPinsActionsAndCredentials(t *testing.T) {
+	w := imageWorkflow(t)
+	if want := map[string]string{"contents": "read"}; !maps.Equal(w.Permissions, want) {
+		t.Errorf("permissions = %v, want %v", w.Permissions, want)
+	}
+	for name, j := range w.Jobs {
+		for perm, level := range j.Permissions {
+			if level != "read" && (perm != "packages" || level != "write") {
+				t.Errorf("%s: permission %s: %s", name, perm, level)
+			}
+		}
+		for _, s := range j.Steps {
+			if s.Uses != "" && !pinnedAction.MatchString(s.Uses) {
+				t.Errorf("%s: %s is not pinned to a commit", name, s.Uses)
+			}
+			if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["persist-credentials"] != false {
+				t.Errorf("%s: checkout keeps its credentials", name)
+			}
+			if strings.Contains(s.Run, "secrets.") {
+				t.Errorf("%s: %q reads a secret on its command line", name, s.Name)
+			}
+		}
+	}
+}
