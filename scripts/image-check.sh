@@ -123,16 +123,19 @@ check_importer_default_command() {
 	expect importer-default 2 "$no_settings" "$importer"
 }
 
-check_exporter_refuses_import_server() {
-	expect exporter-script-refusal 2 "$(exporter_refusal import-server)" --cap-drop ALL --read-only "$exporter" sealift import-server -settings /x
+# The start script refuses each import command in both spellings under
+# --cap-drop ALL, before the capable binary would need its capability.
+check_exporter_script_refuses_import_roles() {
+	for command in import import-server rollback-list; do
+		expect exporter-script-refusal 2 "$(exporter_refusal "$command")" --cap-drop ALL --read-only "$exporter" sealift "$command" /x
+		expect exporter-script-refusal 2 "$(exporter_refusal "$command")" --cap-drop ALL --read-only "$exporter" /usr/local/bin/sealift "$command" /x
+	done
 }
 
-check_exporter_refuses_rollback_list() {
-	expect exporter-rollback-list-refusal 2 "$(exporter_refusal rollback-list)" --cap-drop ALL "$exporter" sealift rollback-list /x
-}
-
-check_exporter_binary_refuses_import() {
-	expect exporter-binary-refusal 2 "$(exporter_refusal import)" --entrypoint /usr/local/bin/sealift "$exporter" import
+check_exporter_binary_refuses_import_roles() {
+	for command in import import-server rollback-list; do
+		expect exporter-binary-refusal 2 "$(exporter_refusal "$command")" --entrypoint /usr/local/bin/sealift "$exporter" "$command" /x
+	done
 }
 
 check_exporter_has_one_binary() {
@@ -208,9 +211,8 @@ check_importer_refuses_collection
 check_importer_version
 check_importer_runs_rollback_list
 check_importer_default_command
-check_exporter_refuses_import_server
-check_exporter_refuses_rollback_list
-check_exporter_binary_refuses_import
+check_exporter_script_refuses_import_roles
+check_exporter_binary_refuses_import_roles
 check_exporter_has_one_binary
 check_exporter_version
 check_importer_size
