@@ -243,3 +243,36 @@ func TestRollbackListRefusesADirectoryPutInPlaceAfterItsCheck(t *testing.T) {
 		t.Errorf("stdout %q, want nothing", stdout.String())
 	}
 }
+
+func TestRollbackListRefusesALinkPutInPlaceAfterItsCheck(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "import.json")
+	if err := os.WriteFile(file, []byte(`{"formatVersion":1,"attempts":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "other.json")
+	if err := os.WriteFile(target, []byte(`{"formatVersion":1,"attempts":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked := lstat
+	t.Cleanup(func() { lstat = checked })
+	lstat = func(path string) (os.FileInfo, error) {
+		info, err := checked(path)
+		if err == nil {
+			if err = os.Remove(path); err == nil {
+				err = os.Symlink(target, path)
+			}
+		}
+		return info, err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runRollbackList([]string{file}, &stdout, &stderr); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if got, want := stderr.String(), file+" is not an import record\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout %q, want nothing", stdout.String())
+	}
+}

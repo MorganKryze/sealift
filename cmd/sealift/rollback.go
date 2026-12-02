@@ -43,6 +43,9 @@ func runRollbackList(args []string, stdout, stderr io.Writer) int {
 		return notARecord()
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return notARecord()
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sealift rollback-list: %v\n", err)
 		return 1
