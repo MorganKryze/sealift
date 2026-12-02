@@ -40,7 +40,7 @@ function publisherOf(p: AddedPackage): string {
 }
 
 /** value once it has stayed the same for ms. */
-function useSettled<T>(value: T, ms: number): T {
+export function useSettled<T>(value: T, ms: number): T {
   const [settled, setSettled] = useState(value)
   useEffect(() => {
     const timer = setTimeout(() => setSettled(value), ms)

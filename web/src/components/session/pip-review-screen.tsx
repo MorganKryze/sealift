@@ -1,23 +1,25 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, ArrowUpRight, ChevronDown, CircleAlert, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageX, Plus, Shield } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronDown, CircleAlert, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Plus, Shield } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { queueExport, type Analysis, type Project } from "@/api/projects"
+import { checkReview, queueAnalysis, queueExport, type Analysis, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
+import { useSettled } from "@/components/add/add-review"
 import { ProblemNotice } from "@/components/problem-notice"
 import { PUBLISHES } from "@/components/session/analysis-screen"
 import { useInstance } from "@/components/ephemeral"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { PipWheels } from "@/components/session/pip-wheels"
 import { ReadySummary } from "@/components/session/ready-summary"
-import { CveTable, ReasonBand, ReasonRow } from "@/components/session/reasons-block"
-import { PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, VersionChange, pipCve, severityOf } from "@/components/session/review-panels"
+import { CveTable, MissingRows, ReasonBand, ReasonRow } from "@/components/session/reasons-block"
+import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, VersionChange, pipCve, severityOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
+import { needKey, reasonsFor } from "@/lib/addReview"
 import {
   pipCveTotals,
   pipGroups,
@@ -133,7 +135,10 @@ interface PipReviewScreenProps {
   onNavigateStep: (step: StepId) => void
 }
 
-type Opened = { kind: PipNeededReason["kind"]; name: string }
+type Opened = { kind: PipNeededReason["kind"] | "missing"; name: string }
+
+/** How long the page waits after a change before it asks the check again. */
+const SETTLE_MS = 250
 
 /**
  * The Review step of a pip crossing: what holds Seal first (a package with no wheel, then the reasons a
@@ -154,8 +159,38 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const needed = yankedRefused ? asked.filter((need) => need.kind !== "yanked") : asked
   const refused = yankedRefused ? asked.filter((need) => need.kind === "yanked").map((need) => need.name) : []
 
+  // The export's own check answers what a left-out pin needs; the last answer stays until the next one
+  // comes, so its needs shape the next request.
+  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
+  const missingNeeds = lastNeeds.filter((need) => need.kind === "missing")
+  const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
+  const request: ExportRequest = { selection: {}, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons] }
+  const sent = JSON.stringify(request)
+  const settled = useSettled(sent, SETTLE_MS)
+  const check = useQuery({
+    queryKey: ["review-check", project.id, analysis.id, settled],
+    queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
+    enabled: Boolean(result) && analysis.state === "done",
+  })
+  const answer = check.data
+  if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  // Seal reads only the answer to the request as it stands.
+  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === sent ? answer : undefined
+
+  // A new analysis of the project without the pins the index lacks; the crossing opens on it.
+  const leave = useMutation({
+    mutationFn: (names: string[]) => queueAnalysis(project.id, analysis.id, names),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["project", project.id] })
+      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id } })
+    },
+  })
+  const leaveError = leave.error instanceof ApiError ? leave.error : null
+
   const sealMutation = useMutation({
-    mutationFn: () => queueExport(project.id, analysis.id, { selection: {}, includeProject: false, reasons: pipReasonsToSend(needed, reasons.reasons) }),
+    mutationFn: () => queueExport(project.id, analysis.id, request),
     onSuccess: (created) => {
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) => (prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev))
       onNavigateStep("export")
@@ -189,12 +224,14 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   waiting.missing = needed.filter((need) => !pipReasonWritten(reasons.reasons[need.key])).map((need) => need.name)
   const groups = pipGroups(result)
   const totals = pipCveTotals(result)
-  const things = waiting.noWheel.length + refused.length + waiting.missing.length
+  const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
+  const things = waiting.noWheel.length + refused.length + waiting.missing.length + missingWaiting.length
   const ready = things === 0
-  const title = ready ? "Ready to seal" : things === 1 ? "One thing needs you" : `${plural(things, "thing", "things")} need you`
+  const title =
+    !answer && (result.without?.length ?? 0) > 0 ? "Checking the review" : ready ? "Ready to seal" : things === 1 ? "One thing needs you" : `${plural(things, "thing", "things")} need you`
   const shownNames = new Map(result.packages.map((pkg) => [pkg.name, pipName(pkg)]))
   const shownOf = (names: string[]) => names.map((name) => shownNames.get(name) ?? name)
-  const waitingNames = shownOf([...new Set(waiting.missing)])
+  const waitingNames = [...missingWaiting, ...shownOf([...new Set(waiting.missing)])]
   const cause =
     waiting.noWheel.length > 0
       ? `Opens once ${andList(shownOf(waiting.noWheel))} ${waiting.noWheel.length === 1 ? "has" : "have"} a wheel for the target.`
@@ -202,7 +239,19 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         ? `This instance refuses every yanked release: ${andList(shownOf(refused))} cannot cross.`
         : waitingNames.length > 0
         ? `Opens once ${andList(waitingNames)} ${waitingNames.length === 1 ? "has" : "have"} a reason.`
-        : undefined
+        : check.isError
+          ? "Opens once the check answers."
+          : !current
+            ? "Checking the review."
+            : current.ready
+              ? undefined
+              : current.reasonProblems.length > 0
+                ? "Opens once each reason reads right."
+                : current.refusals.length > 0
+                  ? current.refusals.join(" ")
+                  : "Opens once the check is ready."
+  const offered = result.missing?.offered ? result.missing.dependencies.filter((d) => d.direct).map((d) => d.name) : []
+  const offer = offered.length > 0 ? { names: offered, pending: leave.isPending, onPress: () => leave.mutate(offered) } : undefined
 
   const byName = new Map(result.packages.map((pkg) => [pkg.name, pkg]))
   const order: PipGroupKey[] = result.previous ? ["changed", "added", "fix", "unchanged"] : ["fix", "packages"]
@@ -263,7 +312,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
 
       <AnalysisWarnings warnings={result.warnings} />
 
-      {hasNoWheel ? <NoWheelBlock result={result} names={waiting.noWheel} onReplace={replace} /> : null}
+      <MissingRows needs={missingNeeds} without={result.without ?? []} reasons={missingReasons} onDecide={(name) => setOpened({ kind: "missing", name })} />
+
+      {hasNoWheel ? <NoWheelBlock result={result} names={waiting.noWheel} onReplace={replace} offer={offer} /> : null}
+      {leaveError ? <ProblemNotice status={leaveError.status} problem={leaveError.problem} className="mb-3" /> : null}
 
       <PipReasons
         result={result}
@@ -323,7 +375,29 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
           onClose={() => setOpened(null)}
         />
       ) : null}
-      {opened && openedPkg && opened.kind !== "major-jump" ? (
+      {opened?.kind === "missing"
+        ? (() => {
+            const left = result.without?.find((d) => d.name === opened.name)
+            const version = missingNeeds.find((n) => n.dependencies[0] === opened.name)?.version ?? left?.version ?? ""
+            const key = needKey({ kind: "missing", dependencies: [opened.name] })
+            return (
+              <AddDecidePanel
+                name={opened.name}
+                version={version}
+                cves={[]}
+                publisher={{ state: "not-available" }}
+                fact={`${opened.name} ${version} is not on ${left?.registry ?? "the index"}. The archive does not carry it.`}
+                reason={reasons.reasons[key] ?? ""}
+                onClose={() => setOpened(null)}
+                onRecord={(choice) => {
+                  if (choice.carry) reasons.setReason(key, choice.reason)
+                  setOpened(null)
+                }}
+              />
+            )
+          })()
+        : null}
+      {opened && openedPkg && opened.kind !== "major-jump" && opened.kind !== "missing" ? (
         <PipDecidePanel
           pkg={openedPkg}
           kind={opened.kind}
@@ -338,8 +412,18 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   )
 }
 
-/** The red block of the packages the target cannot install, with Replace files in its band. */
-function NoWheelBlock({ result, names, onReplace }: { result: PipAnalysisResult; names: string[]; onReplace: () => void }) {
+interface Offer {
+  /** The pins the server offers to analyse without. */
+  names: string[]
+  pending: boolean
+  onPress: () => void
+}
+
+/**
+ * The red block of the packages the target cannot install, with Replace files in its band and, for pins
+ * the index does not hold when the server offers it, Analyse without.
+ */
+function NoWheelBlock({ result, names, onReplace, offer }: { result: PipAnalysisResult; names: string[]; onReplace: () => void; offer?: Offer }) {
   const heading = `${plural(names.length, "package", "packages")} with no wheel for the target`
   return (
     <section aria-label={heading} className="mb-3 overflow-hidden rounded-xl border border-bad-line bg-bg">
@@ -353,6 +437,19 @@ function NoWheelBlock({ result, names, onReplace }: { result: PipAnalysisResult;
           <FileUp aria-hidden="true" />
           Replace files
         </Button>
+        {offer ? (
+          <Button
+            type="button"
+            variant="outline"
+            aria-busy={offer.pending ? true : undefined}
+            onClick={() => {
+              if (!offer.pending) offer.onPress()
+            }}
+          >
+            {offer.pending ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <PackageMinus aria-hidden="true" />}
+            {offer.pending ? "Starting" : offer.names.length === 1 ? `Analyse without ${offer.names[0]}` : `Analyse without these ${offer.names.length}`}
+          </Button>
+        ) : null}
       </div>
       <ul className="flex flex-col gap-1.5 p-1.5">
         {names.map((name) => {
@@ -368,7 +465,7 @@ function NoWheelBlock({ result, names, onReplace }: { result: PipAnalysisResult;
                 </p>
                 <PinnedIn pkg={{ pinnedAt: blocking?.pinnedAt ?? pkg?.pinnedAt, files: pkg?.files }} className="text-[12.5px] text-ink-2" />
               </div>
-              <p className="min-w-0 text-[13px] text-ink sm:border-l sm:border-bad-line/60 sm:pl-3">{blocking ? (PUBLISHES[blocking.kind] ?? "Publishes no wheel for the target.") : "Publishes no wheel for the target."}</p>
+              <p className="min-w-0 text-[13px] text-ink sm:border-l sm:border-bad-line/60 sm:pl-3">{blocking?.kind === "missing" && blocking.registry ? `Not on ${blocking.registry}` : blocking ? (PUBLISHES[blocking.kind] ?? "Publishes no wheel for the target.") : "Publishes no wheel for the target."}</p>
             </li>
           )
         })}

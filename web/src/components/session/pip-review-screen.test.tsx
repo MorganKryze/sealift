@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { getProject, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
+import { checkReview, getProject, queueAnalysis, queueExport, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -86,6 +86,63 @@ beforeEach(() => {
   router.search = {}
   vi.mocked(queueExport).mockReset()
   vi.mocked(getProject).mockReset()
+  vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
+  vi.mocked(queueAnalysis).mockReset()
+})
+
+function checked(more: Partial<ReviewCheck> = {}): ReviewCheck {
+  return { ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] }, ...more }
+}
+
+describe("a pin the index does not hold", () => {
+  const REDIS = pkg("redis", "9.9.9", { pinnedAt: at("requirements.txt", 8), wheel: undefined })
+  const notOnIndex = resultOf([...PACKAGES, REDIS].sort((a, b) => a.name.localeCompare(b.name)), {
+    blocking: [{ name: "redis", version: "9.9.9", kind: "missing", detail: "", registry: "pypi.org", pinnedAt: at("requirements.txt", 8) }],
+    missing: { dependencies: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }], count: 1, direct: 7, offered: true },
+  })
+
+  it("shows Not on the host and Analyse without in the red block", async () => {
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261202T120000Z" } as Analysis)
+    renderReview(notOnIndex, WRITTEN)
+    const block = screen.getByRole("region", { name: /with no wheel for the target/ })
+    expect(within(block).getByText("Not on pypi.org")).toBeInTheDocument()
+    expect(within(block).getByRole("button", { name: "Replace files" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(within(block).getByRole("button", { name: "Analyse without redis" }))
+    await waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID, ["redis"]))
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" } }))
+    expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
+  })
+
+  it("keeps Publishes no file for this version for a version listed with no file", () => {
+    renderReview({ ...notOnIndex, blocking: [{ ...notOnIndex.blocking[0], kind: "no-files", registry: undefined }], missing: undefined }, WRITTEN)
+    const block = screen.getByRole("region", { name: /with no wheel for the target/ })
+    expect(within(block).getByText("Publishes no file for this version.")).toBeInTheDocument()
+    expect(within(block).queryByText(/Not on/)).not.toBeInTheDocument()
+    expect(within(block).queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("opens Seal only when the server's check answers ready", async () => {
+    let answer: (check: ReviewCheck) => void = () => undefined
+    vi.mocked(checkReview).mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const without = [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }]
+    const need = (covered: boolean) => ({ kind: "missing", dependencies: ["redis"], version: "9.9.9", covered })
+    renderReview({ ...resultOf(PACKAGES), without }, WRITTEN)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    answer(checked({ ready: false, needs: [need(false)] }))
+    const band = await screen.findByRole("group", { name: /^Not in this archive/ })
+    expect(within(band).getByText("Not on pypi.org")).toBeInTheDocument()
+    expect(seal()).toHaveAccessibleDescription("Opens once redis has a reason.")
+    vi.mocked(checkReview).mockResolvedValue(checked({ needs: [need(true)] }))
+    fireEvent.click(within(band).getByRole("button", { name: "Decide redis" }))
+    const panel = await screen.findByRole("dialog")
+    expect(within(panel).getByText("redis 9.9.9 is not on pypi.org. The archive does not carry it.")).toBeInTheDocument()
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The vendor ships it on its own key." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "missing", dependencies: ["redis"], text: "The vendor ships it on its own key." })
+  })
 })
 
 describe("the pip review's head", () => {
@@ -198,6 +255,7 @@ describe("what holds Seal", () => {
       .map((p) => p.textContent ?? "")
       .filter((text) => text.startsWith("“"))
       .map((text) => text.slice(1, -1))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(onNavigateStep).toHaveBeenCalledWith("export"))
     expect(queueExport).toHaveBeenCalledWith("ledger-service", ID, {
@@ -217,7 +275,7 @@ const GUNICORN = pkg("gunicorn", "22.0.0", { pinnedAt: at("requirements.txt", 8)
 const READY = resultOf([...PACKAGES, GUNICORN].sort((a, b) => a.name.localeCompare(b.name)))
 
 describe("Ready to seal", () => {
-  it("reads Ready to seal once nothing needs you", () => {
+  it("reads Ready to seal once nothing needs you", async () => {
     renderReview(READY, WRITTEN)
     expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeDefined()
     expect(screen.getByText("pins in", { exact: false })).toHaveTextContent("6 pins in 2 requirements files")
@@ -234,7 +292,7 @@ describe("Ready to seal", () => {
     expect(screen.getByRole("region", { name: /^Wheels for Python 3\.11\.2/ })).toBeDefined()
     // Ready shows no group of the set: Review keeps them.
     expect(document.querySelector("[data-group]")).toBeNull()
-    expect(seal().getAttribute("aria-disabled")).toBeNull()
+    await waitFor(() => expect(seal().getAttribute("aria-disabled")).toBeNull())
     const actions = seal().parentElement as HTMLElement
     expect(actions).toHaveClass("justify-end")
     for (const name of ["What a CVE is", "What a severity is", "What a wheel is", "What a major jump is", "What a yanked release is"]) {
@@ -259,6 +317,7 @@ describe("Ready to seal", () => {
     const detail = "jobs: review.majorJump is refuse: django 4.2.16 to 5.1.4 is a major jump and cannot cross; review.yanked is refuse: requests 2.32.0 is yanked on the index and cannot cross"
     vi.mocked(queueExport).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "queue export", status: 409, detail }))
     renderReview(READY, WRITTEN)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     const alert = await screen.findByRole("alert")
     const jump = within(alert).getByText("This instance refuses every major jump").closest("[data-refusal]") as HTMLElement
@@ -278,6 +337,7 @@ describe("Ready to seal", () => {
     const detail = "django 4.2.16 to 5.1.4 is a major jump and needs a reason; reason 3 (yanked) repeats the reason for requests"
     vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { type: "about:blank", title: "invalid export reasons", status: 400, detail }))
     renderReview(READY, WRITTEN)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     const alert = await screen.findByRole("alert")
     expect(within(alert).getByText("The server did not take these reasons")).toBeDefined()
