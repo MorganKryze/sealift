@@ -117,7 +117,7 @@ export interface paths {
         put?: never;
         /**
          * Queue an analysis for the project
-         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise.
+         * @description Queues an update of the project's set. With `retry`, it queues the named analysis again: its add, moves included, when that analysis is an add that failed, was cancelled or was interrupted, an update otherwise. A retried update leaves out the dependencies the retried analysis left out. A body naming dependencies to leave out needs `retry`, and takes only the dependencies the retried analysis found missing under an offer or left out itself: for npm, its `failure.missing`; for pip, its `pipResult.missing`. An analysis still queued when the server restarts is dropped, and the dependencies it was to leave out with it; the analysis it retried stays, so the request can be sent again.
          */
         post: operations["queueAnalysis"];
         delete?: never;
@@ -828,6 +828,36 @@ export interface components {
         Failure: {
             step: string;
             message: string;
+            missing?: components["schemas"]["Missing"];
+        };
+        /** @description The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. */
+        QueueAnalysisRequest: {
+            without: string[];
+        };
+        /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer. */
+        Missing: {
+            /** @description Sorted by name, at most 50. */
+            dependencies: components["schemas"]["MissingDependency"][];
+            /** @description Every missing dependency found, including those past the 50 listed. */
+            count: number;
+            /** @description The number of dependencies the project's set names, those the analysis left out included. */
+            direct: number;
+            /** @description Whether an analysis without them may be asked: 1 to 10 of them with those the analysis left out, fewer than half the set, each named by the set, and the analysis not an add. */
+            offered: boolean;
+        };
+        /** @description One dependency the registry or the package index does not hold. */
+        MissingDependency: {
+            name: string;
+            /** @description The pin, or for a dependency the set does not name, the version or range pnpm or uv asked for; empty when the tool named none. */
+            version: string;
+            /** @description The host, and port when given, of the registry or index asked; never its credentials. */
+            registry: string;
+            /** @description The registry or index knows no package or project of that name. Absent when it knows it. */
+            unknown?: boolean;
+            /** @description The project's set names it; only these can be left out. */
+            direct: boolean;
+            /** @description For an npm dependency the set does not name, the package pnpm says asked for it. */
+            askedBy?: string;
         };
         /** @description CVE counts by severity, critical to unknown */
         Vector: number[];
@@ -903,6 +933,8 @@ export interface components {
             warnings: string[];
             /** @description The groups of dependencies whose jumps must move together, sorted by name. Absent from an analysis written before families existed. */
             families?: components["schemas"]["Family"][];
+            /** @description The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
+            without?: components["schemas"]["MissingDependency"][];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -947,6 +979,9 @@ export interface components {
             previous?: components["schemas"]["PipPreviousCrossing"];
             /** @description Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left. */
             removed?: components["schemas"]["PipRemoved"][];
+            /** @description The pins this analysis left out, sorted by name, each with the index that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
+            without?: components["schemas"]["MissingDependency"][];
+            missing?: components["schemas"]["Missing"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1055,9 +1090,14 @@ export interface components {
         PipBlocking: {
             name: string;
             version: string;
-            /** @enum {string} */
-            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch";
+            /**
+             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+             * @enum {string}
+             */
+            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch" | "missing";
             detail: string;
+            /** @description For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it. */
+            registry?: string;
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };
@@ -1075,10 +1115,10 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, or keeps a package the add brings or moves whose peer range excludes the project's version. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch";
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing";
             /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
@@ -1097,7 +1137,7 @@ export interface components {
         };
         /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing. */
             kind: string;
             dependencies: string[];
             version: string;
@@ -1420,7 +1460,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["QueueAnalysisRequest"];
+            };
+        };
         responses: {
             /** @description Analysis queued */
             202: {

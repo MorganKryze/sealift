@@ -123,6 +123,10 @@ func (e *PipExport) Run(ctx context.Context, emit func(Event)) (err error) {
 		return err
 	}
 
+	if err := stillMissingOnIndex(ctx, e.Index, e.Analysis.Result.Without); err != nil {
+		emitFailedStep(record, "package-list", 0, err)
+		return err
+	}
 	pkgs, err := e.packageList(record)
 	if err != nil {
 		return err

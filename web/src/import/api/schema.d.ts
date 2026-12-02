@@ -513,6 +513,8 @@ export interface components {
             added?: components["schemas"]["ReviewAdded"][];
             /** @description The peer conflicts an add carries, each with its reason. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier. */
             peers?: components["schemas"]["ReviewPeer"][];
+            /** @description The dependencies the archive does not carry, each with the host that did not hold it and the reason given for leaving it out. Absent from a review that leaves none out, and from every archive sealed before sealift recorded it. */
+            missing?: components["schemas"]["SignedMissing"][];
         };
         /** @description A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity */
         ReviewUpdate: {
@@ -567,6 +569,15 @@ export interface components {
             version: string;
             /** @description The package the add names, or the dependency it moves, that brings a hidden one; absent on a package the add names */
             via?: string;
+        };
+        /** @description A dependency the archive does not carry: its version, the host of the registry or index that did not hold it, and the reason given for leaving it out */
+        SignedMissing: {
+            dependency: string;
+            /** @description An exact version, at most 256 bytes */
+            version: string;
+            /** @description The registry's or index's host, with its port when it has one */
+            registry: string;
+            reason: string;
         };
         /** @description A peer conflict an add carries: the package and its version, the peer whose range leaves out the version the project holds, and the reason given for carrying it */
         ReviewPeer: {
@@ -624,11 +635,14 @@ export interface components {
             /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
             carriedMore?: number;
         };
-        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict */
+        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry */
         CarriedItem: {
-            /** @enum {string} */
-            kind: "cve" | "jump" | "yanked" | "peer";
-            /** @description name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency */
+            /**
+             * @description missing is absent from every record written before sealift recorded it.
+             * @enum {string}
+             */
+            kind: "cve" | "jump" | "yanked" | "peer" | "missing";
+            /** @description name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency */
             subject: string;
             /** @description The CVE ids, on a cve item only */
             ids?: string[];

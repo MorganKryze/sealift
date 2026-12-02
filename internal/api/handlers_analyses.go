@@ -10,7 +10,7 @@ import (
 )
 
 // QueueAnalysis queues an analysis for the project, or retries the one
-// the request names.
+// the request names, leaving out the dependencies a body names.
 func (h *Handlers) QueueAnalysis(_ context.Context, req QueueAnalysisRequestObject) (QueueAnalysisResponseObject, error) {
 	if missing := h.notReady(); missing != nil {
 		return QueueAnalysisdefaultApplicationProblemPlusJSONResponse(toolsMissingProblem(missing)), nil
@@ -19,6 +19,16 @@ func (h *Handlers) QueueAnalysis(_ context.Context, req QueueAnalysisRequestObje
 	if req.Params.Retry != nil {
 		retry := *req.Params.Retry
 		queue = func(projectID string) (store.AnalysisInfo, error) { return h.Service.RetryAnalysis(projectID, retry) }
+	}
+	if req.Body != nil {
+		retry := ""
+		if req.Params.Retry != nil {
+			retry = *req.Params.Retry
+		}
+		names := req.Body.Without
+		queue = func(projectID string) (store.AnalysisInfo, error) {
+			return h.Service.AnalyseWithout(projectID, retry, names)
+		}
 	}
 	info, err := queue(req.ProjectId)
 	if err != nil {

@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ComponentType, ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { getProject, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
+import { checkReview, getProject, queueAnalysis, queueExport, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -86,6 +86,134 @@ beforeEach(() => {
   router.search = {}
   vi.mocked(queueExport).mockReset()
   vi.mocked(getProject).mockReset()
+  vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
+  vi.mocked(queueAnalysis).mockReset()
+})
+
+function checked(more: Partial<ReviewCheck> = {}): ReviewCheck {
+  return { ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] }, ...more }
+}
+
+describe("a pin the index does not hold", () => {
+  const REDIS = pkg("redis", "9.9.9", { pinnedAt: at("requirements.txt", 8), wheel: undefined })
+  const notOnIndex = resultOf([...PACKAGES, REDIS].sort((a, b) => a.name.localeCompare(b.name)), {
+    blocking: [{ name: "redis", version: "9.9.9", kind: "missing", detail: "", registry: "pypi.org", pinnedAt: at("requirements.txt", 8) }],
+    missing: { dependencies: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }], count: 1, direct: 7, offered: true },
+  })
+
+  it("shows Not on the host and Analyse without in the red block", async () => {
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261202T120000Z" } as Analysis)
+    renderReview(notOnIndex, WRITTEN)
+    const block = screen.getByRole("region", { name: "1 package not on pypi.org" })
+    expect(within(block).getByText("Not on pypi.org")).toBeInTheDocument()
+    expect(within(block).queryByText(/no wheel/)).not.toBeInTheDocument()
+    expect(within(block).getByRole("button", { name: "Replace files" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(within(block).getByRole("button", { name: "Analyse without redis" }))
+    await waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID, ["redis"]))
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261202T120000Z" } }))
+    expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
+  })
+
+  it("words Seal's cause for a pin not on the index as a dependency the archive will not carry", () => {
+    renderReview(notOnIndex, WRITTEN)
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText("Opens once redis is not in the archive, with a reason.")).toBeInTheDocument()
+    expect(screen.queryByText(/redis ha(?:s|ve) a wheel/)).not.toBeInTheDocument()
+  })
+
+  it("names a pin with no wheel and a pin not on the index apart in Seal's cause", () => {
+    renderReview({ ...notOnIndex, packages: [...notOnIndex.packages, NO_WHEEL], blocking: [...withNoWheel.blocking, ...notOnIndex.blocking] }, WRITTEN)
+    expect(screen.getByText("Opens once psycopg2 has a wheel for the target and redis is not in the archive, with a reason.")).toBeInTheDocument()
+  })
+
+  it("offers no Analyse without when the analysis does not offer it", () => {
+    renderReview({ ...notOnIndex, missing: { ...notOnIndex.missing!, offered: false } }, WRITTEN)
+    const block = screen.getByRole("region", { name: "1 package not on pypi.org" })
+    expect(within(block).getByRole("button", { name: "Replace files" })).toBeInTheDocument()
+    expect(within(block).queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("keeps Publishes no file for this version for a version listed with no file", () => {
+    renderReview({ ...notOnIndex, blocking: [{ ...notOnIndex.blocking[0], kind: "no-files", registry: undefined }], missing: undefined }, WRITTEN)
+    const block = screen.getByRole("region", { name: /with no wheel for the target/ })
+    expect(within(block).getByText("Publishes no file for this version.")).toBeInTheDocument()
+    expect(within(block).queryByText(/Not on/)).not.toBeInTheDocument()
+    expect(within(block).queryByRole("button", { name: /Analyse without/ })).not.toBeInTheDocument()
+  })
+
+  it("opens Seal only when the server's check answers ready", async () => {
+    let answer: (check: ReviewCheck) => void = () => undefined
+    vi.mocked(checkReview).mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const without = [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }]
+    const need = (covered: boolean) => ({ kind: "missing", dependencies: ["redis"], version: "9.9.9", covered })
+    renderReview({ ...resultOf(PACKAGES), without }, WRITTEN)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    answer(checked({ ready: false, needs: [need(false)] }))
+    const band = await screen.findByRole("group", { name: /^Not in this archive/ })
+    expect(within(band).getByText("Not on pypi.org")).toBeInTheDocument()
+    expect(seal()).toHaveAccessibleDescription("Opens once redis has a reason.")
+    vi.mocked(checkReview).mockResolvedValue(checked({ needs: [need(true)] }))
+    fireEvent.click(within(band).getByRole("button", { name: "Decide redis" }))
+    const panel = await screen.findByRole("dialog")
+    expect(within(panel).getByText("redis 9.9.9 is not on pypi.org. The archive does not carry it.")).toBeInTheDocument()
+    expect(within(panel).getByText("Not in this archive")).toBeInTheDocument()
+    for (const label of ["Release", "Newest version", "Publisher"]) expect(within(panel).queryByText(label)).not.toBeInTheDocument()
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The vendor ships it on its own key." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "missing", dependencies: ["redis"], text: "The vendor ships it on its own key." })
+  })
+
+  // The check as the export answers a set without redis: its reason covers the need once sent.
+  const missingNeed = (covered: boolean) => ({ kind: "missing", dependencies: ["redis"], version: "9.9.9", covered })
+  const answered = (req: { reasons?: { kind: string }[] }) =>
+    req.reasons?.some((r) => r.kind === "missing") ? checked({ needs: [missingNeed(true)] }) : checked({ ready: false, needs: [missingNeed(false)] })
+  const withoutRedis = { ...resultOf(PACKAGES), without: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }] }
+  const recorded = { ...WRITTEN, "missing:redis": "The vendor ships it on its own key." }
+
+  it("locks Seal again while the check of a changed reason is on its way", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(withoutRedis, recorded)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    // The previous answer, ready, stays on screen while the next one is asked.
+    let answer = () => {}
+    vi.mocked(checkReview).mockImplementation((_p, _a, req) => new Promise((resolve) => (answer = () => resolve(answered(req)))))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: "Change redis" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(checkReview).toHaveBeenCalledTimes(asked + 1))
+    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    answer()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
+
+  it("keeps Seal locked while the check of a changed reason waits for the network", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(withoutRedis, recorded)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    onlineManager.setOnline(false)
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Change redis" }))
+      const panel = await screen.findByRole("dialog")
+      fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+      fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+      // Past the page's 250 ms settle, the next check waits for the network with the ready answer kept.
+      await act(() => new Promise((done) => setTimeout(done, 600)))
+      expect(checkReview).toHaveBeenCalledTimes(asked)
+      expect(seal()).toHaveAttribute("aria-disabled", "true")
+      expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    } finally {
+      onlineManager.setOnline(true)
+    }
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
 })
 
 describe("the pip review's head", () => {
@@ -198,6 +326,7 @@ describe("what holds Seal", () => {
       .map((p) => p.textContent ?? "")
       .filter((text) => text.startsWith("“"))
       .map((text) => text.slice(1, -1))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(onNavigateStep).toHaveBeenCalledWith("export"))
     expect(queueExport).toHaveBeenCalledWith("ledger-service", ID, {
@@ -217,7 +346,7 @@ const GUNICORN = pkg("gunicorn", "22.0.0", { pinnedAt: at("requirements.txt", 8)
 const READY = resultOf([...PACKAGES, GUNICORN].sort((a, b) => a.name.localeCompare(b.name)))
 
 describe("Ready to seal", () => {
-  it("reads Ready to seal once nothing needs you", () => {
+  it("reads Ready to seal once nothing needs you", async () => {
     renderReview(READY, WRITTEN)
     expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeDefined()
     expect(screen.getByText("pins in", { exact: false })).toHaveTextContent("6 pins in 2 requirements files")
@@ -234,7 +363,7 @@ describe("Ready to seal", () => {
     expect(screen.getByRole("region", { name: /^Wheels for Python 3\.11\.2/ })).toBeDefined()
     // Ready shows no group of the set: Review keeps them.
     expect(document.querySelector("[data-group]")).toBeNull()
-    expect(seal().getAttribute("aria-disabled")).toBeNull()
+    await waitFor(() => expect(seal().getAttribute("aria-disabled")).toBeNull())
     const actions = seal().parentElement as HTMLElement
     expect(actions).toHaveClass("justify-end")
     for (const name of ["What a CVE is", "What a severity is", "What a wheel is", "What a major jump is", "What a yanked release is"]) {
@@ -259,6 +388,7 @@ describe("Ready to seal", () => {
     const detail = "jobs: review.majorJump is refuse: django 4.2.16 to 5.1.4 is a major jump and cannot cross; review.yanked is refuse: requests 2.32.0 is yanked on the index and cannot cross"
     vi.mocked(queueExport).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "queue export", status: 409, detail }))
     renderReview(READY, WRITTEN)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     const alert = await screen.findByRole("alert")
     const jump = within(alert).getByText("This instance refuses every major jump").closest("[data-refusal]") as HTMLElement
@@ -278,6 +408,7 @@ describe("Ready to seal", () => {
     const detail = "django 4.2.16 to 5.1.4 is a major jump and needs a reason; reason 3 (yanked) repeats the reason for requests"
     vi.mocked(queueExport).mockRejectedValue(new ProblemError(400, { type: "about:blank", title: "invalid export reasons", status: 400, detail }))
     renderReview(READY, WRITTEN)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     const alert = await screen.findByRole("alert")
     expect(within(alert).getByText("The server did not take these reasons")).toBeDefined()

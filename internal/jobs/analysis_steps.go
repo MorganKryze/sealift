@@ -35,6 +35,10 @@ func (r *run) stepValidate() (npm.Manifest, error) {
 				return serr
 			}
 			m.Dependencies = withVersions(m, set.Versions).Dependencies
+			// What the update leaves out leaves every resolve; the stored
+			// file and the set stay as they are. The result records only
+			// what the set still pins at the version left out.
+			m, r.result.Without = dropWithout(m, r.a.Without)
 			for _, w := range set.warnings() {
 				r.warn(w)
 			}
@@ -112,6 +116,7 @@ func (r *run) stepResolveProject(manifest npm.Manifest) ([]npm.LockPackage, erro
 		lockRaw, output, rerr := r.a.resolve(r.ctx, buildFullManifest(manifest, nil))
 		if rerr != nil {
 			r.log("pnpm: " + output)
+			r.missing = r.findMissing(manifest, output)
 			return fmt.Errorf("resolve project: %w", rerr)
 		}
 		r.projectOutput = output

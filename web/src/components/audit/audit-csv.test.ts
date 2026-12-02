@@ -218,3 +218,23 @@ describe("a carried peer conflict", () => {
     expect(carriedWords(r)).toBe("49 known CVEs, 1 peer conflict, and 3 more carried items")
   })
 })
+
+describe("a dependency not in the archive", () => {
+  const LEFT_OUT = "Published on the vendor's CDN only."
+  const leftOut = (subject = "xlsx@0.20.3") => ({ kind: "missing" as const, subject, reason: LEFT_OUT })
+
+  it("words a left-out dependency in the row and writes its reason in the CSV", () => {
+    const one = row()
+    one.review.carried = [...(one.review.carried ?? []), leftOut()]
+    expect(carriedWords(one)).toBe("1 known CVE, 2 major jumps, 1 dependency not in the archive")
+    const two = row()
+    two.review.carried = [leftOut(), leftOut("@acme/pdf-kit@4.2.0")]
+    expect(carriedWords(two)).toBe("2 dependencies not in the archive")
+    expect(carriedLabel(leftOut())).toBe("1 dependency not in the archive")
+    const r = row()
+    r.review.carried = [leftOut()]
+    const rows = parse(csv([r]).text)
+    expect(rows[1].at(-1)?.value).toBe(`xlsx@0.20.3 not in the archive: ${LEFT_OUT}`)
+    expect(rows[2].at(-1)?.value).toBe("1 dependency not in the archive")
+  })
+})

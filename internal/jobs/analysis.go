@@ -33,6 +33,9 @@ type Analysis struct {
 	Dir      string // the pending analyses/<id> directory
 	ID       string
 	Add      *Add // the add this analysis takes; nil for an update
+	// Without lists the dependencies of the set this update leaves out,
+	// as without.json holds them; nil when it leaves none out.
+	Without []MissingDependency
 
 	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 
@@ -50,6 +53,7 @@ type Result struct {
 	Families     []Family            `json:"families"`             // sorted by name; a result without the key predates families
 	Advisories   map[string]Advisory `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Add          *AddResult          `json:"add,omitempty"`        // an add's; absent for an update and before adds
+	Without      []MissingDependency `json:"without,omitempty"`    // the dependencies left out; absent when none, and before sealift could leave one out
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -147,6 +151,7 @@ type statusFile struct {
 	TrivyDBDate  time.Time        `json:"trivyDbDate"`
 	Target       store.Target     `json:"target,omitzero"`
 	PipTarget    *store.PipTarget `json:"pipTarget,omitempty"`
+	Missing      *Missing         `json:"missing,omitempty"` // set only on a failed resolve; absent before sealift recorded it
 }
 
 // stepRecord is one entry of status.json's step timings.
@@ -268,6 +273,9 @@ type run struct {
 	// projectOutput is pnpm's output for the project as given, kept so
 	// step 9 reports only the peer issues the proposals bring.
 	projectOutput string
+	// missing is what the registry lacks, once the project's resolve
+	// failed on it.
+	missing *Missing
 }
 
 // warn records msg as one of the result's warnings, cleaned as a failure
@@ -401,7 +409,7 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 		case err != nil:
 			state = store.Failed
 		}
-		commitErr := commitAnalysis(a.Store, a.Dir, statusFile{
+		status := statusFile{
 			State:        state,
 			CreatedAt:    createdAt,
 			Steps:        r.steps,
@@ -409,7 +417,11 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 			TrivyVersion: trivyVersion,
 			TrivyDBDate:  trivyDBDate,
 			Target:       a.Project.Target,
-		})
+		}
+		if state == store.Failed {
+			status.Missing = r.missing
+		}
+		commitErr := commitAnalysis(a.Store, a.Dir, status)
 		if commitErr != nil {
 			err = errors.Join(err, commitErr)
 		}

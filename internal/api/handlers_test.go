@@ -2596,8 +2596,8 @@ func TestQueueExportRepeatsNoReasonText(t *testing.T) {
 
 	secret := "internal ticket SEC-4411   <img src=x>"
 	reasons := []Reason{
-		{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: secret},
-		{Kind: CveWithoutFix, Dependencies: []string{"left-pad"}, Text: "left-pad SEC-4411 is fine"},
+		{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: secret},
+		{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"left-pad"}, Text: "left-pad SEC-4411 is fine"},
 	}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: map[string][]string{"left-pad": {"2.0.0"}}, Reasons: &reasons})
 	data, err := io.ReadAll(resp2.Body)
@@ -2875,7 +2875,7 @@ func TestQueueExportAcceptsAReasonForADependencyLeftOutUnderRefuse(t *testing.T)
 		t.Errorf("detail = %q, want %q", *problem.Detail, want)
 	}
 
-	reasons := []Reason{{Kind: CveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."}}
+	reasons := []Reason{{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."}}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: sel, Reasons: &reasons})
 	if resp2.StatusCode != http.StatusAccepted {
 		data, _ := io.ReadAll(resp2.Body)
@@ -2896,8 +2896,8 @@ func TestQueueExportAcceptsTheReasonsItNeeds(t *testing.T) {
 	reasonsAnalysis(t, h, project.Id)
 
 	reasons := []Reason{
-		{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: "Version 2 keeps the same API for us."},
-		{Kind: CveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."},
+		{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: "Version 2 keeps the same API for us."},
+		{Kind: ReasonKindCveWithoutFix, Dependencies: []string{"is-even"}, Text: "We call is-even on our own numbers only."},
 	}
 	resp2 := queueExportWith(t, srv, project.Id, ExportRequest{Selection: map[string][]string{"left-pad": {"2.0.0"}, "is-even": {"1.0.0"}}, Reasons: &reasons})
 	if resp2.StatusCode != http.StatusAccepted {
@@ -3050,7 +3050,7 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 
 	manyReasons := make([]Reason, maxRequestEntries+1)
 	for i := range manyReasons {
-		manyReasons[i] = Reason{Kind: MajorJump, Dependencies: []string{"left-pad"}, Text: "x"}
+		manyReasons[i] = Reason{Kind: ReasonKindMajorJump, Dependencies: []string{"left-pad"}, Text: "x"}
 	}
 	manyNames := make([]string, maxRequestEntries+1)
 	for i := range manyNames {
@@ -3070,11 +3070,11 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 		{"10,001 dependencies in the selection", "the export selection holds more than 10000 dependencies",
 			ExportRequest{Selection: bigSelection}},
 		{"10,001 dependencies in a reason", "reason 1 holds more than 10000 dependencies",
-			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: MajorJump, Dependencies: manyNames, Text: "x"}}}},
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: manyNames, Text: "x"}}}},
 		{"a selected name of 215 bytes", "a dependency name in the export selection is longer than 214 bytes",
 			ExportRequest{Selection: map[string][]string{long: {"1.0.0"}}}},
 		{"a reason's name of 215 bytes", "reason 1 names a dependency longer than 214 bytes",
-			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: MajorJump, Dependencies: []string{long}, Text: "x"}}}},
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: []string{long}, Text: "x"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3102,7 +3102,7 @@ func TestQueueExportAcceptsTheRequestAtItsBounds(t *testing.T) {
 	reasonsAnalysis(t, h, project.Id)
 	reasons := make([]Reason, maxRequestEntries)
 	for i := range reasons {
-		reasons[i] = Reason{Kind: MajorJump, Dependencies: []string{strings.Repeat("a", maxNameBytes)}, Text: "x"}
+		reasons[i] = Reason{Kind: ReasonKindMajorJump, Dependencies: []string{strings.Repeat("a", maxNameBytes)}, Text: "x"}
 	}
 	selection := map[string][]string{strings.Repeat("b", maxNameBytes): {"1.0.0"}}
 	for i := range maxRequestEntries - 1 {
@@ -3363,5 +3363,239 @@ func TestQueueExportProjectTreeRefusalsAnswer409(t *testing.T) {
 				t.Errorf("status = %d, body: %s, want 409 naming %q", resp2.StatusCode, data, tc.cause)
 			}
 		})
+	}
+}
+
+// writeFailedAnalysis writes a failed analysis of project as the store
+// keeps it, with status, the step's cause and the record that follows.
+func writeFailedAnalysis(t *testing.T, h *Handlers, projectID, id, record string) {
+	t.Helper()
+	dir := filepath.Join(h.Store.Root(), "projects", projectID, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	status := `{"state":"failed","createdAt":"2026-12-01T10:00:00Z","steps":[{"name":"validate","state":"done","durationMs":1},` +
+		`{"name":"resolve-project","state":"failed","durationMs":2,"error":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for xlsx@0.20.3"}],` +
+		`"pnpmVersion":"10.34.5","trivyVersion":"0.69.3","trivyDbDate":"0001-01-01T00:00:00Z"` + record + `}`
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(status), 0o664); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const missingXlsxRecord = `,"missing":{"dependencies":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":3,"offered":true}`
+
+func getAnalysisBody(t *testing.T, srv *httptest.Server, projectID, id string) []byte {
+	t.Helper()
+	resp, err := http.Get(fmt.Sprintf("%s/api/projects/%s/analyses/%s", srv.URL, projectID, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET analysis = %d, body: %s", resp.StatusCode, data)
+	}
+	return data
+}
+
+func TestAnswersAFailedAnalysisWithWhatIsMissing(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", missingXlsxRecord)
+	var got Analysis
+	if err := json.Unmarshal(getAnalysisBody(t, srv, p.ID, "20261201T100000Z"), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Failure == nil || got.Failure.Missing == nil {
+		t.Fatalf("failure = %+v, want what is missing", got.Failure)
+	}
+	m := *got.Failure.Missing
+	if m.Count != 1 || m.Direct != 3 || !m.Offered || len(m.Dependencies) != 1 {
+		t.Fatalf("missing = %+v, want xlsx alone, offered, of 3", m)
+	}
+	d := m.Dependencies[0]
+	if d.Name != "xlsx" || d.Version != "0.20.3" || d.Registry != "registry.npmjs.org" || !d.Direct || d.Unknown != nil || d.AskedBy != nil {
+		t.Errorf("dependency = %+v, want xlsx 0.20.3 on registry.npmjs.org, named by the set", d)
+	}
+	if !strings.Contains(got.Failure.Message, "No matching version found for xlsx@0.20.3") {
+		t.Errorf("message = %q, want pnpm's cause kept", got.Failure.Message)
+	}
+}
+
+func TestReadsA090FailedAnalysisWithItsCauseAsBefore(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", "")
+	dir := filepath.Join(h.Store.Root(), "projects", p.ID, "analyses", "20261201T100000Z")
+	before, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := getAnalysisBody(t, srv, p.ID, "20261201T100000Z")
+	var got Analysis
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != Failed || got.Failure == nil || got.Failure.Step != "resolve-project" ||
+		got.Failure.Message != "resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for xlsx@0.20.3" {
+		t.Fatalf("analysis = %+v, want the failed step and its cause as 0.9.0 recorded them", got)
+	}
+	if got.Failure.Missing != nil || bytes.Contains(data, []byte(`"missing"`)) || bytes.Contains(data, []byte(`"without"`)) {
+		t.Errorf("body = %s, want no missing or without for a record written before", data)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("status.json changed by a read")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "without.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without.json appeared on a read: %v", err)
+	}
+	// An analysis that leaves nothing out writes the keys 0.9.0 wrote.
+	written, err := json.Marshal(jobs.Result{})
+	if err != nil || bytes.Contains(written, []byte(`"without"`)) {
+		t.Errorf("a result with nothing left out reads %s, want no without key", written)
+	}
+}
+
+func TestMissingKeepsTheContractsVersion1(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift\n  version: \"1\"\n") {
+		t.Error("api/openapi.yaml no longer says version \"1\"")
+	}
+	for _, schema := range []string{"\n    MissingDependency:\n", "\n    Missing:\n"} {
+		if !strings.Contains(spec, schema) {
+			t.Errorf("api/openapi.yaml has no %s", strings.TrimSpace(schema))
+		}
+	}
+}
+
+// postWithout posts a queue request with body to the project's analyses,
+// retrying retry when it is not empty.
+func postWithout(t *testing.T, srv *httptest.Server, projectID, retry, body string) (int, map[string]any) {
+	t.Helper()
+	url := fmt.Sprintf("%s/api/projects/%s/analyses", srv.URL, projectID)
+	if retry != "" {
+		url += "?retry=" + retry
+	}
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	return resp.StatusCode, got
+}
+
+func newWithoutProject(t *testing.T, h *Handlers) store.Project {
+	t.Helper()
+	p, err := h.Store.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFailedAnalysis(t, h, p.ID, "20261201T100000Z", missingXlsxRecord)
+	return p
+}
+
+func TestQueuesAnAnalysisWithoutTheNamedDependencies(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["xlsx"]}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("status = %d (%v), want 202", status, body)
+	}
+	id, _ := body["id"].(string)
+	waitForTerminalState(t, h, p.ID, "analysis", id)
+	info, err := h.Store.AnalysisInfo(p.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var without []jobs.MissingDependency
+	if err := json.Unmarshal(info.Without, &without); err != nil || len(without) != 1 || without[0].Name != "xlsx" || without[0].Registry != "registry.npmjs.org" {
+		t.Errorf("without.json = %s (%v), want xlsx with its registry", info.Without, err)
+	}
+}
+
+func TestAnswers400WithTheCauseForANameTheRetriedAnalysisDidNotRecord(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["react"]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "did not find react missing") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+func TestAnswers400ForABodyWithoutRetry(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	status, body := postWithout(t, srv, p.ID, "", `{"without":["xlsx"]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "names the analysis it retries") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+func TestAnswers409WhileTheProjectIsBusy(t *testing.T) {
+	q := jobs.NewQueue(nil)
+	h := newTestHandlers(t, q)
+	t.Cleanup(q.Close)
+	srv := httptest.NewServer(Routes(h, testStatic()))
+	t.Cleanup(srv.Close)
+	hold := holdJob{started: make(chan struct{}), release: make(chan struct{})}
+	if _, err := q.Submit(hold); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-hold.started
+	defer close(hold.release)
+	p := newWithoutProject(t, h)
+	if _, err := h.Service.QueueAnalysis(p.ID); err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	status, body := postWithout(t, srv, p.ID, "20261201T100000Z", `{"without":["xlsx"]}`)
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d (%v), want 409", status, body)
+	}
+}
+
+func TestAsksAReasonBeforeExportingAnAnalysisThatLeftADependencyOutOverHTTP(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	const id = "20261201T110000Z"
+	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"dependencies":[` +
+		`{"name":"react","current":"18.2.0","vector":[0,0,0,0,0],"cves":[],"candidates":[{"version":"18.3.1","vector":[0,0,0,0,0],"cves":[],"signals":[],"key":true,"resolved":true}]}],"warnings":[],` +
+		`"without":[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]}`
+	dir := filepath.Join(h.Store.Root(), "projects", p.ID, "analyses", id)
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/%s/", srv.URL, p.ID, id)
+	req := ExportRequest{Selection: map[string][]string{"react": {"18.3.1"}}}
+	var check ReviewCheck
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready ||
+		!slices.ContainsFunc(check.Needs, func(n ReasonNeed) bool {
+			return n.Kind == "missing" && slices.Equal(n.Dependencies, []string{"xlsx"}) && n.Version == "0.20.3" && !n.Covered
+		}) {
+		t.Fatalf("review check = %d %+v, want an uncovered missing need for xlsx 0.20.3", code, check)
+	}
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusBadRequest {
+		t.Errorf("export = %d %+v, want 400 asking a reason", code, problem)
+	}
+	if exports, err := h.Store.Exports(p.ID); err != nil || len(exports) != 0 {
+		t.Errorf("Exports = %v, %v, want none", exports, err)
 	}
 }

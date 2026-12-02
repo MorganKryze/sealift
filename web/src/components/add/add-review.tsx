@@ -11,6 +11,7 @@ import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
+import { useSettled } from "@/hooks/use-settled"
 import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -37,16 +38,6 @@ function analysedWhen(createdAt: string, now = new Date()): string {
 function publisherOf(p: AddedPackage): string {
   if (p.publisher.state === "named") return p.publisher.name ?? "Not available"
   return p.publisher.state === "no-attestation" ? "No attestation" : "Not available"
-}
-
-/** value once it has stayed the same for ms. */
-function useSettled<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return settled
 }
 
 interface AddReviewProps {

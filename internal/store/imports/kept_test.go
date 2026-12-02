@@ -3,11 +3,13 @@ package imports
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
@@ -412,5 +414,74 @@ func TestKeepsAnAddsListsWithTheReviewOnce(t *testing.T) {
 	}
 	if kept := readKept(t, s, imp); len(kept.Carried) != 6 || kept.Carried[5].Kind != "peer" {
 		t.Errorf("kept %+v, want the peer conflict among six carried items", kept)
+	}
+}
+
+// missingReview is signedReview with a dependency the archive does not
+// carry.
+func missingReview() *archive.Review {
+	r := signedReview()
+	r.Missing = []archive.ReviewMissing{{Dependency: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Reason: "The vendor ships it as a tarball we carry apart."}}
+	return r
+}
+
+func TestKeepsAReviewsLeftOutDependenciesOncePerImport(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, missingReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	n := nextAttempt(t, s, imp)
+	other := missingReview()
+	other.Missing[0].Reason = "Another reason."
+	if err := s.Keep("alice", imp.ID, n, other, ""); err != nil {
+		t.Fatal(err)
+	}
+	review, err := s.KeptReview("alice", imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := missingReview(); review == nil || !reflect.DeepEqual(review.Missing, want.Missing) {
+		t.Errorf("kept review %+v, want the first attempt's left-out list", review)
+	}
+	want := Carried{Kind: "missing", Subject: "xlsx@0.20.3", Reason: "The vendor ships it as a tarball we carry apart."}
+	kept := readKept(t, s, imp)
+	var found []Carried
+	for _, c := range kept.Carried {
+		if c.Kind == "missing" {
+			found = append(found, c)
+		}
+	}
+	if len(kept.Carried) != 6 || len(found) != 1 || !reflect.DeepEqual(found[0], want) || !reflect.DeepEqual(kept.Carried[0], want) {
+		t.Errorf("carried %+v, want %+v first among six items", kept.Carried, want)
+	}
+}
+
+func TestCountsALeftOutDependencyAmongTheCarriedItemsInsideTheRowsBound(t *testing.T) {
+	r := missingReview()
+	r.Left = nil
+	for i := range 60 {
+		r.Left = append(r.Left, archive.ReviewCVE{Dependency: fmt.Sprintf("dep-%02d", i), Version: "1.0.0", ID: "CVE-2026-0001", Severity: "HIGH", Reason: strings.Repeat("r", 300)})
+	}
+	carried := carriedOf(r)
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	noon := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	plantCarrying(t, root, "alice", idAt(noon, 0), carried)
+
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d rows, %v", len(imps), err)
+	}
+	row := imps[0]
+	got := row.Kept.Carried
+	if len(got) == 0 || len(got) > maxAuditCarried || carriedBytes(got) > maxAuditRowBytes {
+		t.Fatalf("row carries %d items of %d bytes, past its bound", len(got), carriedBytes(got))
+	}
+	if len(got)+row.CarriedMore != len(carried) || len(carried) != 60+1+3 {
+		t.Errorf("row carries %d and %d more, want the %d items in all", len(got), row.CarriedMore, len(carried))
+	}
+	if got[0].Kind != "missing" || got[0].Subject != "xlsx@0.20.3" {
+		t.Errorf("row's first item %+v, want the left-out dependency", got[0])
 	}
 }

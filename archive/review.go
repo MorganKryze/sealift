@@ -58,6 +58,10 @@ type Review struct {
 	// An update's review has none, so it keeps the bytes it had before
 	// the list.
 	Peers []ReviewPeer `json:"peers,omitempty"`
+	// Missing are the dependencies the analysis left out because the
+	// registry or index did not hold them, sorted by dependency. A review
+	// that leaves none out keeps the bytes it had before the list.
+	Missing []ReviewMissing `json:"missing,omitempty"`
 	// Dropped names the optional fields the import read and dropped for
 	// breaking their rule, "review.project" and "review.cveDatabase", so
 	// the caller can log them. It is never written.
@@ -148,6 +152,20 @@ type ReviewPeer struct {
 	Range          string `json:"range"`
 	ProjectVersion string `json:"projectVersion"`
 	Reason         string `json:"reason"`
+}
+
+// maxRegistryBytes bounds a registry's host: a 253-byte host name and a
+// port.
+const maxRegistryBytes = 261
+
+// ReviewMissing is a dependency the archive does not carry: its version,
+// the host of the registry or index that did not hold it, and the reason
+// given for leaving it out.
+type ReviewMissing struct {
+	Dependency string `json:"dependency"`
+	Version    string `json:"version"`
+	Registry   string `json:"registry"`
+	Reason     string `json:"reason"`
 }
 
 // maxIndexReasonRunes bounds the index's reason for a yanked release, as
@@ -256,12 +274,13 @@ type rawReview struct {
 		Fixed []*int `json:"fixed"`
 		Left  []*int `json:"left"`
 	} `json:"updates"`
-	Kept   []ReviewKept   `json:"kept"`
-	Jumps  []ReviewJump   `json:"jumps"`
-	Left   []ReviewCVE    `json:"left"`
-	Yanked []ReviewYanked `json:"yanked"`
-	Added  []ReviewAdded  `json:"added"`
-	Peers  []ReviewPeer   `json:"peers"`
+	Kept    []ReviewKept    `json:"kept"`
+	Jumps   []ReviewJump    `json:"jumps"`
+	Left    []ReviewCVE     `json:"left"`
+	Yanked  []ReviewYanked  `json:"yanked"`
+	Added   []ReviewAdded   `json:"added"`
+	Peers   []ReviewPeer    `json:"peers"`
+	Missing []ReviewMissing `json:"missing"`
 	// Unchanged is a pointer so a negative count is told apart from none.
 	Unchanged *int `json:"unchanged"`
 }
@@ -297,7 +316,7 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 	for _, l := range []struct {
 		name string
 		n    int
-	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}, {"added", len(raw.Added)}, {"peers", len(raw.Peers)}} {
+	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}, {"added", len(raw.Added)}, {"peers", len(raw.Peers)}, {"missing", len(raw.Missing)}} {
 		if l.n > maxReviewEntries {
 			return nil, fmt.Sprintf("review.%s holds more than %d entries", l.name, maxReviewEntries)
 		}
@@ -403,6 +422,12 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 		}
 	}
 	r.Peers = raw.Peers
+	for i, m := range raw.Missing {
+		if problem := rules.missing(fmt.Sprintf("review.missing[%d]", i), m); problem != "" {
+			return nil, problem
+		}
+	}
+	r.Missing = raw.Missing
 	return r, ""
 }
 
@@ -503,6 +528,33 @@ func (rules nameRules) peer(at string, p ReviewPeer) string {
 		return at + ".reason " + rule
 	}
 	return ""
+}
+
+// missing reads a dependency the archive does not carry: its registry is
+// a host name or address with an optional port, and nothing else.
+func (rules nameRules) missing(at string, m ReviewMissing) string {
+	problem := firstProblem(rules.packageName(at+".dependency", m.Dependency), rules.exactVersion(at+".version", m.Version))
+	if problem != "" {
+		return problem
+	}
+	switch {
+	case m.Registry == "":
+		return at + ".registry is missing"
+	case len(m.Registry) > maxRegistryBytes:
+		return fmt.Sprintf("%s.registry is longer than %d bytes", at, maxRegistryBytes)
+	case strings.IndexFunc(m.Registry, func(r rune) bool { return !hostRune(r) }) >= 0:
+		return at + ".registry is not a host name with an optional port"
+	}
+	if rule := reasonRule(m.Reason); rule != "" {
+		return at + ".reason " + rule
+	}
+	return ""
+}
+
+// hostRune reports whether r may appear in a host name, a bracketed IPv6
+// address or a port.
+func hostRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-:[]", r)
 }
 
 func (rules nameRules) jump(at string, j ReviewJump) string {

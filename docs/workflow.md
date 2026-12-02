@@ -96,14 +96,14 @@ When a step fails, the screen reads Analysis stopped, with how long it ran, and 
 
 | Cause | Action |
 | --- | --- |
-| A pinned version is not on npm, with the package and its version | **Replace package.json**: a retry gives the same answer |
+| A dependency is not on the registry's host, such as registry.npmjs.org, with each dependency and its version | **Replace package.json**, or **Analyse without** it: a retry gives the same answer |
 | No answer from the registry's host, such as registry.npmjs.org | **Retry** |
 | The vulnerability database did not download | **Retry** |
 | Any other cause, in the first line of the tool's message | **Retry** |
 
 An analysis from a release that kept no cause reads The cause was not recorded, and names the step it stopped at. The log stays folded under the block. The Instance page shows the target and limits in effect. See your administrators closes the page with the deployment's contact.
 
-![Analysis stopped: A pinned version is not on npm, lodash 4.17.99, with Replace package.json](assets/analysis-failed.png)
+![Analysis stopped when the registry gave no answer to the check: A pinned version is not on npm, lodash 4.17.99, with Replace package.json](assets/analysis-failed.png)
 
 [Troubleshooting](troubleshooting.md#analyse) gives each cause and its fix. Once the analysis finishes, the crossing opens Review.
 

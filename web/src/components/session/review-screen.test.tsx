@@ -1,14 +1,14 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { getProjectManifest, queueExport, type Analysis, type Candidate, type DependencyResult, type Export, type Project } from "@/api/projects"
+import { checkReview, getProjectManifest, queueExport, type Analysis, type Candidate, type DependencyResult, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { ReviewScreen } from "@/components/session/review-screen"
 
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProjectManifest: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProjectManifest: vi.fn(), checkReview: vi.fn() }
 })
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="/">{children}</a>,
@@ -118,6 +118,109 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.mocked(queueExport).mockReset()
   vi.mocked(getProjectManifest).mockReset().mockResolvedValue(JSON.stringify({ name: "kiosk-ui", dependencies: {} }))
+  vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
+})
+
+function checked(more: Partial<ReviewCheck> = {}): ReviewCheck {
+  return { ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] }, ...more }
+}
+
+describe("a review without a dependency the registry lacks", () => {
+  const xlsx = { name: "xlsx", version: "0.20.3", registry: "registry.npmjs.org", direct: true }
+  const leftOut = (() => {
+    const analysis = analysisOf("20261202T101500Z", [update("lodash", "4.17.20", "4.17.21", [cve("CVE-2021-23337", "HIGH", "lodash@4.17.20", "4.17.21")])])
+    return { ...analysis, result: { ...analysis.result, without: [xlsx] } } as Analysis
+  })()
+  const need = (covered: boolean) => ({ kind: "missing", dependencies: ["xlsx"], version: "0.20.3", covered })
+  // The server words a missing reason as internal/jobs does.
+  const waits = checked({ ready: false, needs: [need(false)] })
+  const answered = (req: { reasons?: { kind: string; dependencies: string[]; text: string }[] }) =>
+    req.reasons?.some((r) => r.kind === "missing" && r.dependencies[0] === "xlsx") ? checked({ needs: [need(true)] }) : waits
+
+  it("shows the band first and keeps Seal disabled with what opens it", async () => {
+    vi.mocked(checkReview).mockResolvedValue(waits)
+    renderReview(leftOut)
+    const band = await screen.findByRole("group", { name: /^Not in this archive/ })
+    expect(within(band).getByText("Not on registry.npmjs.org")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument()
+    const groups = document.querySelector("[data-group]")
+    expect(groups && precedes(band, groups)).toBe(true)
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once xlsx has a reason.")
+  })
+
+  it("shows the band from the server's check and keeps Seal disabled until the check is ready", async () => {
+    let answer: (check: ReviewCheck) => void = () => undefined
+    vi.mocked(checkReview).mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    renderReview(analysisOf("20261202T111500Z", [update("lodash", "4.17.20", "4.17.21", [cve("CVE-2021-23337", "HIGH", "lodash@4.17.20", "4.17.21")])]))
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(screen.queryByRole("group", { name: /^Not in this archive/ })).not.toBeInTheDocument()
+    answer(checked())
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+  })
+
+  it("opens Decide with the fact and records the reason", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(leftOut)
+    fireEvent.click(await screen.findByRole("button", { name: "Decide xlsx" }))
+    const panel = await screen.findByRole("dialog")
+    expect(within(panel).getByText("xlsx 0.20.3 is not on registry.npmjs.org. The archive does not carry it.")).toBeInTheDocument()
+    expect(within(panel).getByText("Not in this archive")).toBeInTheDocument()
+    for (const label of ["Release", "Newest version", "Publisher"]) expect(within(panel).queryByText(label)).not.toBeInTheDocument()
+    expect(within(panel).queryByText(/leave out/i)).not.toBeInTheDocument()
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Carried on the vendor's key." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "missing", dependencies: ["xlsx"], text: "Carried on the vendor's key." })
+    vi.mocked(queueExport).mockResolvedValue({ id: "e1" } as Export)
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].reasons).toContainEqual({ kind: "missing", dependencies: ["xlsx"], text: "Carried on the vendor's key." })
+  })
+
+  it("locks Seal again while the check of a changed reason is on its way", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(leftOut, { reasons: { "missing:xlsx": "Carried on the vendor's key." } })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    // The previous answer, ready, stays on screen while the next one is asked.
+    let answer = () => {}
+    vi.mocked(checkReview).mockImplementation((_p, _a, req) => new Promise((resolve) => (answer = () => resolve(answered(req)))))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: "Change xlsx" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(checkReview).toHaveBeenCalledTimes(asked + 1))
+    expect(screen.getByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    answer()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
+
+  it("keeps Seal locked while the check of a changed reason waits for the network", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(leftOut, { reasons: { "missing:xlsx": "Carried on the vendor's key." } })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    const asked = vi.mocked(checkReview).mock.calls.length
+    onlineManager.setOnline(false)
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Change xlsx" }))
+      const panel = await screen.findByRole("dialog")
+      fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "Sent apart on the next crossing." } })
+      fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+      // Past the page's 250 ms settle, the next check waits for the network with the ready answer kept.
+      await act(() => new Promise((done) => setTimeout(done, 600)))
+      expect(checkReview).toHaveBeenCalledTimes(asked)
+      expect(seal()).toHaveAttribute("aria-disabled", "true")
+      expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    } finally {
+      onlineManager.setOnline(true)
+    }
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
 })
 
 describe("ReviewScreen", () => {
@@ -177,7 +280,7 @@ describe("ReviewScreen", () => {
     vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
     const { onNavigateStep } = renderReview(oneMissing, { reasons: { "cve-without-fix:html-minifier": "build tool, never shipped" } })
     expect(screen.queryByText(/^Opens once/)).toBeNull()
-    expect(seal()).not.toHaveAttribute("aria-disabled")
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(onNavigateStep).toHaveBeenCalledWith("export"))
     expect(vi.mocked(queueExport).mock.calls[0][2]).toEqual({
@@ -237,7 +340,7 @@ describe("ReviewScreen", () => {
     expect(terms("What a CVE is")).toHaveLength(1)
   })
 
-  it("reads Ready to seal once every reason is written", () => {
+  it("reads Ready to seal once every reason is written", async () => {
     renderReview(worst, { selection: worstSelection, reasons: { ...worstReasons, ...lastReasons, "cve-without-fix:request": "   " } })
     expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument()
     expect(screen.queryByRole("region", { name: "Known CVEs" })).toBeNull()
@@ -252,7 +355,7 @@ describe("ReviewScreen", () => {
     // The families' jumps depart from the proposal, so the after figure sums each package's own scan.
     expect(screen.getByText("Not checked together")).toBeInTheDocument()
     expect(screen.queryByText(/^Opens once/)).toBeNull()
-    expect(seal()).not.toHaveAttribute("aria-disabled")
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
   })
 
   it("does not title Ready to seal when a reason is the only change", () => {
@@ -340,6 +443,7 @@ describe("ReviewScreen", () => {
     const spaced = { ...worstReasons, ...lastReasons, "cve-without-fix:angular": "  Pinned by the legacy kiosk;  removed in Q3   " }
     renderReview(worst, { selection: worstSelection, reasons: spaced })
     const shown = screen.getAllByText(/^“.*”$/).map((node) => (node.textContent ?? "").slice(1, -1))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(queueExport).toHaveBeenCalled())
     const sent = vi.mocked(queueExport).mock.calls[0][2].reasons ?? []

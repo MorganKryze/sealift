@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import type { AnalysisResult, Candidate, DependencyResult } from "@/api/projects"
-import { ReasonsBlock } from "@/components/session/reasons-block"
+import { MissingRows, ReasonsBlock } from "@/components/session/reasons-block"
 import { TERM_DOCS, Term } from "@/components/ui/term"
 import { requiredReasons } from "@/lib/requiredReasons"
 
@@ -221,5 +221,40 @@ describe("ReasonsBlock", () => {
       expect(link.getAttribute("rel")?.split(" ").sort()).toEqual(["noopener", "noreferrer"])
       fireEvent.click(button)
     }
+  })
+})
+
+describe("MissingRows", () => {
+  const needs = [
+    { kind: "missing", dependencies: ["ghost-pad"], version: "1.0.0", covered: false },
+    { kind: "missing", dependencies: ["xlsx"], version: "0.20.3", covered: false },
+  ]
+  const without = [
+    { name: "ghost-pad", version: "1.0.0", registry: "registry.npmjs.org", unknown: true, direct: true },
+    { name: "xlsx", version: "0.20.3", registry: "registry.npmjs.org", direct: true },
+  ]
+
+  it("lists each left-out dependency with its host and Decide", () => {
+    const onDecide = vi.fn()
+    render(<MissingRows needs={needs} without={without} reasons={[]} onDecide={onDecide} />)
+    const band = screen.getByRole("group", { name: "Not in this archive, 2 dependencies" })
+    const rows = within(band).getAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+    expect(within(rows[1]).getByText("xlsx")).toBeInTheDocument()
+    expect(within(rows[1]).getByText("0.20.3")).toBeInTheDocument()
+    expect(within(rows[1]).getByText("Not on registry.npmjs.org")).toBeInTheDocument()
+    expect(within(rows[1]).getByText("Reason missing")).toBeInTheDocument()
+    fireEvent.click(within(rows[1]).getByRole("button", { name: "Decide xlsx" }))
+    expect(onDecide).toHaveBeenCalledWith("xlsx")
+    expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
+  })
+
+  it("shows a recorded reason in its row", () => {
+    const text = "Carried on the vendor's key, installed by hand."
+    render(<MissingRows needs={[{ ...needs[1], covered: true }]} without={without} reasons={[{ kind: "missing", dependencies: ["xlsx"], text }]} onDecide={vi.fn()} />)
+    const band = screen.getByRole("group", { name: "Not in this archive, 1 dependency, carried with 1 reason" })
+    expect(within(band).getByText(`\u201c${text}\u201d`)).toBeInTheDocument()
+    expect(within(band).getByRole("button", { name: "Change xlsx" })).toBeInTheDocument()
+    expect(within(band).queryByText("Reason missing")).not.toBeInTheDocument()
   })
 })

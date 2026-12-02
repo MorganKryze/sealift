@@ -1,7 +1,7 @@
-import { ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, PencilLine } from "lucide-react"
+import { ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, PackageMinus, PencilLine } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
-import type { AnalysisResult, DependencyResult } from "@/api/projects"
+import type { AnalysisResult, DependencyResult, ExportRequest, MissingDependency, ReasonNeed } from "@/api/projects"
 import { SeverityCounts, SeverityMark, VersionChange, fixWords, severityOf, vectorOfCves } from "@/components/session/review-panels"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -139,6 +139,52 @@ export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusa
           <p className="text-ink-2 [overflow-wrap:anywhere]">{refusal}</p>
         </div>
       ) : null}
+    </section>
+  )
+}
+
+type Reason = NonNullable<ExportRequest["reasons"]>[number]
+
+/**
+ * The band of the dependencies an analysis left out because the registry or index does not hold them:
+ * one row per need the server's check lists, with the host the analysis asked and Decide. The page adds
+ * no rule of its own: a dependency the check does not ask about has no row.
+ */
+export function MissingRows({ needs, without, reasons, onDecide }: { needs: ReasonNeed[]; without: MissingDependency[]; reasons: Reason[]; onDecide: (name: string) => void }) {
+  const id = useId()
+  const rows = needs.filter((need) => need.kind === "missing" && need.dependencies.length === 1)
+  if (rows.length === 0) return null
+  const textOf = (name: string) => reasons.find((r) => r.kind === "missing" && r.dependencies.length === 1 && r.dependencies[0] === name)?.text
+  const carried = rows.filter((need) => written(textOf(need.dependencies[0]))).length
+  return (
+    <section aria-label="Dependencies not in this archive" className="mb-3 overflow-hidden rounded-xl border border-rule bg-bg">
+      <div role="group" aria-labelledby={`${id}-missing`}>
+        <ReasonBand tone="warn">
+          <PackageMinus aria-hidden="true" className="size-4 flex-none text-warn" />
+          <p id={`${id}-missing`} className="text-[13px] text-ink-2">
+            <span className="font-semibold text-ink">Not in this archive</span>
+            {`, ${plural(rows.length, "dependency", "dependencies")}`}
+            {carried > 0 ? `, carried with ${plural(carried, "reason", "reasons")}` : ""}
+          </p>
+        </ReasonBand>
+        <ul className="flex flex-col gap-1.5 p-1.5">
+          {rows.map((need) => {
+            const name = need.dependencies[0]
+            const host = without.find((w) => w.name === name)?.registry
+            return (
+              <ReasonRow key={name} text={textOf(name)} label={name} action="Decide" onAction={() => onDecide(name)}>
+                <p className="flex flex-wrap items-baseline gap-x-1.5">
+                  <span data-reason-name className="font-semibold text-ink [overflow-wrap:anywhere]">
+                    {name}
+                  </span>
+                  <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{need.version}</span>
+                </p>
+                {host ? <p className="text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`Not on ${host}`}</p> : null}
+              </ReasonRow>
+            )
+          })}
+        </ul>
+      </div>
     </section>
   )
 }

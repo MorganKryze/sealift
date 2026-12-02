@@ -6,6 +6,16 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- An analysis that stops on a dependency the registry or the index does not hold names it, its version and the host, such as xlsx 0.20.3 not on registry.npmjs.org. **Analyse without** starts a new analysis that leaves those dependencies out, for 1 to 10 of them and fewer than half of the project's. The stored manifest does not change. [Troubleshooting](docs/troubleshooting.md#a-dependency-is-not-on-registrynpmjsorg) describes it.
+- Review asks a reason for each dependency left out, and the export signs each one with the host that did not hold it and its reason.
+- The import report lists the dependencies an archive does not carry under `Not in this archive`, with the host and the reason, and the audit and its CSV show each one. [Importing](docs/importing.md#an-imports-report) describes it.
+
+### Changed
+
+- A pip pin the index does not hold reads `Not on <host>`, such as `Not on pypi.org`.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

@@ -37,9 +37,9 @@ function npmPackages(total, present) {
 const zero = [0, 0, 0, 0, 0]
 const vec = (critical, high, medium, low, unknown = 0) => [critical, high, medium, low, unknown]
 
-/** The carried items the store derives from a review: one per dependency and version with a reason, per jump, per yanked release, per peer conflict. */
+/** The carried items the store derives from a review: one per dependency left out, per dependency and version with a reason, per jump, per yanked release, per peer conflict. */
 function carriedOf(review) {
-  const out = []
+  const out = (review.missing ?? []).map((m) => ({ kind: "missing", subject: `${m.dependency}@${m.version}`, reason: m.reason }))
   const byDep = new Map()
   for (const c of review.left) {
     if (!c.reason) continue
@@ -149,6 +149,8 @@ const quiet = () =>
 
 const family = (name, moves, reason) => ({ family: name, packages: moves.map(([n, from, to]) => ({ name: n, from, to })), reason })
 
+const MISSING_REASON = "The vendor publishes the receipt fonts on its own portal only; the kiosk team brings them across on the signed media of each terminal image."
+
 const loaded = () => {
   const electron = Array.from({ length: 40 }, (_, i) => ({
     dependency: "electron", version: "22.3.27", id: `CVE-2024-${String(36000 + i * 7)}`,
@@ -188,6 +190,7 @@ const loaded = () => {
         ...["css-box-model", "memoize-one", "raf-schd", "redux", "use-memo-one"].map((name, i) => ({ name, version: `${i + 1}.${i}.0`, via: "react-beautiful-dnd" })),
       ],
       peers: [{ dependency: "react-beautiful-dnd", version: "13.1.1", peer: "react", range: "^16.8.5 || ^17.0.0 || ^18.0.0", projectVersion: "19.2.0", reason: "The drag and drop of the order queue runs on React 19 in the kiosk test suite; the maintainers archived the package before React 19 shipped." }],
+      missing: [{ dependency: "@northwind/receipt-fonts", version: "2.4.0", registry: "registry.npmjs.org", reason: MISSING_REASON }],
     },
   })
 }
@@ -221,6 +224,13 @@ const worst = () => {
       peers: Array.from({ length: 3 }, (_, i) => ({
         dependency: long(100 + i), version: "5.6.7-beta.20261127.123456789", peer: long(190 + i),
         range: "^16.8.5-rc.20261127 || ^17.0.0-rc.20261127 || ^18.0.0-rc.20261127 || >=18.3.1-canary.20261127.123456 <19.0.0-0", projectVersion: "19.2.0-rc.20261127.987654321", reason: reason(40 + i),
+      })),
+      // The most an analysis leaves out, at the longest name, version and host the signed list keeps.
+      missing: Array.from({ length: 10 }, (_, i) => ({
+        dependency: i === 0 ? `@${"s".repeat(100)}/${"n".repeat(112)}` : long(200 + i),
+        version: `1.0.0-${"a".repeat(57)}${i}`,
+        registry: `${"h".repeat(63)}.${"o".repeat(63)}.${"s".repeat(63)}.${"t".repeat(61)}:8443`,
+        reason: reason(50 + i),
       })),
     },
   })
@@ -377,7 +387,8 @@ export const AUDIT = {
     { path: NOVEMBER, user: "bob", name: "focus", ready: "warehouse-scanner.tar.gz", widths: [1024], focus: { role: "link", name: USUAL_CROSSING } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "1 known CVE", said: "Dev dependency, runs at build time on our own HTML" } },
-    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict", said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
+    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict, 1 dependency not in the archive", said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
+    { path: NOVEMBER, user: "bob", name: "left out", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict, 1 dependency not in the archive", said: MISSING_REASON } },
     { path: "/audit?month=2026-08", user: "bob", ready: "Nothing crossed this month" },
     { path: "/audit?month=2026-07", user: "bob", name: "scrolled", ready: "Export CSV", scroll: 0.5, sticky: true },
   ],

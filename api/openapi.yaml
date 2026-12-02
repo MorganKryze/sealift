@@ -225,7 +225,14 @@ paths:
         Queues an update of the project's set. With `retry`, it queues the
         named analysis again: its add, moves included, when that analysis is
         an add that failed, was cancelled or was interrupted, an update
-        otherwise.
+        otherwise. A retried update leaves out the dependencies the retried
+        analysis left out. A body naming dependencies to leave out needs
+        `retry`, and takes only the dependencies the retried analysis found
+        missing under an offer or left out itself: for npm, its
+        `failure.missing`; for pip, its `pipResult.missing`. An analysis
+        still queued when the server restarts is dropped, and the
+        dependencies it was to leave out with it; the analysis it retried
+        stays, so the request can be sent again.
       parameters:
         - name: retry
           in: query
@@ -233,6 +240,12 @@ paths:
           description: Id of the analysis this one retries.
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueAnalysisRequest"
       responses:
         "202":
           description: Analysis queued
@@ -1444,9 +1457,99 @@ components:
           type: string
         message:
           type: string
+        missing:
+          $ref: "#/components/schemas/Missing"
       required:
         - step
         - message
+    QueueAnalysisRequest:
+      type: object
+      description: >-
+        The dependencies the analysis leaves out, by name. Each must be one
+        the retried analysis found missing under an offer, or one it left
+        out itself; at most 10 with those it left out, and fewer than half
+        of the dependencies the project's set names.
+      properties:
+        without:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 214
+      required:
+        - without
+    Missing:
+      type: object
+      description: >-
+        The dependencies an npm analysis that stopped while resolving the
+        project found the registry does not hold, each confirmed by the
+        registry's own answer, or named from pnpm's words when the registry
+        holds every dependency the project's set names. Set only on a failed
+        resolve; absent from an analysis written before sealift recorded it,
+        and when the registry read failed or did not answer in time. A pip
+        analysis records here, in its result, each pin whose project the
+        index does not know or whose version the index names in no file;
+        in its failure, the package uv stopped on when no pin names it,
+        from uv's words, with no offer.
+      properties:
+        dependencies:
+          type: array
+          description: Sorted by name, at most 50.
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/MissingDependency"
+        count:
+          type: integer
+          description: Every missing dependency found, including those past the 50 listed.
+        direct:
+          type: integer
+          description: >-
+            The number of dependencies the project's set names, those the
+            analysis left out included.
+        offered:
+          type: boolean
+          description: >-
+            Whether an analysis without them may be asked: 1 to 10 of them
+            with those the analysis left out, fewer than half the set, each
+            named by the set, and the analysis not an add.
+      required:
+        - dependencies
+        - count
+        - direct
+        - offered
+    MissingDependency:
+      type: object
+      description: One dependency the registry or the package index does not hold.
+      properties:
+        name:
+          type: string
+          maxLength: 214
+        version:
+          type: string
+          maxLength: 64
+          description: >-
+            The pin, or for a dependency the set does not name, the version
+            or range pnpm or uv asked for; empty when the tool named none.
+        registry:
+          type: string
+          maxLength: 261
+          description: The host, and port when given, of the registry or index asked; never its credentials.
+        unknown:
+          type: boolean
+          description: The registry or index knows no package or project of that name. Absent when it knows it.
+        direct:
+          type: boolean
+          description: The project's set names it; only these can be left out.
+        askedBy:
+          type: string
+          maxLength: 280
+          description: For an npm dependency the set does not name, the package pnpm says asked for it.
+      required:
+        - name
+        - version
+        - registry
+        - direct
     Vector:
       type: array
       description: CVE counts by severity, critical to unknown
@@ -1614,6 +1717,15 @@ components:
             by name. Absent from an analysis written before families existed.
           items:
             $ref: "#/components/schemas/Family"
+        without:
+          type: array
+          description: >-
+            The dependencies this analysis left out, sorted by name, each
+            with the registry that did not hold it. Absent when it left none
+            out, and from an analysis written before sealift could leave one
+            out.
+          items:
+            $ref: "#/components/schemas/MissingDependency"
         advisories:
           type: object
           description: >-
@@ -1718,6 +1830,16 @@ components:
             no package left.
           items:
             $ref: "#/components/schemas/PipRemoved"
+        without:
+          type: array
+          description: >-
+            The pins this analysis left out, sorted by name, each with the
+            index that did not hold it. Absent when it left none out, and
+            from an analysis written before sealift could leave one out.
+          items:
+            $ref: "#/components/schemas/MissingDependency"
+        missing:
+          $ref: "#/components/schemas/Missing"
         advisories:
           type: object
           description: >-
@@ -1960,13 +2082,27 @@ components:
           type: string
         kind:
           type: string
+          description: >-
+            `no-files` is a version the index lists with no file; `missing`
+            a pin whose project the index does not know, or whose version it
+            names in no file and, from api-version 1.1, not in its versions
+            list. An analysis written before sealift told them apart says
+            `no-files` for both.
           enum:
             - source-only
             - other-platforms
             - no-files
             - hash-mismatch
+            - missing
         detail:
           type: string
+        registry:
+          type: string
+          maxLength: 261
+          description: >-
+            For kind `missing`, the host, and port when given, of the index
+            asked; never its credentials. Absent for any other kind, and
+            from an analysis written before sealift recorded it.
         pinnedAt:
           type: array
           description: >-
@@ -2031,10 +2167,12 @@ components:
       type: object
       description: >
         Why a selection takes a jump, keeps a CVE that no version fixes,
-        carries a yanked release, or keeps a package the add brings or
-        moves whose peer range excludes the project's version. `yanked` is
-        for a pip export only: an npm export refuses it. `peer-mismatch` is
-        for an npm add only and names one package the add brings or moves.
+        carries a yanked release, keeps a package the add brings or moves
+        whose peer range excludes the project's version, or seals without a
+        dependency the registry or index does not hold. `yanked` is for a
+        pip export only: an npm export refuses it. `peer-mismatch` is for an
+        npm add only and names one package the add brings or moves.
+        `missing` names one dependency the analysis left out.
       properties:
         kind:
           type: string
@@ -2043,6 +2181,7 @@ components:
             - cve-without-fix
             - yanked
             - peer-mismatch
+            - missing
         dependencies:
           type: array
           minItems: 1
@@ -2112,7 +2251,7 @@ components:
       properties:
         kind:
           type: string
-          description: A Reason kind, one of major-jump, cve-without-fix, yanked and peer-mismatch.
+          description: A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing.
         dependencies:
           type: array
           items:

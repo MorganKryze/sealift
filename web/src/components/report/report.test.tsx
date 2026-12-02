@@ -415,9 +415,45 @@ describe("Report", () => {
     expect(text(block(/peer conflict/))).toContain(evil)
   })
 
+  it("lists Not in this archive with the host and the reason in full, 15 then Show all", () => {
+    const reason = (n: number) => `${n} ${"r".repeat(298)}`
+    const missing: NonNullable<Signed["missing"]> = Array.from({ length: 17 }, (_, i) => ({
+      dependency: i === 0 ? `@${"s".repeat(100)}/${"n".repeat(112)}` : `dep-${String(i).padStart(2, "0")}`,
+      version: i === 0 ? `1.0.0-${"a".repeat(58)}` : "0.20.3",
+      registry: i === 0 ? `${"h".repeat(63)}.${"o".repeat(63)}.${"s".repeat(63)}.${"t".repeat(61)}:8443` : "registry.npmjs.org",
+      reason: reason(i),
+    }))
+    render(<Report report={report({ review: { ...report().review, signed: signed({ missing }) } })} />)
+    const region = block(/^Not in this archive/)
+    expect(block("Result")).toContainElement(region)
+    expect(text(region.querySelector("h3")!)).toBe("Not in this archive, 17 dependencies")
+    const entries = () => [...region.querySelectorAll("[data-missing]")]
+    expect(entries()).toHaveLength(15)
+    expect(text(entries()[0])).toContain(`${missing[0].dependency} ${missing[0].version}`)
+    expect(text(entries()[0])).toContain(`Not on ${missing[0].registry}`)
+    expect(text(entries()[0])).toContain(reason(0))
+    expect(text(entries()[14])).toContain("dep-14 0.20.3")
+    const all = within(region).getByRole("button", { name: "Show all 17" })
+    expect(all).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(all)
+    expect(entries()).toHaveLength(17)
+    expect(text(entries()[16])).toContain(reason(16))
+    expect(within(region).getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("renders a left-out reason as text", () => {
+    const evil = "<img src=x onerror=alert(1)><b>bold</b>"
+    const missing = [{ dependency: "xlsx", version: "0.20.3", registry: "registry.npmjs.org", reason: evil }]
+    const { container } = render(<Report report={report({ review: { ...report().review, signed: signed({ missing }) } })} />)
+    expect(container.querySelector("img, b:not([class]), i")).toBeNull()
+    expect(text(block(/^Not in this archive/))).toContain(evil)
+    expect(within(block(/^Not in this archive/)).queryByRole("button", { name: /Show all/ })).toBeNull()
+  })
+
   it("shows no Packages added block for an update", () => {
     render(<Report report={report()} />)
     expect(screen.queryByRole("region", { name: "Packages added" })).toBeNull()
+    expect(screen.queryByRole("region", { name: /Not in this archive/ })).toBeNull()
     expect(screen.queryByRole("region", { name: /peer conflict/ })).toBeNull()
     expect(screen.queryByText(/\b(add|added|update)\b/i, { selector: "h1, h1 + p" })).toBeNull()
   })

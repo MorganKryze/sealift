@@ -398,6 +398,8 @@ interface AddDecidePanelProps {
   peer?: { peer: string; range: string; projectVersion: string }
   /** What else asks the reason, such as a major jump or a yanked release. */
   fact?: string
+  /** A dependency the registry lacks: the fact is all the panel knows, so it shows no release facts. */
+  missing?: boolean
   /** The package Leave out takes out of the add, with what only it brings; absent where nothing can leave. */
   leaves?: string
   reason: string
@@ -409,7 +411,7 @@ interface AddDecidePanelProps {
  * The decision on what an add brings: a CVE no version fixes, or a peer range that excludes the project's
  * version. Carry it with a reason, or leave the package that brings it out of the add.
  */
-export function AddDecidePanel({ name, version, via, cves, advisories, newest, publisher, peer, fact, leaves, reason, onRecord, onClose }: AddDecidePanelProps) {
+export function AddDecidePanel({ name, version, via, cves, advisories, newest, publisher, peer, fact, missing, leaves, reason, onRecord, onClose }: AddDecidePanelProps) {
   const [choice, setChoice] = useState<"carry" | "leave">("carry")
   const [text, setText] = useState(reason)
   const cause = choice === "carry" ? reasonCause(text) : undefined
@@ -440,10 +442,12 @@ export function AddDecidePanel({ name, version, via, cves, advisories, newest, p
           </Fact>
         ) : null}
         {fact ? (
-          <Fact label="Release" className={cn((cves.length > 0 || peer) && "border-t border-rule")}>
+          <Fact label={missing ? "Not in this archive" : "Release"} className={cn((cves.length > 0 || peer) && "border-t border-rule")}>
             <span className="[overflow-wrap:anywhere]">{fact}</span>
           </Fact>
         ) : null}
+        {missing ? null : (
+        <>
         <Fact label="Newest version" className="border-t border-rule">
           {newest ? (
             <>
@@ -457,6 +461,8 @@ export function AddDecidePanel({ name, version, via, cves, advisories, newest, p
         <Fact label="Publisher" className="border-t border-rule">
           <span className="[overflow-wrap:anywhere]">{who}</span>
         </Fact>
+        </>
+        )}
       </div>
 
       <div className="mt-5">

@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, ChevronsUp, Circle, CircleAlert, Columns2, Diamond, Minus, PackageMinus, PackagePlus, Triangle, Unplug } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronsUp, Circle, CircleAlert, Columns2, Diamond, Minus, PackageMinus, PackagePlus, PackageX, Triangle, Unplug } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -291,6 +291,37 @@ export function PeerConflicts({ peers }: { peers: NonNullable<SignedReview["peer
           </li>
         ))}
       </ul>
+    </Block>
+  )
+}
+
+/** Each dependency the archive does not carry: its version, the host that did not hold it, and the reason in full, 15 then Show all. */
+export function NotInArchive({ missing }: { missing: NonNullable<SignedReview["missing"]> }) {
+  const [open, setOpen] = useState(false)
+  const listId = useId()
+  const shown = open ? missing : missing.slice(0, FIRST)
+  return (
+    <Block tone="warn" icon={<PackageX aria-hidden="true" className="size-4 flex-none text-warn" />} heading={<><b className="font-semibold">Not in this archive</b>{`, ${plural(missing.length, "dependency", "dependencies")}`}</>}>
+      <ul id={listId}>
+        {shown.map((m, i) => (
+          <li key={i} data-missing className="grid gap-x-6 gap-y-1 border-t border-rule px-4 py-3 first:border-t-0 sm:grid-cols-[minmax(10rem,14rem)_1fr]">
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              <p>
+                <span className="font-semibold text-ink">{m.dependency}</span> <span className="font-mono text-xs text-ink-2">{m.version}</span>
+              </p>
+              <p className="text-[13px] text-muted">{`Not on ${m.registry}`}</p>
+            </div>
+            <Reason text={m.reason} />
+          </li>
+        ))}
+      </ul>
+      {missing.length > FIRST ? (
+        <div className="border-t border-rule px-4 py-2.5">
+          <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((was) => !was)}>
+            {open ? "Show fewer" : `Show all ${COUNT.format(missing.length)}`}
+          </Button>
+        </div>
+      ) : null}
     </Block>
   )
 }

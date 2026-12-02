@@ -154,6 +154,10 @@ func (e *Export) Run(ctx context.Context, emit func(Event)) (err error) {
 		return err
 	}
 
+	if err := stillMissingOnNPM(ctx, e.Registry, e.Analysis.Result.Without); err != nil {
+		emitFailedStep(record, "package-list", 0, err)
+		return err
+	}
 	pkgs, err := e.packageList(record)
 	if err != nil {
 		return err

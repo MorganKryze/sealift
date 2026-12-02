@@ -33,6 +33,9 @@ type PipAnalysis struct {
 	Settings store.Settings
 	Dir, ID  string // the pending analyses/<id> directory and its id
 	Add      *Add   // the add this analysis takes; nil for an update
+	// Without lists the pins of the set this update leaves out, as
+	// without.json holds them; nil when it leaves none out.
+	Without []MissingDependency
 
 	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 }
@@ -58,6 +61,8 @@ type PipResult struct {
 	Previous   *PipPreviousCrossing `json:"previous,omitempty"`   // absent when none reads, and before crossings were compared
 	Removed    []PipRemoved         `json:"removed,omitempty"`    // the previous crossing's packages the set no longer holds
 	Add        *AddResult           `json:"add,omitempty"`        // an add's; absent for an update and before adds
+	Without    []MissingDependency  `json:"without,omitempty"`    // the pins left out; absent when none, and before sealift could leave one out
+	Missing    *Missing             `json:"missing,omitempty"`    // the pins not on the index, with the offer; absent when none, and before sealift recorded it
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -131,9 +136,10 @@ type PipFinding struct {
 type PipBlocking struct {
 	Name     string     `json:"name"`
 	Version  string     `json:"version"`
-	Kind     string     `json:"kind"` // source-only, other-platforms, no-files, hash-mismatch
+	Kind     string     `json:"kind"` // source-only, other-platforms, no-files, hash-mismatch, missing
 	Detail   string     `json:"detail"`
 	PinnedAt []PipPlace `json:"pinnedAt,omitempty"` // absent for a transitive package
+	Registry string     `json:"registry,omitempty"` // the index's host, for kind missing
 }
 
 // shownProblems bounds the items a failure or a warning names: requirements
@@ -151,11 +157,14 @@ type pipRun struct {
 	files      []string  // the project's file names, in upload order
 	pins       []pip.Pin // the pins the target installs
 	uvBin      string
-	resolved   []runner.Resolved          // with each blocked pin at its version
-	indexFiles map[string][]pip.IndexFile // by name@version, each page read once
-	wheels     map[string]PipWheel        // by normalized name
-	yanked     map[string]PipYanked       // by normalized name
-	blocking   []PipBlocking              // every package with no wheel the target can install
+	resolved   []runner.Resolved    // with each blocked pin at its version
+	indexFiles map[string]indexPage // by name@version, each page read once
+	wheels     map[string]PipWheel  // by normalized name
+	yanked     map[string]PipYanked // by normalized name
+	blocking   []PipBlocking        // every package with no wheel the target can install
+	notOnIndex []MissingDependency  // the pins check-pins found the index does not hold
+	without    []MissingDependency  // the pins this run left out
+	stopped    *Missing             // the package uv stopped on, not on the index
 	warnings   []string
 	before     Set                 // the set an add starts from; empty for an update
 	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
@@ -212,6 +221,9 @@ func (a *PipAnalysis) Run(ctx context.Context, emit func(Event)) (err error) {
 			TrivyVersion: trivyVersion,
 			TrivyDBDate:  trivyDBDate,
 			PipTarget:    &target,
+		}
+		if state == store.Failed {
+			status.Missing = r.stopped
 		}
 		if commitErr := commitAnalysis(a.Store, a.Dir, status); commitErr != nil {
 			err = errors.Join(err, commitErr)
@@ -291,6 +303,9 @@ func (r *pipRun) stepValidate() error {
 			}
 			return errors.New(msg)
 		}
+		// The copies below keep the stored bytes: the left-out pins leave
+		// only the set uv and the index read.
+		set.Requirements, r.without = dropPins(set.Requirements, r.a.Without)
 		dir := filepath.Join(r.a.Dir, "requirements")
 		if err := os.MkdirAll(dir, 0o770); err != nil {
 			return err
@@ -406,6 +421,7 @@ func (r *pipRun) stepResolve() error {
 			if b, ok := blockingFromUv(res.Output); ok && !r.blocked(b.Name) {
 				r.block(b)
 			}
+			r.stopped = r.notResolved(res.Output)
 			if named := r.pinsNamedIn(err.Error()); named != "" {
 				return fmt.Errorf("%w; pinned by %s", err, named)
 			}
@@ -428,6 +444,22 @@ func (r *pipRun) stepResolve() error {
 		}
 		return writeNew(filepath.Join(r.a.Dir, "project", "requirements.lock"), res.Lock)
 	})
+}
+
+// notResolved is the record of a package uv stopped on for want of it on
+// the index, when no pin of the set names it; nil otherwise. uv's words
+// alone make no offer.
+func (r *pipRun) notResolved(output string) *Missing {
+	name, version, ok := uvNamed(output)
+	host := hostOf(r.a.Index.Index)
+	if !ok || host == "" || slices.ContainsFunc(r.set.Requirements, func(p pip.Pin) bool { return p.Key == name }) {
+		return nil
+	}
+	return &Missing{
+		Dependencies: []MissingDependency{{Name: name, Version: version, Registry: host, Unknown: !uvNoVersionRE.MatchString(output)}},
+		Count:        1,
+		Direct:       r.direct(),
+	}
 }
 
 // resolveVias resolves each package a pip add of several packages names
@@ -510,6 +542,8 @@ func (r *pipRun) stepScan() error {
 			Blocking: sortedBlocking(r.blocking),
 			Warnings: nonNil(r.warnings),
 			Previous: previous,
+			Without:  r.without,
+			Missing:  r.missingPins(),
 		}
 		advisories := map[string]Advisory{}
 		findingsOf := func(name, version string) []PipFinding {

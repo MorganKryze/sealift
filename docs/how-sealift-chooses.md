@@ -70,12 +70,15 @@ Peer ranges decide, never names. react-router-dom 7 declares `react >=18`, which
 
 ## Reasons
 
-Two things in a selection need a reason before the export:
+Three things need a reason before the export:
 
 | What the selection carries | One reason per |
 | --- | --- |
 | A version outside its dependency's line | family, or lone dependency, it takes out of its line |
 | A CVE that no version fixes, in a version the archive holds | dependency, for all such CVEs of the versions it holds |
+| A dependency the registry or index does not hold, left out of the analysis | dependency |
+
+A dependency left out of the analysis asks its reason whatever the selection, since the archive never carries it. The signed review names it with its version, the registry that lacked it and the reason. No policy key refuses it. Before it signs, the export asks the registry again: when the registry now holds the version, or the deployment now points at another registry, the export fails and asks for a new analysis.
 
 A CVE counts as without fix when Trivy names no fixing version for it. An analysis made by sealift 0.7.0 recorded no fixing versions, so each of its CVEs counts as without fix. Run a new analysis to get them.
 
@@ -105,13 +108,14 @@ reason 2 (major-jump) covers nothing the selection takes
 
 Under `refuse`, the problem names the policy key: `review.majorJump is refuse: react 18.3.1 to 19.2.0 cannot cross`.
 
-A pip export asks one reason per package for each of three things:
+A pip export asks one reason per package for each of four things:
 
 | What the set carries | Since |
 | --- | --- |
 | A major jump | the previous crossing of the same project |
 | A known CVE that no version fixes | always |
 | A yanked release | always |
+| A dependency the registry or index does not hold, left out of the analysis | always |
 
 A pip major jump changes the epoch or the first release segment of the version, such as Django 4.2.16 to 5.1.4. Python makes no semver promise, so the first segment stands for the major. A version whose first segment is 1000 or more reads as a date, such as 2023.11.17, and never jumps. With no previous crossing, nothing jumps. `review.yanked: refuse` stops a yanked release whatever its reason, and Review says so before **Seal**. [Python projects](python.md#yanked-releases) shows it.
 
