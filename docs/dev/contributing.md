@@ -19,10 +19,10 @@ This page is for anyone about to change sealift's code, contributors human or au
 | `deploy/` | The Compose file of the collection role and the Argo CD examples, with their tests |
 | `lab/` | A local copy of both sides of the air gap: sealift, Nexus, MinIO, Keycloak, oauth2-proxy and a gateway |
 | `docs/` | User and developer documentation |
-| `scripts/` | `check-docs.mjs`, the link, anchor and runnable-example check for Markdown |
+| `scripts/` | `check-docs.mjs`, the link, anchor and runnable-example check for Markdown; `image-check.sh`, the checks of both images |
 | `githooks/` | The versioned pre-commit hook that `just hooks` links |
 | `.github/` | The `ci` and `image` workflows, the issue templates and the pull request template |
-| `Dockerfile`, `docker-entrypoint.sh` | The image: build stages, the `app` and `tools` users, file capabilities, the entrypoint that picks the import roles' binary |
+| `Dockerfile`, `docker-entrypoint.sh` | The image: build stages, the `app` and `tools` users, file capabilities, the entrypoint that refuses the import roles in the exporter |
 | `justfile` | The shortcuts for every command on this page |
 
 The Go packages under `internal/`:
@@ -143,8 +143,8 @@ sealift installs its own pnpm, 10.34.5 by default, into the data volume to resol
 | `just bench` | The benchmarks, without the tests |
 | `just generate` | Regenerates the Go servers and the web types from the two contracts |
 | `just integration` | `go test -tags integration -race ./...` |
-| `just image` | Builds `sealift:dev` for the host's architecture and loads it into Docker |
-| `just image-check` | Builds for `linux/amd64` and `linux/arm64` without loading, to check the Dockerfile cross-builds |
+| `just image` | Builds the exporter `sealift:dev` and the importer `sealift-import:dev` for the host's architecture and loads both into Docker |
+| `just image-check` | Builds both images for `linux/amd64` and `linux/arm64` without loading, to check the Dockerfile cross-builds |
 | `just e2e` | Runs the end-to-end test in Compose, then removes it |
 | `just web-dev` | The Vite dev server |
 | `just web-check` | Typecheck, ESLint and Vitest on the web app |
@@ -170,6 +170,15 @@ just web-dev
 ```
 
 Vite proxies `/api` to `127.0.0.1:8080`. `SEALIFT_API` points it elsewhere. The collection entry is the only one this serves. The import entry needs a gateway and a signed-in user, so check it on the lab or with the browser gate.
+
+### Check the images
+
+`scripts/image-check.sh` takes the exporter and the importer, in that order, and runs each image with `docker run`. It checks that the importer holds no Node, Python, pnpm or Trivy and no setuid or setgid file, starts its binary under `--cap-drop ALL`, runs as `app`, and is at most half the exporter's size. It checks that each image refuses the other's commands with the exact message. It needs no network and creates no volume, and stops at the first failing check with its command and output.
+
+```sh
+just image
+sh scripts/image-check.sh sealift:dev sealift-import:dev
+```
 
 ### Run the lab
 
@@ -307,9 +316,11 @@ Each choice below has a reason that a change can undo by accident. If a change n
 
 ### One binary, two roles
 
-The collection role and the import role are the same program. `cmd/sealift/main.go` picks the role from the first argument: none starts the server, `import` imports one archive from a file, and `import-server` serves the import service. One build gives one set of tests, one version to stamp and one image to ship to both sides of the air gap.
+The collection role and the import role are the same program. `cmd/sealift/main.go` picks the role from the first argument: none starts the server, `import` imports one archive from a file, and `import-server` serves the import service. One build gives one set of tests and one version to stamp.
 
-The roles do not run the same way. The `Dockerfile` copies the binary twice. `/usr/local/bin/sealift` carries the file capabilities `cap_setuid`, `cap_setgid` and `cap_kill`, which the collection role needs to start pnpm and Trivy as `tools` and to cancel their process groups. `/usr/local/bin/sealift-import` carries none. `docker-entrypoint.sh` sends `sealift import` and `sealift import-server` to the second copy, so the role that parses untrusted archives can run under `--cap-drop ALL`. Keep any code the import role needs out of the capability-dependent paths.
+The roles ship in two images built from one `Dockerfile`. The `exporter` stage holds the collection role and stays the last stage, so a build with no target produces it. Its `/usr/local/bin/sealift` carries the file capabilities `cap_setuid`, `cap_setgid` and `cap_kill`, which the collection role needs to start pnpm and Trivy as `tools` and to cancel their process groups. The `importer` stage (`--target importer`) starts from `debian:bookworm-slim`. It holds one binary with no file capability, strips the setuid and setgid bits from every file, and leaves out the collection's tools. The role that parses untrusted archives runs there under `--cap-drop ALL`. Keep any code the import role needs out of the capability-dependent paths.
+
+The build links the binary twice, with the role stamp `-X main.imageRole=collection` or `-X main.imageRole=import`. `refusal` in `cmd/sealift/role.go` reads it before anything else runs. The collection binary refuses `import`, `import-server` and `rollback-list`. The import binary refuses every command but `import`, `import-server` and `version`. Each refusal exits 2 with a message that names the image to use. `docker-entrypoint.sh` prints the collection refusal itself: under `--cap-drop ALL` the kernel refuses to start a binary with file capabilities, and the operator would read `operation not permitted`. A build without the stamp, as `go run` and the tests, runs every role.
 
 ### The import role serves only its own contract and screens
 
