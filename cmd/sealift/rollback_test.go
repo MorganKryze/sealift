@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -274,5 +275,35 @@ func TestRollbackListRefusesALinkPutInPlaceAfterItsCheck(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want nothing", stdout.String())
+	}
+}
+
+// A FIFO with no writer would block an open forever, so the refusal must come
+// from its mode, before any open.
+func TestRollbackListRefusesAFIFOWithoutBlocking(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "import.json")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- runRollbackList([]string{path}, &stdout, &stderr) }()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Errorf("exit %d, want 1", code)
+		}
+		if got, want := stderr.String(), path+" is not an import record\n"; got != want {
+			t.Errorf("stderr %q, want %q", got, want)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout %q, want nothing", stdout.String())
+		}
+	case <-time.After(5 * time.Second):
+		// Unblock the stuck open so the test binary can exit.
+		if w, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		t.Fatal("rollback-list blocked on the FIFO")
 	}
 }
