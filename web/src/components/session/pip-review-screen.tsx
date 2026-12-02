@@ -232,9 +232,17 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const shownNames = new Map(result.packages.map((pkg) => [pkg.name, pipName(pkg)]))
   const shownOf = (names: string[]) => names.map((name) => shownNames.get(name) ?? name)
   const waitingNames = [...missingWaiting, ...shownOf([...new Set(waiting.missing)])]
+  // A pin the index does not hold gets no wheel: the archive goes without it, with a reason.
+  const notOnIndex = new Set(result.blocking.filter((b) => b.kind === "missing").map((b) => b.name))
+  const wheelless = shownOf(waiting.noWheel.filter((name) => !notOnIndex.has(name)))
+  const absent = shownOf(waiting.noWheel.filter((name) => notOnIndex.has(name)))
+  const blockedCause = [
+    ...(wheelless.length > 0 ? [`${andList(wheelless)} ${wheelless.length === 1 ? "has" : "have"} a wheel for the target`] : []),
+    ...(absent.length > 0 ? [`${andList(absent)} ${absent.length === 1 ? "is" : "are"} not in the archive, with a reason`] : []),
+  ]
   const cause =
     waiting.noWheel.length > 0
-      ? `Opens once ${andList(shownOf(waiting.noWheel))} ${waiting.noWheel.length === 1 ? "has" : "have"} a wheel for the target.`
+      ? `Opens once ${blockedCause.join(" and ")}.`
       : refused.length > 0
         ? `This instance refuses every yanked release: ${andList(shownOf(refused))} cannot cross.`
         : waitingNames.length > 0

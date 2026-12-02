@@ -115,6 +115,18 @@ describe("a pin the index does not hold", () => {
     expect(screen.queryByText(/leave out/i)).not.toBeInTheDocument()
   })
 
+  it("words Seal's cause for a pin not on the index as a dependency the archive will not carry", () => {
+    renderReview(notOnIndex, WRITTEN)
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText("Opens once redis is not in the archive, with a reason.")).toBeInTheDocument()
+    expect(screen.queryByText(/redis ha(?:s|ve) a wheel/)).not.toBeInTheDocument()
+  })
+
+  it("names a pin with no wheel and a pin not on the index apart in Seal's cause", () => {
+    renderReview({ ...notOnIndex, packages: [...notOnIndex.packages, NO_WHEEL], blocking: [...withNoWheel.blocking, ...notOnIndex.blocking] }, WRITTEN)
+    expect(screen.getByText("Opens once psycopg2 has a wheel for the target and redis is not in the archive, with a reason.")).toBeInTheDocument()
+  })
+
   it("offers no Analyse without when the analysis does not offer it", () => {
     renderReview({ ...notOnIndex, missing: { ...notOnIndex.missing!, offered: false } }, WRITTEN)
     const block = screen.getByRole("region", { name: "1 package not on pypi.org" })
