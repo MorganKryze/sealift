@@ -283,9 +283,9 @@ func withoutOf(retried store.AnalysisInfo, names []string) ([]MissingDependency,
 		if !ok {
 			return nil, fmt.Errorf("%w: analysis %s did not find %s missing", ErrWithout, retried.ID, name)
 		}
-		if !slices.ContainsFunc(list, func(w MissingDependency) bool { return w.Name == name }) {
-			list = append(list, d)
-		}
+		// The record's entry wins over a left-out one of the same name: it
+		// is the registry's answer for the version the set pinned last.
+		list = append(slices.DeleteFunc(list, func(w MissingDependency) bool { return w.Name == name }), d)
 	}
 	slices.SortFunc(list, func(a, b MissingDependency) int { return cmp.Compare(a.Name, b.Name) })
 	if len(list) > MaxWithout {

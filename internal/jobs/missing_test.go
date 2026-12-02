@@ -357,15 +357,20 @@ func TestStopsTheRegistryReadAfterItsTimeAndOffersNothing(t *testing.T) {
 	defer func(d time.Duration) { missingReadTimeout = d }(missingReadTimeout)
 	missingReadTimeout = 50 * time.Millisecond
 	reg := &countingRegistry{block: true}
-	start := time.Now()
-	m, _ := runMissing(t, missingCase{
-		deps: []string{"xlsx@0.20.3", "react@18.2.0", "lodash@4.17.21"}, failing: []string{"xlsx"}, output: pnpm10NoVersion, registry: reg,
-	})
-	if m != nil {
-		t.Errorf("missing = %+v, want no record after the read's time", m)
-	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("the analysis took %s, want the read stopped at its time", took)
+	done := make(chan *Missing, 1)
+	go func() {
+		m, _ := runMissing(t, missingCase{
+			deps: []string{"xlsx@0.20.3", "react@18.2.0", "lodash@4.17.21"}, failing: []string{"xlsx"}, output: pnpm10NoVersion, registry: reg,
+		})
+		done <- m
+	}()
+	select {
+	case m := <-done:
+		if m != nil {
+			t.Errorf("missing = %+v, want no record after the read's time", m)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the analysis still ran after 10s, want the read stopped at its time")
 	}
 }
 
@@ -915,5 +920,82 @@ func TestRefusesARetryThatLeavesOutHalfTheSetOrMoreWithTheCause(t *testing.T) {
 	}
 	if after := f.analyses(t); !slices.Equal(before, after) {
 		t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
+	}
+}
+
+func TestRefusesToLeaveOutADependencyOfAStoppedAdd(t *testing.T) {
+	f := newMissingFixture(t)
+	crossing(t, f.project, "20261201T110000Z", &Add{Packages: zod()})
+	stopped(t, f.project, "20261201T110000Z", store.Failed)
+	before := f.analyses(t)
+	_, err := f.svc.AnalyseWithout(f.project.ID, "20261201T110000Z", []string{"zod"})
+	if !errors.Is(err, ErrWithout) || !strings.Contains(fmt.Sprint(err), "is an add, which goes back to Check") {
+		t.Errorf("AnalyseWithout = %v, want it refused: an add goes back to Check", err)
+	}
+	if after := f.analyses(t); !slices.Equal(before, after) {
+		t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
+	}
+}
+
+func TestRefusesARetryWhoseStoredLeftOutListBreaksItsBounds(t *testing.T) {
+	var eleven []string
+	for i := range 11 {
+		eleven = append(eleven, fmt.Sprintf(`{"name":"dep-%d","version":"1.0.0","registry":"registry.npmjs.org","direct":true}`, i))
+	}
+	for name, without := range map[string]string{
+		"an entry the set does not name": `[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":false}]`,
+		"a range version":                `[{"name":"xlsx","version":"^0.20.3","registry":"registry.npmjs.org","direct":true}]`,
+		"eleven entries":                 "[" + strings.Join(eleven, ",") + "]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMissingFixture(t)
+			f.writeAnalysis(t, "20261201T110000Z", "cancelled", "", without)
+			before := f.analyses(t)
+			_, err := f.svc.RetryAnalysis(f.project.ID, "20261201T110000Z")
+			if !errors.Is(err, ErrWithout) {
+				t.Errorf("RetryAnalysis = %v, want it refused: the stored list breaks its bounds", err)
+			}
+			if after := f.analyses(t); !slices.Equal(before, after) {
+				t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
+			}
+		})
+	}
+}
+
+func TestCountsTheAddsPackagesInTheHalfTheSetBound(t *testing.T) {
+	f := newMissingFixture(t)
+	three := `{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","dayjs":"1.11.13"}}`
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "package.json"), []byte(three), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	crossing(t, f.project, "20261130T100000Z", &Add{Packages: []Pin{{"lodash", "4.17.21"}, {"zod", "3.23.8"}}})
+	f.writeAnalysis(t, "20261201T110000Z", "failed",
+		`{"dependencies":[{"name":"dayjs","version":"1.11.13","registry":"registry.npmjs.org","direct":true},{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}],"count":2,"direct":5,"offered":true}`, "")
+	got := f.submitted(t)
+	info, err := f.svc.AnalyseWithout(f.project.ID, "20261201T110000Z", []string{"dayjs", "xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout = %v, want two of the five the file and the add name taken", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if len(*got) != 1 || len((*got)[0]) != 2 {
+		t.Errorf("without.json at submit = %+v, want dayjs and xlsx", *got)
+	}
+}
+
+func TestTakesTheRecordsVersionOverAStaleLeftOutOne(t *testing.T) {
+	f := newMissingFixture(t)
+	f.moveXlsx(t)
+	f.writeAnalysis(t, "20261201T110000Z", "failed",
+		`{"dependencies":[{"name":"xlsx","version":"0.21.0","registry":"registry.npmjs.org","direct":true}],"count":1,"direct":5,"offered":true}`,
+		`[{"name":"xlsx","version":"0.20.3","registry":"registry.npmjs.org","direct":true}]`)
+	got := f.submitted(t)
+	info, err := f.svc.AnalyseWithout(f.project.ID, "20261201T110000Z", []string{"xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout = %v, want xlsx 0.21.0 taken from the record", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	want := []MissingDependency{{Name: "xlsx", Version: "0.21.0", Registry: "registry.npmjs.org", Direct: true}}
+	if len(*got) != 1 || !slices.Equal((*got)[0], want) {
+		t.Errorf("without.json at submit = %+v, want %+v", *got, want)
 	}
 }
