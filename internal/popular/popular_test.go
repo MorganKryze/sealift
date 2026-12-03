@@ -252,3 +252,31 @@ func TestRanksAPyPINameAndKeepsItsCount(t *testing.T) {
 		t.Errorf("name 2 = %+v, want %+v", l.Names[1], want)
 	}
 }
+
+func TestNearKeepsTheFewestEditsWhereverTheyRank(t *testing.T) {
+	for _, names := range [][]string{
+		{"abcdefghijkl", "abcdefghijklm"},
+		{"abcdefghijklm", "abcdefghijkl"},
+	} {
+		l := listOf(t, store.NPM, names...)
+		got, edits, ok := l.Near("abcdefghijkx")
+		if !ok || got.Name != "abcdefghijkl" || edits != 1 {
+			t.Errorf("list %v: Near(abcdefghijkx) = %q %d %v, want abcdefghijkl at 1 edit", names, got.Name, edits, ok)
+		}
+	}
+}
+
+func TestNearBreaksATieForTheBestRanked(t *testing.T) {
+	l := listOf(t, store.NPM, "lodash", "lodasx")
+	if got, edits, ok := l.Near("lodasq"); !ok || got.Name != "lodash" || got.Rank != 1 || edits != 1 {
+		t.Errorf("Near(lodasq) = %+v %d %v, want lodash, rank 1, 1 edit", got, edits, ok)
+	}
+}
+
+func TestNearCountsTheListNamesOwnCharactersForTheTwoEditRule(t *testing.T) {
+	// content-type has 12 characters, its fold contenttype 11.
+	l := listOf(t, store.NPM, "content-type")
+	if got, edits, ok := l.Near("contnt-typ"); !ok || got.Name != "content-type" || edits != 2 {
+		t.Errorf("Near(contnt-typ) = %q %d %v, want content-type at 2 edits", got.Name, edits, ok)
+	}
+}
