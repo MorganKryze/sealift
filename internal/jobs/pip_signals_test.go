@@ -503,3 +503,51 @@ func TestLookupRefusesAPipVersionOSVListsAsMalicious(t *testing.T) {
 		t.Errorf("lookup = %+v, refused %+v; want refused as MAL-2026-4", got, got.Refused)
 	}
 }
+
+func TestPipReadSignalsNamesALookAlikeOfAPackageTheSetNoLongerHolds(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("acme-tools", "1.0"))
+	index := newFakeSignalIndex(t, map[string][]pipRel{"acmetools": oldRels("0.9", "1.0", "1.1")})
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("acmetools", "1.1"))
+	r.result.Removed = []PipRemoved{{Name: "acme-tools", Version: "1.0", CVEs: []PipFinding{}}}
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := signalOf(pipSignalled(r, "acmetools"), LookAlike)
+	if s == nil || s.Facts.Like != "acme-tools" || s.Source != (Source{Kind: "project", Project: "Data tools"}) {
+		t.Errorf("acmetools = %+v, want like acme-tools, which the last sealed crossing held", s)
+	}
+}
+
+func TestLookupInAPipProjectNamesThePackageItLooksLike(t *testing.T) {
+	for _, tt := range []struct {
+		name, requirements string
+		sealed             []PipPackage
+	}{
+		{"in the project's requirements", "acme-tools==1.0\n", nil},
+		{"in the project's last sealed crossing", "requests==2.32.3\n", []PipPackage{sealedPkg("requests", "2.32.3"), sealedPkg("acme-tools", "1.0")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			index := newFakeSignalIndex(t, map[string][]pipRel{"acmetools": oldRels("0.9", "1.0", "1.1")})
+			index.roles["acmetools"] = ownership("Owner bob")
+			svc, st := newLookupService(t, nil, nil)
+			svc.SetPip(nil, &pip.Client{Index: index.URL + "/simple"})
+			svc.SetOSV(quietOSV(t))
+			p, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", tt.requirements)}, store.DefaultPipTarget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.sealed != nil {
+				sealedCrossing(t, st, p.ID, lookupNow.Add(-48*time.Hour), store.Done, tt.sealed...)
+			}
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, ProjectID: p.ID, Name: "acmetools"})
+			i := slices.IndexFunc(got.Signals, func(s PackageSignal) bool { return s.Kind == LookAlike })
+			if got.State != LookupFound || got.CheckedAt == "" || i < 0 {
+				t.Fatalf("lookup = %s, signals %+v, checked at %q; want found with a look-alike", got.State, got.Signals, got.CheckedAt)
+			}
+			if s := got.Signals[i]; s.Facts.Like != "acme-tools" || s.Source != (Source{Kind: "project", Project: "Data tools"}) {
+				t.Errorf("look-alike = %+v, want acme-tools, which the project Data tools holds", s)
+			}
+		})
+	}
+}
