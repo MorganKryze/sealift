@@ -871,3 +871,23 @@ func TestLookupLeavesTheFactsNotAvailableWhenTheRegistryLeavesAnEarlierVersionUn
 		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
 	}
 }
+
+func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationDoesNotAnswer(t *testing.T) {
+	for _, silent := range []string{"1.0.0", "2.0.0"} {
+		t.Run(silent, func(t *testing.T) {
+			// 1.0.0 and 2.0.0 both carry an attestation, so a repository
+			// change between them cannot be read without both statements.
+			reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", "https://github.com/evil/pkg"))
+			reg.attestationRepos["pkg@1.0.0"] = "https://github.com/a/pkg"
+			reg.attestationRepos["pkg@2.0.0"] = "https://github.com/evil/pkg"
+			reg.fail["/-/npm/v1/attestations/pkg@"+silent] = http.StatusInternalServerError
+			svc, _ := newLookupService(t, nil, nil)
+			svc.reg.Registry = reg.URL
+			svc.SetOSV(quietOSV(t))
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "pkg", Version: "2.0.0"})
+			if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+				t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+			}
+		})
+	}
+}

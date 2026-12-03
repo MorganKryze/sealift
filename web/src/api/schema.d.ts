@@ -485,12 +485,12 @@ export interface components {
             publisher: components["schemas"]["LookupPublisher"];
             licence: components["schemas"]["LookupLicence"];
             tree?: components["schemas"]["LookupTree"];
-            /** @description The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals. */
+            /** @description The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals. Absent too when the registry answered but left a fact unread: its document gives a version no date, or the version taken and the one before both carry an attestation and either statement did not answer. */
             signals?: components["schemas"]["PackageSignal"][];
             refused?: components["schemas"]["LookupRefusal"];
             /**
              * Format: date-time
-             * @description When OSV and the registry were read for the signals, in UTC. Absent when they were not, and from an instance older than the signals.
+             * @description When OSV and the registry were read for the signals, in UTC. Absent when they were not, when the registry left a fact unread as signals says, and from an instance older than the signals.
              */
             checkedAt?: string;
         };

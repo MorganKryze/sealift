@@ -721,7 +721,7 @@ type Lookup struct {
 	// Accepted The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none
 	Accepted *string `json:"accepted,omitempty"`
 
-	// CheckedAt When OSV and the registry were read for the signals, in UTC. Absent when they were not, and from an instance older than the signals.
+	// CheckedAt When OSV and the registry were read for the signals, in UTC. Absent when they were not, when the registry left a fact unread as signals says, and from an instance older than the signals.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 
 	// Ecosystem The package manager a project belongs to
@@ -746,7 +746,7 @@ type Lookup struct {
 	// Rule The rule a malformed name or version breaks, present only then
 	Rule *string `json:"rule,omitempty"`
 
-	// Signals The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals.
+	// Signals The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals. Absent too when the registry answered but left a fact unread: its document gives a version no date, or the version taken and the one before both carry an attestation and either statement did not answer.
 	Signals *[]PackageSignal `json:"signals,omitempty"`
 
 	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases; refused when the version taken cannot cross, as refused says. Absent from an instance older than the signals: refused.
