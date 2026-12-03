@@ -59,12 +59,19 @@ func (n *Name) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(pair[1], &n.Downloads)
 }
 
-// Source is where a list's names come from, and the day the generator
-// read it.
+// Source is where a list's names come from, the day the generator read
+// it, and what its licence asks of a copy: the holder's credit, a link to
+// the licence, the notice it requires, and the changes made.
 type Source struct {
-	URL     string `json:"url"`
-	Licence string `json:"licence"`
-	Read    string `json:"read"`
+	URL        string `json:"url"`
+	Version    string `json:"version,omitempty"` // as the source dates itself
+	Sha256     string `json:"sha256"`            // of the answer read
+	Read       string `json:"read"`
+	Licence    string `json:"licence"`
+	LicenceURL string `json:"licence_url"`
+	Holder     string `json:"holder"`
+	Notice     string `json:"notice,omitempty"`
+	Changes    string `json:"changes"`
 }
 
 // File is an embedded list as the generator writes it.
@@ -118,13 +125,25 @@ func Of(eco store.Ecosystem) *List {
 	if !ok {
 		return nil
 	}
-	l, err := parse(data)
-	if err != nil || l.Ecosystem != eco {
+	l, err := load(eco, data)
+	if err != nil {
 		// The files ship in the binary, so this is a build defect.
 		panic(fmt.Sprintf("popular: the embedded %s list does not read: %v", eco, err))
 	}
 	parsed[eco] = l
 	return l
+}
+
+// load parses data as the list of eco.
+func load(eco store.Ecosystem, data []byte) (*List, error) {
+	l, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if l.Ecosystem != eco {
+		return nil, fmt.Errorf("the file holds the %s list", l.Ecosystem)
+	}
+	return l, nil
 }
 
 func parse(data []byte) (*List, error) {

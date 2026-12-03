@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +26,7 @@ const rankingJS = `export const topDownload = [
   'Bad Name',
   '@types/node',
   'left-pad',
+  'debug',
   '../escape'
 ]
 `
@@ -35,7 +38,8 @@ const pypiRows = `{"last_update":"2026-12-01 06:58:41","source":"ClickHouse","ro
 {"download_count":1960895939,"project":"packaging"},
 {"download_count":1960895939,"project":"Typing_Extensions"},
 {"download_count":5,"project":"not a name!"},
-{"download_count":4,"project":"-dash-first"}]}`
+{"download_count":4,"project":"-dash-first"},
+{"download_count":7,"project":"typing.extensions"}]}`
 
 // fakeSources serves the two sources and counts the requests it answers.
 func fakeSources(t *testing.T, requests *atomic.Int32) sources {
@@ -53,9 +57,14 @@ func fakeSources(t *testing.T, requests *atomic.Int32) sources {
 	}))
 	t.Cleanup(srv.Close)
 	return sources{
-		npm:  source{URL: srv.URL + "/ranking.js", Licence: "MIT"},
-		pypi: source{URL: srv.URL + "/pypi.json", Licence: "CC-BY-4.0"},
+		npm:  source{URL: srv.URL + "/ranking.js", Licence: "MIT", Holder: "Titus Wormer", LicenceURL: "https://opensource.org/license/mit", Notice: "MIT text", Changes: "first names"},
+		pypi: source{URL: srv.URL + "/pypi.json", Licence: "CC-BY-4.0", Holder: "Hugo van Kemenade and contributors", LicenceURL: "https://creativecommons.org/licenses/by/4.0/", Changes: "PEP 503 names"},
 	}
+}
+
+func sum(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
 }
 
 func readList(t *testing.T, path string) popular.File {
@@ -85,7 +94,7 @@ func TestWritesNamesInRankOrderWithEachSourcesURLDayAndLicence(t *testing.T) {
 		t.Errorf("npm list = %s %s %q, want npm 2026-12-03 and no period", n.Ecosystem, n.Date, n.Period)
 	}
 	wantSources := []popular.Source{
-		{URL: src.npm.URL, Licence: "MIT", Read: "2026-12-03"},
+		{URL: src.npm.URL, Licence: "MIT", Read: "2026-12-03", Holder: "Titus Wormer", LicenceURL: "https://opensource.org/license/mit", Notice: "MIT text", Changes: "first names", Sha256: sum(rankingJS)},
 	}
 	if !slices.Equal(n.Sources, wantSources) {
 		t.Errorf("npm sources = %+v, want %+v", n.Sources, wantSources)
@@ -100,12 +109,26 @@ func TestWritesNamesInRankOrderWithEachSourcesURLDayAndLicence(t *testing.T) {
 	if p.Ecosystem != store.Pip || p.Period != "month" {
 		t.Errorf("pypi list = %s %s, want pip month", p.Ecosystem, p.Period)
 	}
-	if want := []popular.Source{{URL: src.pypi.URL, Licence: "CC-BY-4.0", Read: "2026-12-03"}}; !slices.Equal(p.Sources, want) {
+	if want := []popular.Source{{URL: src.pypi.URL, Licence: "CC-BY-4.0", Read: "2026-12-03", Holder: "Hugo van Kemenade and contributors", LicenceURL: "https://creativecommons.org/licenses/by/4.0/", Changes: "PEP 503 names", Version: "2026-12-01 06:58:41", Sha256: sum(pypiRows)}}; !slices.Equal(p.Sources, want) {
 		t.Errorf("pypi sources = %+v, want %+v", p.Sources, want)
 	}
 	wantPip := []popular.Name{{Name: "boto3", Rank: 1, Downloads: 2441414355}, {Name: "packaging", Rank: 2, Downloads: 1960895939}, {Name: "typing-extensions", Rank: 3, Downloads: 1960895939}}
 	if !slices.Equal(p.Names, wantPip) {
 		t.Errorf("pypi names = %+v, want %+v", p.Names, wantPip)
+	}
+
+	sums, err := os.ReadFile(filepath.Join(out, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"npm.json", "pypi.json"} {
+		data, err := os.ReadFile(filepath.Join(out, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line := sum(string(data)) + "  " + file + "\n"; !strings.Contains(string(sums), line) {
+			t.Errorf("SHA256SUMS = %q, want the line %q", sums, line)
+		}
 	}
 
 	g.max = 2
@@ -124,7 +147,7 @@ func TestStopsOnASourceWhoseLicenceIsNotAllowed(t *testing.T) {
 	for _, licence := range []string{"CC-BY-NC-4.0", "", "GPL-3.0-only with a note"} {
 		var requests atomic.Int32
 		src := fakeSources(t, &requests)
-		src.pypi = source{URL: src.pypi.URL, Licence: licence}
+		src.pypi.Licence = licence
 		out := t.TempDir()
 		g := generator{client: http.DefaultClient, today: "2026-12-03", max: 10000, src: src}
 		err := g.run(context.Background(), out, []store.Ecosystem{store.NPM, store.Pip})
@@ -161,5 +184,22 @@ func TestDropsANameItsEcosystemRefuses(t *testing.T) {
 	}
 	if len(n.Names) != 4 || len(p.Names) != 3 {
 		t.Errorf("lists hold %d and %d names, want 4 and 3", len(n.Names), len(p.Names))
+	}
+}
+
+func TestRefusesAnAnswerLargerThan16MiB(t *testing.T) {
+	for size, refused := range map[int]bool{maxAnswer: false, maxAnswer + 1: true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(make([]byte, size))
+		}))
+		g := generator{client: http.DefaultClient}
+		body, err := g.get(context.Background(), srv.URL)
+		srv.Close()
+		if refused && (err == nil || !strings.Contains(err.Error(), "answer larger than")) {
+			t.Errorf("%d bytes: get = %d bytes, %v, want a refusal", size, len(body), err)
+		}
+		if !refused && (err != nil || len(body) != size) {
+			t.Errorf("%d bytes: get = %d bytes, %v, want the whole answer", size, len(body), err)
+		}
 	}
 }

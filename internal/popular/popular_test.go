@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/MorganKryze/sealift/internal/store"
@@ -250,5 +251,71 @@ func TestRanksAPyPINameAndKeepsItsCount(t *testing.T) {
 	}
 	if want := (Name{Name: "packaging", Rank: 2, Downloads: 20}); l.Names[1] != want {
 		t.Errorf("name 2 = %+v, want %+v", l.Names[1], want)
+	}
+}
+
+func TestNearKeepsTheFewestEditsWhereverTheyRank(t *testing.T) {
+	for _, names := range [][]string{
+		{"abcdefghijkl", "abcdefghijklm"},
+		{"abcdefghijklm", "abcdefghijkl"},
+	} {
+		l := listOf(t, store.NPM, names...)
+		got, edits, ok := l.Near("abcdefghijkx")
+		if !ok || got.Name != "abcdefghijkl" || edits != 1 {
+			t.Errorf("list %v: Near(abcdefghijkx) = %q %d %v, want abcdefghijkl at 1 edit", names, got.Name, edits, ok)
+		}
+	}
+}
+
+func TestNearBreaksATieForTheBestRanked(t *testing.T) {
+	l := listOf(t, store.NPM, "lodash", "lodasx")
+	if got, edits, ok := l.Near("lodasq"); !ok || got.Name != "lodash" || got.Rank != 1 || edits != 1 {
+		t.Errorf("Near(lodasq) = %+v %d %v, want lodash, rank 1, 1 edit", got, edits, ok)
+	}
+}
+
+func TestNearCountsTheListNamesOwnCharactersForTheTwoEditRule(t *testing.T) {
+	// content-type has 12 characters, its fold contenttype 11.
+	l := listOf(t, store.NPM, "content-type")
+	if got, edits, ok := l.Near("contnt-typ"); !ok || got.Name != "content-type" || edits != 2 {
+		t.Errorf("Near(contnt-typ) = %q %d %v, want content-type at 2 edits", got.Name, edits, ok)
+	}
+}
+
+func TestLoadRefusesAFileOfAnotherEcosystemAndSaysWhy(t *testing.T) {
+	if _, err := load(store.Pip, npmFile); err == nil || !strings.Contains(err.Error(), "holds the npm list") {
+		t.Errorf("load(pip, npm.json) = %v, want an error naming the npm list", err)
+	}
+	if _, err := load(store.NPM, []byte("{")); err == nil {
+		t.Error("load of a broken file returned no error")
+	}
+}
+
+func TestRecordsEachEmbeddedListsSha256InSHA256SUMS(t *testing.T) {
+	sums, err := os.ReadFile("SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for eco, file := range map[store.Ecosystem]string{store.NPM: "npm.json", store.Pip: "pypi.json"} {
+		if line := Of(eco).Sha256 + "  " + file + "\n"; !strings.Contains(string(sums), line) {
+			t.Errorf("SHA256SUMS = %q, want the line %q", sums, line)
+		}
+	}
+}
+
+func TestEachEmbeddedListCarriesItsSourcesLicenceNotice(t *testing.T) {
+	for _, eco := range []store.Ecosystem{store.NPM, store.Pip} {
+		var f File
+		if err := json.Unmarshal(lists[eco], &f); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range f.Sources {
+			if s.Holder == "" || s.LicenceURL == "" || s.Changes == "" || len(s.Sha256) != 64 {
+				t.Errorf("%s source %s lacks its holder, licence link, changes or sha256: %+v", eco, s.URL, s)
+			}
+			if s.Licence == "MIT" && !strings.Contains(s.Notice, "Copyright (c) Titus Wormer") {
+				t.Errorf("%s source %s lacks the MIT copyright and permission notice", eco, s.URL)
+			}
+		}
 	}
 }
