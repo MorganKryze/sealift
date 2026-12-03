@@ -28,7 +28,7 @@ type Analysis struct {
 	Pnpm     runner.Pnpm
 	Trivy    runner.Trivy
 	Registry *npm.Client
-	OSV      *osv.Client // nil leaves an update's signals unread
+	OSV      *osv.Client // nil stops the analysis at read-signals
 	Project  store.Project
 	Settings store.Settings
 	Review   policy.Review

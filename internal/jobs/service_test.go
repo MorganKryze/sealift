@@ -61,6 +61,7 @@ func newTestService(t *testing.T) (*Service, *store.Store) {
 	tm.GitHubAPI = unroutable
 	tm.NPMRegistry = unroutable
 	svc := NewService(st, q, tm, noopPnpm{}, noopTrivy{}, &npm.Client{})
+	svc.SetOSV(quietOSV(t))
 	return svc, st
 }
 
@@ -180,6 +181,7 @@ func TestQueueAnalysisAppliesTheServicesReviewRules(t *testing.T) {
 	t.Cleanup(q.Close)
 	svc := NewService(st, q, newTestToolsManager(t, st), &fakePnpm{}, trivy,
 		&npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }})
+	svc.SetOSV(quietOSV(t))
 	svc.Review = policy.DefaultReview()
 	svc.Review.ProposeOtherMajors = true
 

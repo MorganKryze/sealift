@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -151,6 +152,9 @@ const (
 	maxSignalBytes = 16 << 20
 )
 
+// errNoOSV stops an analysis on a server given no OSV client.
+var errNoOSV = errors.New("this server has no OSV address, so known malware cannot be checked")
+
 // signalReadTimeout bounds the whole read step.
 var signalReadTimeout = 2 * time.Minute
 
@@ -217,12 +221,12 @@ func keepSignalled(s []Signalled) ([]Signalled, int) {
 // project's does not, the registry's facts and OSV's malicious entries. A
 // document or OSV that does not answer stops the step with the cause: a
 // fact not read must never read as no signal. With no OSV client the step
-// does not run, and the result says no signal was checked.
+// fails: a server that cannot ask OSV must not read as one OSV cleared.
 func (r *run) stepReadSignals(project []npm.LockPackage, outcomes []candidateOutcome) error {
-	if r.a.OSV == nil {
-		return nil
-	}
 	return r.runStep("read-signals", func() error {
+		if r.a.OSV == nil {
+			return errNoOSV
+		}
 		ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
 			fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
 		defer cancel()

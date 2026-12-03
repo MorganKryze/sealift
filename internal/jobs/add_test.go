@@ -151,6 +151,7 @@ func newTreeFixture(t *testing.T, docs map[string]string, index *fakeIndex) *tre
 	f := &treeFixture{st: st, pnpm: &treePnpm{}, trivy: &fakeTrivy{}, uv: &fakeUv{}}
 	client := &npm.Client{Registry: registryServer(t, docs).URL, Attempts: 1}
 	f.svc = NewService(st, q, tm, f.pnpm, f.trivy, client)
+	f.svc.SetOSV(quietOSV(t))
 	if index != nil {
 		srv := httptest.NewServer(index)
 		t.Cleanup(srv.Close)

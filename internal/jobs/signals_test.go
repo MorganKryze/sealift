@@ -253,6 +253,9 @@ func signalOf(s *Signalled, kind SignalKind) *PackageSignal {
 
 func noOSV(t *testing.T) string { return fakeMalware(t, nil, nil, nil).URL }
 
+// quietOSV is an OSV client whose list names nothing.
+func quietOSV(t *testing.T) *osv.Client { return &osv.Client{URL: noOSV(t)} }
+
 func old(v, by string) ver { return ver{v: v, at: "2020-01-0" + v[:1] + "T00:00:00.000Z", by: by} }
 
 func TestReadSignalsReadsOnlyThePackagesTheProjectDidNotHold(t *testing.T) {
@@ -1084,4 +1087,17 @@ func pathOf(lock []byte, name, version string) (bool, []string) {
 		return ok, nil
 	}
 	return false, path
+}
+
+func TestReadSignalsStopsTheAnalysisGivenNoOSVClient(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice")))
+	r, project := signalRun(reg, noOSV(t))
+	r.a.OSV = nil
+	err := r.stepReadSignals(project, tree("pkg@1.0.0"))
+	if err == nil || !strings.Contains(err.Error(), "OSV") || r.result.SignalsChecked != nil {
+		t.Fatalf("err = %v, checked %+v; want the step stopped naming OSV", err, r.result.SignalsChecked)
+	}
+	if last := r.steps[len(r.steps)-1]; last.Name != "read-signals" || last.State != string(store.Failed) {
+		t.Errorf("step = %+v, want read-signals failed", last)
+	}
 }

@@ -1030,7 +1030,7 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 	}
 	settings := s.store.Settings()
 	var job Job = &Analysis{
-		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg,
+		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg, OSV: s.osv,
 		Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 	}
 	if project.Ecosystem == store.Pip {
