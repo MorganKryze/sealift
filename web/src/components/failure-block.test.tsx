@@ -100,14 +100,14 @@ describe("FailureBlock", () => {
   })
 
   it("ends with the deployment's contact, else See your administrators", async () => {
-    logAnswer("")
+    logAnswer("resolve project\n")
     const { container, unmount } = renderBlock({ brand: { ...DEFAULT_BRAND, contact: { label: "Platform team, #sealift-help", url: "https://chat.example.com/sealift-help" } } })
-    await screen.findByRole("button", { name: "Log 0 lines" })
+    await screen.findByRole("button", { name: "Log 1 line" })
     expect(container.lastElementChild?.lastElementChild).toHaveTextContent("Platform team, #sealift-help")
     unmount()
 
     const fallback = renderBlock()
-    await screen.findByRole("button", { name: "Log 0 lines" })
+    await screen.findByRole("button", { name: "Log 1 line" })
     expect(fallback.container.lastElementChild?.lastElementChild).toHaveTextContent("See your administrators")
   })
 

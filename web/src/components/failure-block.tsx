@@ -89,12 +89,15 @@ export function FailureBlock({ projectId, analysisId, heading, sub, cause, tone,
         </div>
       ) : null}
       {log === undefined ? (
+        // An empty log answers nothing, so it offers no control.
+        logQuery.data !== undefined && fileLines(logQuery.data).length === 0 ? null : (
         <LogBlock
           className="mt-3"
           lines={logQuery.data === undefined ? [] : fileLines(logQuery.data)}
           status={logQuery.isError ? "The log did not load." : logQuery.data === undefined ? "Loading" : undefined}
           copyText={logQuery.data || undefined}
         />
+        )
       ) : log.length > 0 ? (
         <LogBlock className="mt-3" lines={log} copyText={log.map((line) => line.text).join("\n")} />
       ) : null}

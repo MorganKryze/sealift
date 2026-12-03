@@ -311,6 +311,10 @@ function QueuedAnalysis({ analysis, cancel }: { analysis: Analysis; cancel: Canc
  * and its live log, a stopped one its cause in words with the action that clears it. An analysis that
  * ends done while the page is open opens its Review.
  */
+// Start again swaps the whole state, so its button goes and the focus would fall to the page: the new
+// state's heading takes it. Module-wide, since the crossing may mount a new screen for the new analysis.
+let headingAfterRestart = false
+
 export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavigateStep }: AnalysisScreenProps) {
   const [cancelError, setCancelError] = useState<ApiError | null>(null)
   const queued = analysis.state === "queued"
@@ -332,7 +336,10 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
     }
   }, [live, analysis.state, onNavigateStep])
 
-  const restart = useMutation({ mutationFn: (without?: string[]) => (without ? queueAnalysis(projectId, analysis.id, without) : queueAnalysis(projectId, analysis.id)), onSuccess: (queued) => onChanged(queued) })
+  const restart = useMutation({ mutationFn: (without?: string[]) => (without ? queueAnalysis(projectId, analysis.id, without) : queueAnalysis(projectId, analysis.id)), onSuccess: (queued) => {
+      headingAfterRestart = true
+      onChanged(queued)
+    } })
   const restartError = restart.error instanceof ApiError ? restart.error : null
 
   async function cancelRun() {
@@ -495,8 +502,18 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
     )
   }
 
+  const screenRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!headingAfterRestart || analysis.state === "interrupted" || analysis.state === "cancelled" || analysis.state === "failed") return
+    headingAfterRestart = false
+    const heading = screenRef.current?.querySelector("h1")
+    if (!heading) return
+    heading.tabIndex = -1
+    heading.focus()
+  }, [analysis.id, analysis.state])
+
   return (
-    <div className="animate-enter mx-auto flex w-full max-w-190 flex-1 flex-col px-5 py-9">
+    <div ref={screenRef} className="animate-enter mx-auto flex w-full max-w-190 flex-1 flex-col px-5 py-9">
       <StepBar steps={steps} />
       {body}
       {cancelError ? <ProblemNotice status={cancelError.status} problem={cancelError.problem} className="mt-4" /> : null}
