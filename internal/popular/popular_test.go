@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/MorganKryze/sealift/internal/store"
@@ -278,5 +279,14 @@ func TestNearCountsTheListNamesOwnCharactersForTheTwoEditRule(t *testing.T) {
 	l := listOf(t, store.NPM, "content-type")
 	if got, edits, ok := l.Near("contnt-typ"); !ok || got.Name != "content-type" || edits != 2 {
 		t.Errorf("Near(contnt-typ) = %q %d %v, want content-type at 2 edits", got.Name, edits, ok)
+	}
+}
+
+func TestLoadRefusesAFileOfAnotherEcosystemAndSaysWhy(t *testing.T) {
+	if _, err := load(store.Pip, npmFile); err == nil || !strings.Contains(err.Error(), "holds the npm list") {
+		t.Errorf("load(pip, npm.json) = %v, want an error naming the npm list", err)
+	}
+	if _, err := load(store.NPM, []byte("{")); err == nil {
+		t.Error("load of a broken file returned no error")
 	}
 }

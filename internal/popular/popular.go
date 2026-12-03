@@ -118,13 +118,25 @@ func Of(eco store.Ecosystem) *List {
 	if !ok {
 		return nil
 	}
-	l, err := parse(data)
-	if err != nil || l.Ecosystem != eco {
+	l, err := load(eco, data)
+	if err != nil {
 		// The files ship in the binary, so this is a build defect.
 		panic(fmt.Sprintf("popular: the embedded %s list does not read: %v", eco, err))
 	}
 	parsed[eco] = l
 	return l
+}
+
+// load parses data as the list of eco.
+func load(eco store.Ecosystem, data []byte) (*List, error) {
+	l, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if l.Ecosystem != eco {
+		return nil, fmt.Errorf("the file holds the %s list", l.Ecosystem)
+	}
+	return l, nil
 }
 
 func parse(data []byte) (*List, error) {
