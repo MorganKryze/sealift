@@ -30,7 +30,6 @@ var (
 	pathStartRE   = regexp.MustCompile(`^(?:[./~]|[^\s=<>!~;\[@]*[/\\])`)
 	leadingNameRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?`)
 	markerCharsRE = regexp.MustCompile(`^[A-Za-z0-9_.<>=!~"' ()-]*$`)
-	hashHexRE     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	userinfoRE    = regexp.MustCompile(`(://)[^/\s@]*@`)
 )
 
@@ -406,23 +405,33 @@ type logicalLine struct {
 // rewrite share, so a pin's span is never read two ways.
 func logicalLines(lines []string) []logicalLine {
 	var out []logicalLine
+	var pieces []string
+	var parts []int // one backing array for every line's parts
 	for i := 0; i < len(lines); i++ {
 		l := logicalLine{first: i}
-		var joined strings.Builder
+		pieces = pieces[:0]
 		for ; i < len(lines); i++ {
 			clean := strings.ReplaceAll(strings.TrimSuffix(lines[i], "\n"), "\r", "")
 			l.raw += len(clean)
-			part := strings.TrimRight(commentRE.ReplaceAllString(clean, ""), " \t")
+			part := clean
+			if strings.IndexByte(part, '#') >= 0 {
+				part = commentRE.ReplaceAllString(part, "")
+			}
+			part = strings.TrimRight(part, " \t")
 			cont := strings.HasSuffix(part, `\`) && i+1 < len(lines)
 			part = strings.TrimSuffix(part, `\`)
-			joined.WriteString(part)
-			l.parts = append(l.parts, len(part))
+			pieces = append(pieces, part)
+			parts = append(parts, len(part))
 			if !cont {
 				break
 			}
 		}
 		l.last = i
-		full := joined.String()
+		l.parts = parts[len(parts)-len(pieces):]
+		full := pieces[0]
+		if len(pieces) > 1 {
+			full = strings.Join(pieces, "")
+		}
 		l.text = strings.TrimSpace(full)
 		l.lead = len(full) - len(strings.TrimLeftFunc(full, unicode.IsSpace))
 		out = append(out, l)
@@ -593,7 +602,7 @@ func parseHashes(tokens []string) ([]string, string) {
 		switch {
 		case !strings.EqualFold(algo, "sha256"):
 			return nil, "only sha256 hashes are accepted"
-		case !hashHexRE.MatchString(digest):
+		case !isSHA256Hex(digest):
 			return nil, "a sha256 hash is 64 hexadecimal digits"
 		}
 		digest = strings.ToLower(digest)
@@ -602,6 +611,21 @@ func parseHashes(tokens []string) ([]string, string) {
 		}
 	}
 	return hashes, ""
+}
+
+// isSHA256Hex reports whether s is 64 hexadecimal digits, in either case.
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // cleanText makes a requirements line, or a fragment of one quoted in a
