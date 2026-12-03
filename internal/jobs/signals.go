@@ -300,14 +300,9 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	}
 	r.malicious = map[string][]Malicious{}
 	for _, p := range pkgs {
-		entries := listed[osv.Package{Ecosystem: "npm", Name: p.Name, Version: p.Version}]
-		for _, e := range entries[:min(len(entries), maxListedIDs)] {
-			m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary}
-			if !e.Published.IsZero() {
-				m.Published = e.Published.UTC().Format(time.RFC3339)
-			}
-			r.result.Malicious = append(r.result.Malicious, m)
-			r.malicious[p.Name+"@"+p.Version] = append(r.malicious[p.Name+"@"+p.Version], m)
+		if ms := maliciousOf(p, listed[p]); len(ms) > 0 {
+			r.result.Malicious = append(r.result.Malicious, ms...)
+			r.malicious[p.Name+"@"+p.Version] = ms
 		}
 	}
 
@@ -351,6 +346,19 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	r.result.Signals, checked.Count = keepSignalled(all)
 	r.result.SignalsChecked = checked
 	return nil
+}
+
+// maliciousOf records OSV's entries naming p, at most maxListedIDs.
+func maliciousOf(p osv.Package, entries []osv.Entry) []Malicious {
+	var out []Malicious
+	for _, e := range entries[:min(len(entries), maxListedIDs)] {
+		m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary}
+		if !e.Published.IsZero() {
+			m.Published = e.Published.UTC().Format(time.RFC3339)
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // maliciousHits is one blocking hit for each package of tree that OSV

@@ -465,10 +465,10 @@ export interface components {
             name: string;
             ecosystem: components["schemas"]["Ecosystem"];
             /**
-             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases; refused when the version taken cannot cross, as refused says. Absent from an instance older than the signals: refused.
              * @enum {string}
              */
-            state: "found" | "unknown" | "too-new" | "malformed" | "not-available";
+            state: "found" | "unknown" | "too-new" | "malformed" | "not-available" | "refused";
             /** @description The rule a malformed name or version breaks, present only then */
             rule?: string;
             /** @description The version taken, or the named one; absent when none is known */
@@ -485,6 +485,27 @@ export interface components {
             publisher: components["schemas"]["LookupPublisher"];
             licence: components["schemas"]["LookupLicence"];
             tree?: components["schemas"]["LookupTree"];
+            /** @description The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals. */
+            signals?: components["schemas"]["PackageSignal"][];
+            refused?: components["schemas"]["LookupRefusal"];
+            /**
+             * Format: date-time
+             * @description When OSV and the registry were read for the signals, in UTC. Absent when they were not, and from an instance older than the signals.
+             */
+            checkedAt?: string;
+        };
+        /** @description Why the version taken cannot cross: malicious when OSV's malicious-packages list names it, no-wheel when a pip release has no wheel for the target. Present only when the state is refused. */
+        LookupRefusal: {
+            /** @enum {string} */
+            kind: "malicious" | "no-wheel";
+            /** @description The list's entries naming the version, withdrawn ones left out, sorted by id, at most 3. Present only for malicious. */
+            entries?: components["schemas"]["MaliciousEntry"][];
+            /** @description The target's Python version. Present only for no-wheel. */
+            python?: string;
+            /** @description The target's platform. Present only for no-wheel. */
+            platform?: string;
+            /** @description The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one. */
+            alternative?: string;
         };
         /** @description A package at an exact version. */
         Pin: {
@@ -664,6 +685,7 @@ export interface components {
             ephemeral: boolean;
             /** @description Present in ephemeral mode only. */
             idleMinutes?: number;
+            signals?: components["schemas"]["InstanceSignals"];
             /** @description Whether every item of the preparation is ready. */
             ready: boolean;
             /** @description A database refresh that failed while an older database stays in use, with its cause. */
@@ -673,6 +695,23 @@ export interface components {
             brand: components["schemas"]["Brand"];
             policy: components["schemas"]["Policy"];
             tools: components["schemas"]["InstanceTools"];
+        };
+        /** @description What the signals are read against. Absent from an instance older than the signals. */
+        InstanceSignals: {
+            /** @description The popular-name lists in the binary, npm then PyPI. */
+            lists: components["schemas"]["PopularList"][];
+            /** @description The host OSV is asked at. Absent when the instance has no OSV address. */
+            osv?: string;
+        };
+        /** @description One popular-name list in the binary. */
+        PopularList: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The UTC day its sources were read. */
+            date: string;
+            /** @description The period of its download counts; absent for a list of ranks. */
+            period?: string;
+            /** @description The sha256 of the list's file. */
+            sha256: string;
         };
         /** @description One thing an analysis needs, as the start prepares it. */
         PreparingItem: {
@@ -742,6 +781,12 @@ export interface components {
             yanked: components["schemas"]["ReviewRule"];
             /** @description What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds. */
             peerMismatch?: components["schemas"]["ReviewRule"];
+            newPackage?: components["schemas"]["NewPackagePolicy"];
+        };
+        /** @description When an entering package counts as new: its first version younger than days, or fewer than versions published; 0 turns that half off. Absent from an instance older than the signals. */
+        NewPackagePolicy: {
+            days: number;
+            versions: number;
         };
         /**
          * @description reason lets the selection cross with a reason written for it; refuse stops it.
@@ -937,9 +982,9 @@ export interface components {
             families?: components["schemas"]["Family"][];
             /** @description The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
             without?: components["schemas"]["MissingDependency"][];
-            /** @description Each package an update brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
+            /** @description Each package an update or an add brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
             signals?: components["schemas"]["Signalled"][];
-            /** @description The entries of OSV's malicious-packages list that name a version the update brings, withdrawn entries left out, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            /** @description The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
@@ -947,7 +992,7 @@ export interface components {
                 [key: string]: components["schemas"]["Advisory"];
             };
         };
-        /** @description A package an update brings, with the signals read on it. */
+        /** @description A package an update or an add brings, with the signals read on it. */
         Signalled: {
             name: string;
             version: string;
@@ -1008,7 +1053,7 @@ export interface components {
             previous?: string;
             notRead?: string[];
         };
-        /** @description Consecutive earlier versions by one publisher. */
+        /** @description Consecutive earlier versions by one publisher. A version the project held that the registry does not date is a run of its own, last, with firstDate and lastDate empty. */
         PublisherRun: {
             from: string;
             to: string;

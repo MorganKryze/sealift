@@ -709,13 +709,16 @@ components:
             the ecosystem's rule; not-available when the source did not
             answer in time, when the instance has no pip index, when the
             named version has no date, or when the name alone has only
-            pre-releases or undated releases
+            pre-releases or undated releases; refused when the version taken
+            cannot cross, as refused says. Absent from an instance older than
+            the signals: refused.
           enum:
             - found
             - unknown
             - too-new
             - malformed
             - not-available
+            - refused
         rule:
           type: string
           description: The rule a malformed name or version breaks, present only then
@@ -744,12 +747,64 @@ components:
           $ref: "#/components/schemas/LookupLicence"
         tree:
           $ref: "#/components/schemas/LookupTree"
+        signals:
+          type: array
+          description: >-
+            The signals read on the version taken, in the order New
+            publisher, Provenance gone, Look-alike name, New package, Install
+            script; empty when none. Absent when the facts were not checked:
+            OSV or the registry did not answer, the version was refused, or
+            the instance is older than the signals.
+          items:
+            $ref: "#/components/schemas/PackageSignal"
+        refused:
+          $ref: "#/components/schemas/LookupRefusal"
+        checkedAt:
+          type: string
+          format: date-time
+          description: >-
+            When OSV and the registry were read for the signals, in UTC.
+            Absent when they were not, and from an instance older than the
+            signals.
       required:
         - name
         - ecosystem
         - state
         - publisher
         - licence
+    LookupRefusal:
+      type: object
+      description: >-
+        Why the version taken cannot cross: malicious when OSV's
+        malicious-packages list names it, no-wheel when a pip release has no
+        wheel for the target. Present only when the state is refused.
+      properties:
+        kind:
+          type: string
+          enum:
+            - malicious
+            - no-wheel
+        entries:
+          type: array
+          description: >-
+            The list's entries naming the version, withdrawn ones left out,
+            sorted by id, at most 3. Present only for malicious.
+          items:
+            $ref: "#/components/schemas/MaliciousEntry"
+        python:
+          type: string
+          description: The target's Python version. Present only for no-wheel.
+        platform:
+          type: string
+          description: The target's platform. Present only for no-wheel.
+        alternative:
+          type: string
+          description: >-
+            The <name>-binary package the index holds at the same version
+            with a wheel for the target. Present only for no-wheel, when there
+            is one.
+      required:
+        - kind
     Pin:
       type: object
       description: A package at an exact version.
@@ -1137,6 +1192,8 @@ components:
         idleMinutes:
           type: integer
           description: Present in ephemeral mode only.
+        signals:
+          $ref: "#/components/schemas/InstanceSignals"
         ready:
           type: boolean
           description: Whether every item of the preparation is ready.
@@ -1163,6 +1220,41 @@ components:
         - brand
         - policy
         - tools
+    InstanceSignals:
+      type: object
+      description: >-
+        What the signals are read against. Absent from an instance older
+        than the signals.
+      properties:
+        lists:
+          type: array
+          description: The popular-name lists in the binary, npm then PyPI.
+          items:
+            $ref: "#/components/schemas/PopularList"
+        osv:
+          type: string
+          description: The host OSV is asked at. Absent when the instance has no OSV address.
+      required:
+        - lists
+    PopularList:
+      type: object
+      description: One popular-name list in the binary.
+      properties:
+        ecosystem:
+          $ref: "#/components/schemas/Ecosystem"
+        date:
+          type: string
+          description: The UTC day its sources were read.
+        period:
+          type: string
+          description: The period of its download counts; absent for a list of ranks.
+        sha256:
+          type: string
+          description: The sha256 of the list's file.
+      required:
+        - ecosystem
+        - date
+        - sha256
     PreparingItem:
       type: object
       description: One thing an analysis needs, as the start prepares it.
@@ -1289,11 +1381,27 @@ components:
             What an add needs when a package it brings names a peer range
             that excludes the project's version. Absent from an instance
             older than adds.
+        newPackage:
+          $ref: "#/components/schemas/NewPackagePolicy"
       required:
         - proposeOtherMajors
         - majorJump
         - cveWithoutFix
         - yanked
+    NewPackagePolicy:
+      type: object
+      description: >-
+        When an entering package counts as new: its first version younger
+        than days, or fewer than versions published; 0 turns that half off.
+        Absent from an instance older than the signals.
+      properties:
+        days:
+          type: integer
+        versions:
+          type: integer
+      required:
+        - days
+        - versions
     ReviewRule:
       type: string
       description: reason lets the selection cross with a reason written for it; refuse stops it.
@@ -1739,7 +1847,7 @@ components:
           type: array
           maxItems: 10000
           description: >-
-            Each package an update brings that carries a signal, worst first:
+            Each package an update or an add brings that carries a signal, worst first:
             most signals, then the first kind in the order new-publisher,
             provenance-gone, look-alike, new-package, install-script, then the
             newest, then name and version. Absent when none was found or the
@@ -1751,9 +1859,9 @@ components:
           type: array
           description: >-
             The entries of OSV's malicious-packages list that name a version
-            the update brings, withdrawn entries left out, sorted by name,
-            version and id. Absent when none, and from an analysis written
-            before sealift read them.
+            the update or the add brings, withdrawn entries left out, at
+            most 3 a version, sorted by name, version and id. Absent when
+            none, and from an analysis written before sealift read them.
           items:
             $ref: "#/components/schemas/MaliciousEntry"
         signalsChecked:
@@ -1778,7 +1886,7 @@ components:
         - warnings
     Signalled:
       type: object
-      description: A package an update brings, with the signals read on it.
+      description: A package an update or an add brings, with the signals read on it.
       properties:
         name:
           type: string
@@ -1906,7 +2014,10 @@ components:
             type: string
     PublisherRun:
       type: object
-      description: Consecutive earlier versions by one publisher.
+      description: >-
+        Consecutive earlier versions by one publisher. A version the project
+        held that the registry does not date is a run of its own, last, with
+        firstDate and lastDate empty.
       properties:
         from:
           type: string

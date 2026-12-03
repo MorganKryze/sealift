@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 	"github.com/MorganKryze/sealift/npm"
@@ -37,6 +38,28 @@ func (l *hostLog) RoundTrip(r *http.Request) (*http.Response, error) {
 // holds zod 3.0.0, published long before any minimum release age.
 func newLookupServer(t *testing.T) (*httptest.Server, *hostLog, string) {
 	t.Helper()
+	return newLookupServerWith(t, nil)
+}
+
+// listingOSV answers that OSV's malicious-packages list names every
+// package it is asked about as MAL-2026-9.
+func listingOSV(t *testing.T) *osv.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"id":"MAL-2026-9","summary":"Malicious code in zod (npm)","published":"2026-02-02T00:00:00Z","modified":"2026-02-03T00:00:00Z"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"results":[{"vulns":[{"id":"MAL-2026-9"}]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return &osv.Client{URL: srv.URL}
+}
+
+// newLookupServerWith is newLookupServer whose service asks OSV through
+// client, none when nil.
+func newLookupServerWith(t *testing.T, client *osv.Client) (*httptest.Server, *hostLog, string) {
+	t.Helper()
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/zod" {
 			http.NotFound(w, r)
@@ -56,6 +79,9 @@ func newLookupServer(t *testing.T) (*httptest.Server, *hostLog, string) {
 	tm.NPMRegistry = unroutable
 	hosts := &hostLog{}
 	svc := jobs.NewService(st, q, tm, fakePnpm{}, fakeTrivy{}, &npm.Client{Registry: registry.URL, HTTP: &http.Client{Transport: hosts}, Attempts: 1})
+	if client != nil {
+		svc.SetOSV(client)
+	}
 	srv := httptest.NewServer(Routes(NewHandlers(st, svc, tm), testStatic()))
 	t.Cleanup(srv.Close)
 	t.Cleanup(q.Close)
@@ -203,5 +229,40 @@ func TestLookupPackageAnswersTheTreeInTheContractsFields(t *testing.T) {
 	if tree.Total != 3 || len(tree.Hidden) != 1 || tree.Hidden[0].Via != "drei" || len(tree.CVEs) != 1 || tree.CVEs[0].FixPublished == nil ||
 		tree.CVEDatabase == "" || len(tree.Peers) != 1 || tree.Peers[0].Accepting != "9.1.0" || len(tree.Missing) != 1 {
 		t.Fatalf("tree = %s, want total, hidden, cves, the database's date, peers and missing", raw)
+	}
+}
+
+func TestLookupPackageAnswersARefusedLookupWithItsEntries(t *testing.T) {
+	srv, _, _ := newLookupServerWith(t, listingOSV(t))
+	status, got := postLookup(t, srv, `{"ecosystem":"npm","name":"zod"}`)
+	if status != http.StatusOK || got["state"] != "refused" {
+		t.Fatalf("status %d, body %v; want 200 refused", status, got)
+	}
+	want := map[string]any{"kind": "malicious", "entries": []any{map[string]any{
+		"name": "zod", "version": "3.0.0", "id": "MAL-2026-9", "published": "2026-02-02T00:00:00Z",
+		"modified": "2026-02-03T00:00:00Z", "summary": "Malicious code in zod (npm)",
+	}}}
+	if g, _ := json.Marshal(got["refused"]); string(g) != mustJSON(t, want) {
+		t.Errorf("refused = %s, want %s", g, mustJSON(t, want))
+	}
+	if _, err := time.Parse(time.RFC3339, got["checkedAt"].(string)); err != nil {
+		t.Errorf("checkedAt = %v, want an RFC 3339 instant", got["checkedAt"])
+	}
+	if _, ok := got["tree"]; ok {
+		t.Errorf("a refused lookup carries a tree: %v", got["tree"])
+	}
+}
+
+func TestQueueAddAnswers400WithThePackageAndTheCause(t *testing.T) {
+	srv, _, _ := newLookupServerWith(t, listingOSV(t))
+	resp, err := http.Post(srv.URL+"/api/adds", "application/json",
+		bytes.NewBufferString(`{"ecosystem":"npm","packages":[{"name":"zod","version":"3.0.0"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "zod@3.0.0") || !strings.Contains(string(body), "MAL-2026-9") {
+		t.Errorf("POST /api/adds = %d %s, want 400 naming zod@3.0.0 and MAL-2026-9", resp.StatusCode, body)
 	}
 }

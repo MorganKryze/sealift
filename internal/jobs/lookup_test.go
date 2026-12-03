@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 	"github.com/MorganKryze/sealift/npm"
@@ -768,5 +770,71 @@ func TestLookupStopsAPackageTheProjectHoldsWithAPlainSentence(t *testing.T) {
 	}
 	if got.State != LookupMalformed || got.Rule != "react is already in the project. Update moves it." {
 		t.Errorf("lookup = %+v, want react stopped as held, in a sentence", got)
+	}
+}
+
+// signalLookupService is a lookup service whose registry holds zod 1.0.0
+// by colin and 1.1.0 by mallory, both past the age rule, and whose OSV is
+// osvURL.
+func signalLookupService(t *testing.T, osvURL string) *Service {
+	t.Helper()
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin", license: "MIT"},
+		"1.1.0": {time: "2026-02-01T00:00:00Z", user: "mallory", license: "MIT"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	svc.SetOSV(&osv.Client{URL: osvURL})
+	return svc
+}
+
+func TestLookupReadsTheSignalsOfTheVersionALookupTakes(t *testing.T) {
+	var asked []string
+	svc := signalLookupService(t, fakeMalware(t, nil, nil, &asked).URL)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupFound || got.Version != "1.1.0" {
+		t.Fatalf("lookup = %+v, want found 1.1.0", got)
+	}
+	var kinds []SignalKind
+	for _, s := range got.Signals {
+		kinds = append(kinds, s.Kind)
+	}
+	if !slices.Contains(kinds, NewPublisher) || got.Signals[0].Facts.Publisher != "mallory" {
+		t.Errorf("signals = %+v, want New publisher naming mallory", got.Signals)
+	}
+	if !slices.Equal(asked, []string{"zod@1.1.0"}) {
+		t.Errorf("OSV asked about %q, want the version the lookup takes", asked)
+	}
+}
+
+func TestLookupRefusesAtCheckAPackageOSVListsWithItsIDAndDate(t *testing.T) {
+	svc := signalLookupService(t, fakeMalware(t, map[string]string{"zod@1.1.0": "MAL-2026-9"}, nil, nil).URL)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupRefused || got.Refused == nil || got.Refused.Kind != "malicious" || got.Tree != nil {
+		t.Fatalf("lookup = %+v, want refused as malicious with no tree", got)
+	}
+	want := []Malicious{{Name: "zod", Version: "1.1.0", ID: "MAL-2026-9", Published: "2025-01-02T03:04:05Z", Modified: "2025-01-03T00:00:00Z", Summary: "Malicious code in a package (npm)"}}
+	if !slices.Equal(got.Refused.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", got.Refused.Entries, want)
+	}
+}
+
+func TestLookupLeavesTheFactsNotAvailableWhenOSVDoesNotAnswer(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(down.Close)
+	got := lookup(t, signalLookupService(t, down.URL), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupFound || got.Signals != nil || got.Refused != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %+v, want found with no signals, no refusal and no check time", got)
+	}
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin"}}}}
+	svc, _ := newLookupService(t, reg, nil)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"}); got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup with no OSV client = %+v, want its facts not available", got)
+	}
+}
+
+func TestLookupSaysWhenTheFactsWereChecked(t *testing.T) {
+	got := lookup(t, signalLookupService(t, noOSV(t)), LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.0.0"})
+	if got.CheckedAt != "2026-06-01T00:00:00Z" || got.Signals == nil {
+		t.Errorf("checked at %q, signals %v; want lookupNow and the (possibly empty) signals read", got.CheckedAt, got.Signals)
 	}
 }

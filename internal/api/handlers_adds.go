@@ -27,7 +27,7 @@ func (h *Handlers) QueueAdd(_ context.Context, req QueueAddRequestObject) (Queue
 		in.Moves = pinsOf(*req.Body.Moves)
 	}
 	project, info, err := h.Service.QueueAdd(in)
-	if errors.Is(err, jobs.ErrAddRequest) {
+	if errors.Is(err, jobs.ErrAddRequest) || errors.Is(err, jobs.ErrAddRefused) {
 		return QueueAdddefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "queue an add", err)), nil
 	}
 	if err != nil {

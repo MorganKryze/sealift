@@ -17,6 +17,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
@@ -855,6 +856,9 @@ func satisfies(rng, version string) bool {
 // a count the add cannot hold.
 var ErrAddRequest = errors.New("jobs: add")
 
+// ErrAddRefused reports an add that names a package Check refuses.
+var ErrAddRefused = errors.New("jobs: add refused")
+
 // AddRequest names the packages of an add at the versions Check took,
 // missing peers included, and the project's dependencies moved to the
 // peer version they need. ProjectID is "" for an add with no project.
@@ -922,6 +926,9 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 	if err := checkAdd(req); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
+	if err := s.refuseListed(req); err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
 	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
 
 	if req.ProjectID != "" {
@@ -977,6 +984,36 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	return project, info, nil
+}
+
+// refuseListed refuses an npm add that names a package, or moves to a
+// version, that OSV's malicious-packages list names. With no client, or
+// when OSV does not answer, the add queues: its analysis asks again and
+// stops there.
+func (s *Service) refuseListed(req AddRequest) error {
+	s.mu.Lock()
+	client := s.osv
+	s.mu.Unlock()
+	if req.Ecosystem != store.NPM || client == nil {
+		return nil
+	}
+	var pkgs []osv.Package
+	for _, pin := range slices.Concat(req.Packages, req.Moves) {
+		pkgs = append(pkgs, osv.Package{Ecosystem: "npm", Name: pin.Name, Version: pin.Version})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	listed, err := client.Malicious(ctx, pkgs, max(s.store.Settings().ResolveParallelism, 1))
+	if err != nil {
+		slog.Warn("jobs: OSV did not answer for an add; its analysis asks again", "error", err)
+		return nil
+	}
+	for _, p := range pkgs {
+		if entries := listed[p]; len(entries) > 0 {
+			return fmt.Errorf("%w: OSV lists %s@%s as malicious (%s); remove it from the add", ErrAddRefused, p.Name, p.Version, entries[0].ID)
+		}
+	}
+	return nil
 }
 
 // queueAddLocked queues add on project, whose lock and the queueing lock
@@ -1079,11 +1116,13 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	before := withVersions(stored, set.Versions)
 	beforeKeys := map[string]bool{}
 	var beforeIndex rank.Index
+	var held []npm.LockPackage // the project's own resolve, none for an add with no project
 	if !r.a.Add.Alone {
 		pkgs, err := r.stepResolveProject(before)
 		if err != nil {
 			return err
 		}
+		held = pkgs
 		if beforeIndex, err = r.stepScanProject(pkgs); err != nil {
 			return err
 		}
@@ -1136,6 +1175,9 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	}
 	combinedIndex, err := r.stepScanCandidates(outcomes)
 	if err != nil {
+		return err
+	}
+	if err := r.stepReadSignals(held, outcomes); err != nil {
 		return err
 	}
 	if err := r.runStep("rank", func() error {

@@ -23,6 +23,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
@@ -312,7 +314,11 @@ func reactShop(t *testing.T) (*treeFixture, store.Project) {
 		"react-dom": packumentJSON("react-dom",
 			release{"18.3.1", oldDate, "react-bot", map[string]string{"react": "^18.3.1"}},
 			release{"19.0.0", oldDate, "react-bot", map[string]string{"react": "^19.0.0"}}),
-		"lodash": packumentJSON("lodash", release{"4.17.21", oldDate, "jdalton", nil}),
+		"lodash": packumentJSON("lodash", release{"4.17.21", oldDate, "jdalton", nil}, release{"4.17.22", oldDate, "jdalton", nil}),
+		// The packages a probe brings, which an add's signals read.
+		"js-tokens":   packumentJSON("js-tokens", release{"4.0.0", oldDate, "lydell", nil}),
+		"scheduler":   packumentJSON("scheduler", release{"0.25.0", oldDate, "react-bot", nil}),
+		"ansi-styles": packumentJSON("ansi-styles", release{"6.2.1", oldDate, "sindresorhus", nil}),
 		"three": packumentJSON("three",
 			release{"0.160.0", oldDate, "mrdoob", nil},
 			release{"0.170.0", youngDate, "mrdoob", nil}),
@@ -2364,5 +2370,65 @@ func TestSetWarnsOfACrossingWhoseHeldPackagesCannotBeRead(t *testing.T) {
 	}
 	if got := set.warnings(); !slices.Contains(got, want) {
 		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}
+
+func TestAddReadsTheSignalsOfEachPackageTheAddSigns(t *testing.T) {
+	f, p := reactShop(t)
+	f.svc.Review.NewPackage = policy.NewPackage{Days: 30, Versions: 3}
+	var asked []string
+	f.svc.SetOSV(&osv.Client{URL: fakeMalware(t, nil, nil, &asked).URL})
+	f.pnpm.trees["zod@3.23.8"] = []string{"tiny@2.0.0", "loose-envify@1.4.0"}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	r := resultOf(t, info)
+	// QueueAdd asks about zod first, then the analysis asks about what enters.
+	slices.Sort(asked)
+	if asked = slices.Compact(asked); !slices.Equal(asked, []string{"tiny@2.0.0", "zod@3.23.8"}) {
+		t.Errorf("OSV asked about %q, want the named zod and the hidden tiny, never what the project held", asked)
+	}
+	var signalled []string
+	for _, s := range r.Signals {
+		signalled = append(signalled, s.Name+"@"+s.Version)
+	}
+	slices.Sort(signalled)
+	if !slices.Equal(signalled, []string{"tiny@2.0.0", "zod@3.23.8"}) || r.SignalsChecked == nil {
+		t.Errorf("signalled %q, checked %+v; want both new packages and the read stamped", signalled, r.SignalsChecked)
+	}
+}
+
+func TestQueueAddRefusesAnAddThatNamesAPackageOSVLists(t *testing.T) {
+	f, p := reactShop(t)
+	before, err := f.st.Analyses(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"zod@3.23.8": "MAL-2026-9"}, nil, nil).URL})
+	for _, projectID := range []string{p.ID, ""} {
+		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: projectID, Packages: zod()})
+		if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "zod@3.23.8") || !strings.Contains(err.Error(), "MAL-2026-9") {
+			t.Errorf("QueueAdd(project %q) = %v, want refused naming zod@3.23.8 and MAL-2026-9", projectID, err)
+		}
+	}
+	projects, err := f.st.Projects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyses, err := f.st.Analyses(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 1 || len(analyses) != len(before) {
+		t.Errorf("projects %d, analyses %d; want the shop alone and nothing queued", len(projects), len(analyses))
+	}
+}
+
+func TestAddStopsItsAnalysisWhenOSVDoesNotAnswer(t *testing.T) {
+	f, p := reactShop(t)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(down.Close)
+	f.svc.SetOSV(&osv.Client{URL: down.URL})
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if info.State != store.Failed || info.Failure == nil || info.Failure.Step != "read-signals" || !strings.Contains(info.Failure.Message, "OSV") {
+		t.Errorf("analysis = %s %+v, want failed at read-signals naming OSV", info.State, info.Failure)
 	}
 }

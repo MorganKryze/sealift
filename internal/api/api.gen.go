@@ -70,6 +70,7 @@ const (
 	LookupStateFound        LookupState = "found"
 	LookupStateMalformed    LookupState = "malformed"
 	LookupStateNotAvailable LookupState = "not-available"
+	LookupStateRefused      LookupState = "refused"
 	LookupStateTooNew       LookupState = "too-new"
 	LookupStateUnknown      LookupState = "unknown"
 )
@@ -82,6 +83,8 @@ func (e LookupState) Valid() bool {
 	case LookupStateMalformed:
 		return true
 	case LookupStateNotAvailable:
+		return true
+	case LookupStateRefused:
 		return true
 	case LookupStateTooNew:
 		return true
@@ -128,6 +131,24 @@ func (e LookupPublisherState) Valid() bool {
 	case LookupPublisherStateNoAttestation:
 		return true
 	case LookupPublisherStateNotAvailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LookupRefusalKind.
+const (
+	Malicious LookupRefusalKind = "malicious"
+	NoWheel   LookupRefusalKind = "no-wheel"
+)
+
+// Valid indicates whether the value is a known member of the LookupRefusalKind enum.
+func (e LookupRefusalKind) Valid() bool {
+	switch e {
+	case Malicious:
+		return true
+	case NoWheel:
 		return true
 	default:
 		return false
@@ -432,10 +453,10 @@ type AnalysisResult struct {
 	// Families The groups of dependencies whose jumps must move together, sorted by name. Absent from an analysis written before families existed.
 	Families *[]Family `json:"families,omitempty"`
 
-	// Malicious The entries of OSV's malicious-packages list that name a version the update brings, withdrawn entries left out, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
+	// Malicious The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
 	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
 
-	// Signals Each package an update brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them.
+	// Signals Each package an update or an add brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them.
 	Signals *[]Signalled `json:"signals,omitempty"`
 
 	// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
@@ -656,11 +677,23 @@ type Instance struct {
 	// Ready Whether every item of the preparation is ready.
 	Ready bool `json:"ready"`
 
+	// Signals What the signals are read against. Absent from an instance older than the signals.
+	Signals *InstanceSignals `json:"signals,omitempty"`
+
 	// Tools The tool versions on the data volume.
 	Tools InstanceTools `json:"tools"`
 
 	// Warning A database refresh that failed while an older database stays in use, with its cause.
 	Warning *string `json:"warning,omitempty"`
+}
+
+// InstanceSignals What the signals are read against. Absent from an instance older than the signals.
+type InstanceSignals struct {
+	// Lists The popular-name lists in the binary, npm then PyPI.
+	Lists []PopularList `json:"lists"`
+
+	// Osv The host OSV is asked at. Absent when the instance has no OSV address.
+	Osv *string `json:"osv,omitempty"`
 }
 
 // InstanceTools The tool versions on the data volume.
@@ -688,6 +721,9 @@ type Lookup struct {
 	// Accepted The newest version the instance accepts, inside the named version's major when there is one; absent when it accepts none
 	Accepted *string `json:"accepted,omitempty"`
 
+	// CheckedAt When OSV and the registry were read for the signals, in UTC. Absent when they were not, and from an instance older than the signals.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
 	// Ecosystem The package manager a project belongs to
 	Ecosystem Ecosystem `json:"ecosystem"`
 
@@ -704,10 +740,16 @@ type Lookup struct {
 	// Publisher For npm, the account the registry names as the version's publisher; for pip, the repository the index's PEP 740 provenance names, as the index says it, with no attestation checked by sealift. no-attestation means the index serves provenance and holds none for the file; not-available means the source did not answer for this fact.
 	Publisher LookupPublisher `json:"publisher"`
 
+	// Refused Why the version taken cannot cross: malicious when OSV's malicious-packages list names it, no-wheel when a pip release has no wheel for the target. Present only when the state is refused.
+	Refused *LookupRefusal `json:"refused,omitempty"`
+
 	// Rule The rule a malformed name or version breaks, present only then
 	Rule *string `json:"rule,omitempty"`
 
-	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+	// Signals The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals.
+	Signals *[]PackageSignal `json:"signals,omitempty"`
+
+	// State found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases; refused when the version taken cannot cross, as refused says. Absent from an instance older than the signals: refused.
 	State LookupState `json:"state"`
 
 	// Tree What the package brings to the project's set, or alone: absent when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree does not resolve within the lookup's time.
@@ -717,7 +759,7 @@ type Lookup struct {
 	Version *string `json:"version,omitempty"`
 }
 
-// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+// LookupState found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases; refused when the version taken cannot cross, as refused says. Absent from an instance older than the signals: refused.
 type LookupState string
 
 // LookupLicence The licence as the registry states it (npm's license field, the core metadata's License-Expression, else License); not-stated when the version states none, not-available when the source did not answer.
@@ -739,6 +781,25 @@ type LookupPublisher struct {
 
 // LookupPublisherState defines model for LookupPublisher.State.
 type LookupPublisherState string
+
+// LookupRefusal Why the version taken cannot cross: malicious when OSV's malicious-packages list names it, no-wheel when a pip release has no wheel for the target. Present only when the state is refused.
+type LookupRefusal struct {
+	// Alternative The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one.
+	Alternative *string `json:"alternative,omitempty"`
+
+	// Entries The list's entries naming the version, withdrawn ones left out, sorted by id, at most 3. Present only for malicious.
+	Entries *[]MaliciousEntry `json:"entries,omitempty"`
+	Kind    LookupRefusalKind `json:"kind"`
+
+	// Platform The target's platform. Present only for no-wheel.
+	Platform *string `json:"platform,omitempty"`
+
+	// Python The target's Python version. Present only for no-wheel.
+	Python *string `json:"python,omitempty"`
+}
+
+// LookupRefusalKind defines model for LookupRefusal.Kind.
+type LookupRefusalKind string
 
 // LookupRequest One package to look up
 type LookupRequest struct {
@@ -823,6 +884,12 @@ type MissingPeer struct {
 
 	// Version The newest accepted version in the range; absent when none is
 	Version *string `json:"version,omitempty"`
+}
+
+// NewPackagePolicy When an entering package counts as new: its first version younger than days, or fewer than versions published; 0 turns that half off. Absent from an instance older than the signals.
+type NewPackagePolicy struct {
+	Days     int `json:"days"`
+	Versions int `json:"versions"`
 }
 
 // PackageSignal One signal, with the day it was read, its source and its raw facts.
@@ -1048,6 +1115,21 @@ type Policy struct {
 	Target Target `json:"target"`
 }
 
+// PopularList One popular-name list in the binary.
+type PopularList struct {
+	// Date The UTC day its sources were read.
+	Date string `json:"date"`
+
+	// Ecosystem The package manager a project belongs to
+	Ecosystem Ecosystem `json:"ecosystem"`
+
+	// Period The period of its download counts; absent for a list of ranks.
+	Period *string `json:"period,omitempty"`
+
+	// Sha256 The sha256 of the list's file.
+	Sha256 string `json:"sha256"`
+}
+
 // PreparingItem One thing an analysis needs, as the start prepares it.
 type PreparingItem struct {
 	Name PreparingItemName `json:"name"`
@@ -1159,7 +1241,7 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
-// PublisherRun Consecutive earlier versions by one publisher.
+// PublisherRun Consecutive earlier versions by one publisher. A version the project held that the registry does not date is a run of its own, last, with firstDate and lastDate empty.
 type PublisherRun struct {
 	Count      int     `json:"count"`
 	FirstDate  string  `json:"firstDate"`
@@ -1226,6 +1308,9 @@ type ReviewPolicy struct {
 
 	// MajorJump reason lets the selection cross with a reason written for it; refuse stops it.
 	MajorJump ReviewRule `json:"majorJump"`
+
+	// NewPackage When an entering package counts as new: its first version younger than days, or fewer than versions published; 0 turns that half off. Absent from an instance older than the signals.
+	NewPackage *NewPackagePolicy `json:"newPackage,omitempty"`
 
 	// PeerMismatch What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds.
 	PeerMismatch *ReviewRule `json:"peerMismatch,omitempty"`
@@ -1306,7 +1391,7 @@ type SignalSource struct {
 	Project *string `json:"project,omitempty"`
 }
 
-// Signalled A package an update brings, with the signals read on it.
+// Signalled A package an update or an add brings, with the signals read on it.
 type Signalled struct {
 	// Dates The UTC days of the earlier versions, oldest first, the newest 500.
 	Dates *[]string `json:"dates,omitempty"`
