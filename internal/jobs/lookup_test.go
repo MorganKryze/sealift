@@ -933,6 +933,34 @@ func TestLookupRefusesAPipPackageWithNoWheelForTheTarget(t *testing.T) {
 	}
 }
 
+func TestLookupInAPipProjectChecksTheWheelAgainstTheProjectsTarget(t *testing.T) {
+	target := store.DefaultPipTarget
+	target.Python = "3.12.4"
+	for _, tt := range []struct {
+		name, wheel string
+		want        LookupState
+	}{
+		{"a wheel for the default target only", "demo-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", LookupRefused},
+		{"a wheel for the project's target only", "demo-1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", LookupFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			index := &fakeIndex{files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}, {name: tt.wheel, upload: "2026-01-01T00:00:00Z"}}}
+			svc, st := newLookupService(t, nil, index)
+			p, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", "requests==2.32.3\n")}, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, ProjectID: p.ID, Name: "demo", Version: "1.0"})
+			if got.State != tt.want {
+				t.Fatalf("lookup = %s, refused %+v; want %s for Python 3.12.4", got.State, got.Refused, tt.want)
+			}
+			if tt.want == LookupRefused && (got.Refused == nil || got.Refused.Python != "3.12.4") {
+				t.Errorf("refused = %+v, want no wheel for the project's Python 3.12.4", got.Refused)
+			}
+		})
+	}
+}
+
 func TestLookupOffersTheBinaryPackageWhenTheIndexHoldsItWithAWheel(t *testing.T) {
 	for _, tt := range []struct {
 		name  string

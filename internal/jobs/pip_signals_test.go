@@ -440,6 +440,31 @@ func TestQueueAddRefusesAPipAddWithNoWheelForTheTarget(t *testing.T) {
 	}
 }
 
+func TestQueueAddToAPipProjectRefusesAReleaseWithNoWheelForTheProjectsTarget(t *testing.T) {
+	// The wheel installs on the default target, Python 3.11.2, and not on
+	// the project's.
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"},
+		{name: "demo-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", upload: "2026-01-01T00:00:00Z"},
+	}}
+	svc, st := newLookupService(t, nil, index)
+	svc.SetPip(&fakeUv{}, svc.index)
+	svc.SetOSV(quietOSV(t))
+	target := store.DefaultPipTarget
+	target.Python = "3.12.4"
+	p, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", "requests==2.32.3\n")}, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"demo", "1.0"}}})
+	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "Only a source distribution for Python 3.12.4 on linux x86_64") {
+		t.Errorf("QueueAdd = %v, want refused for the project's Python 3.12.4", err)
+	}
+	if infos, err := st.Analyses(p.ID); err != nil || len(infos) != 0 {
+		t.Errorf("analyses = %d (%v), want none queued", len(infos), err)
+	}
+}
+
 func TestLookupReadsTheSignalsOfThePipVersionALookupTakes(t *testing.T) {
 	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}, roles: ownership("Owner alice")}
 	svc, _ := newLookupService(t, nil, index)
