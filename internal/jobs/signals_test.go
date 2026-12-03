@@ -763,3 +763,13 @@ func TestQueueAnalysisGivesTheAnalysisTheServicesOSVClient(t *testing.T) {
 			result.SignalsChecked, result.Malicious, result.Dependencies[0].Best)
 	}
 }
+
+func TestReadSignalsSaysNothingWhenBothVersionsNameTheSameRepository(t *testing.T) {
+	reg := newSignalRegistry(t, attestedPackument("https://github.com/b/pkg", "https://github.com/b/pkg"))
+	reg.attestationRepos["pkg@1.0.0"] = "https://github.com/b/pkg"
+	reg.attestationRepos["pkg@2.0.0"] = "https://github.com/b/pkg"
+	r, project := signalRun(reg, noOSV(t))
+	if s := readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"); s != nil {
+		t.Errorf("signalled = %+v, want nothing for two attestations naming one repository", s)
+	}
+}
