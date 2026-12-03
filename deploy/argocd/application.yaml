@@ -10,7 +10,7 @@ spec:
   sources:
     - repoURL: <harbor-host>/<harbor-project>/charts
       chart: sealift
-      targetRevision: 0.10.0
+      targetRevision: 0.11.0
       helm:
         valueFiles:
           - $values/<values-path>/values.yaml
