@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Masterminds/semver/v3"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/MorganKryze/sealift/internal/osv"
@@ -371,29 +372,29 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 	if !ok {
 		return nil, fmt.Errorf("the registry's document of %s lists no version %s", name, version)
 	}
-	out := &Signalled{Name: name, Version: version}
-	published, dated := p.Published(version)
-	if dated {
-		out.Published = instant(published)
+	// The earlier versions and the version before follow from this date,
+	// so a document that does not give it has not answered.
+	published, dated := dateOf(p, version)
+	if !dated {
+		return nil, fmt.Errorf("the registry's document of %s gives no date for %s", name, version)
 	}
+	out := &Signalled{Name: name, Version: version, Published: instant(published)}
 	var earlier []string // versions dated strictly before this one, oldest first
-	if dated {
-		for v := range p.Versions {
-			if at, ok := p.Published(v); ok && !at.IsZero() && at.Before(published) {
-				earlier = append(earlier, v)
-			}
+	for v := range p.Versions {
+		if at, ok := dateOf(p, v); ok && at.Before(published) {
+			earlier = append(earlier, v)
 		}
-		slices.SortFunc(earlier, func(a, b string) int {
-			at, _ := p.Published(a)
-			bt, _ := p.Published(b)
-			return cmp.Or(at.Compare(bt), strings.Compare(a, b))
-		})
 	}
+	slices.SortFunc(earlier, func(a, b string) int {
+		at, _ := dateOf(p, a)
+		bt, _ := dateOf(p, b)
+		return cmp.Or(at.Compare(bt), strings.Compare(a, b))
+	})
 	for _, v := range earlier[max(len(earlier)-maxDates, 0):] {
-		at, _ := p.Published(v)
+		at, _ := dateOf(p, v)
 		out.Dates = append(out.Dates, at.UTC().Format(time.DateOnly))
 	}
-	before := s.versionBefore(name, earlier)
+	before := s.versionBefore(name, earlier, p)
 	add := func(kind SignalKind, src Source, f Facts) {
 		out.Signals = append(out.Signals, PackageSignal{Kind: kind, Seen: s.day, Source: src, Facts: f})
 	}
@@ -464,12 +465,28 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 }
 
 // versionBefore is the newest version the project held that the registry
-// dates before this one, else the newest earlier version.
-func (s signalReader) versionBefore(name string, earlier []string) string {
+// dates before this one, else the newest it held that the registry lists
+// with no date, else the newest earlier version.
+func (s signalReader) versionBefore(name string, earlier []string, p npm.Packument) string {
 	for i := len(earlier) - 1; i >= 0; i-- {
 		if slices.Contains(s.held[name], earlier[i]) {
 			return earlier[i]
 		}
+	}
+	var undated *semver.Version
+	for _, v := range s.held[name] {
+		if _, listed := p.Versions[v]; !listed {
+			continue
+		}
+		if _, ok := dateOf(p, v); ok {
+			continue
+		}
+		if sv, err := semver.NewVersion(v); err == nil && (undated == nil || sv.GreaterThan(undated)) {
+			undated = sv
+		}
+	}
+	if undated != nil {
+		return undated.Original()
 	}
 	if len(earlier) == 0 {
 		return ""
@@ -486,7 +503,7 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 		return nil
 	}
 	b := &Attested{Version: before}
-	if at, ok := p.Published(before); ok {
+	if at, ok := dateOf(p, before); ok {
 		b.Published = instant(at)
 	}
 	prevAtt, prevErr := s.r.a.Registry.Attestation(ctx, name, before)
@@ -554,7 +571,7 @@ func (s signalReader) standing(f Facts, n popular.Name) Facts {
 func runsOf(earlier []string, p npm.Packument) []Run {
 	var runs []Run
 	for _, v := range earlier {
-		at, _ := p.Published(v)
+		at, _ := dateOf(p, v)
 		d := at.UTC().Format(time.DateOnly)
 		pub := cut(p.Versions[v].NPMUser.Name, maxAccount)
 		if n := len(runs); n > 0 && runs[n-1].Publisher == pub {
@@ -631,6 +648,13 @@ func pathOf(lock []byte, name, version string) (bool, []string) {
 		}
 	}
 	return false, nil
+}
+
+// dateOf is when the registry dates version. A null date decodes to the
+// zero time without error, so it reads as no date.
+func dateOf(p npm.Packument, version string) (time.Time, bool) {
+	at, ok := p.Published(version)
+	return at, ok && !at.IsZero()
 }
 
 // instant writes t as an RFC 3339 instant in UTC, to the second.
