@@ -38,8 +38,11 @@ func (l *hostLog) RoundTrip(r *http.Request) (*http.Response, error) {
 // holds zod 3.0.0, published long before any minimum release age.
 func newLookupServer(t *testing.T) (*httptest.Server, *hostLog, string) {
 	t.Helper()
-	return newLookupServerWith(t, nil)
+	return newLookupServerWith(t, nil, zodDoc)
 }
+
+// zodDoc is the registry's document of zod: 3.0.0 alone, by colinhacks.
+const zodDoc = `{"name":"zod","versions":{"3.0.0":{"version":"3.0.0","license":"MIT","_npmUser":{"name":"colinhacks"}}},"time":{"3.0.0":"2021-05-01T00:00:00Z"}}`
 
 // listingOSV answers that OSV's malicious-packages list names every
 // package it is asked about as MAL-2026-9.
@@ -56,16 +59,26 @@ func listingOSV(t *testing.T) *osv.Client {
 	return &osv.Client{URL: srv.URL}
 }
 
+// quietOSV answers that OSV's malicious-packages list names nothing.
+func quietOSV(t *testing.T) *osv.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"results":[{}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return &osv.Client{URL: srv.URL}
+}
+
 // newLookupServerWith is newLookupServer whose service asks OSV through
-// client, none when nil.
-func newLookupServerWith(t *testing.T, client *osv.Client) (*httptest.Server, *hostLog, string) {
+// client, none when nil, and whose registry serves doc as zod's document.
+func newLookupServerWith(t *testing.T, client *osv.Client, doc string) (*httptest.Server, *hostLog, string) {
 	t.Helper()
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/zod" {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, `{"name":"zod","versions":{"3.0.0":{"version":"3.0.0","license":"MIT","_npmUser":{"name":"colinhacks"}}},"time":{"3.0.0":"2021-05-01T00:00:00Z"}}`)
+		_, _ = io.WriteString(w, doc)
 	}))
 	t.Cleanup(registry.Close)
 	st, err := store.Open(t.TempDir())
@@ -233,7 +246,7 @@ func TestLookupPackageAnswersTheTreeInTheContractsFields(t *testing.T) {
 }
 
 func TestLookupPackageAnswersARefusedLookupWithItsEntries(t *testing.T) {
-	srv, _, _ := newLookupServerWith(t, listingOSV(t))
+	srv, _, _ := newLookupServerWith(t, listingOSV(t), zodDoc)
 	status, got := postLookup(t, srv, `{"ecosystem":"npm","name":"zod"}`)
 	if status != http.StatusOK || got["state"] != "refused" {
 		t.Fatalf("status %d, body %v; want 200 refused", status, got)
@@ -254,7 +267,7 @@ func TestLookupPackageAnswersARefusedLookupWithItsEntries(t *testing.T) {
 }
 
 func TestQueueAddAnswers400WithThePackageAndTheCause(t *testing.T) {
-	srv, _, _ := newLookupServerWith(t, listingOSV(t))
+	srv, _, _ := newLookupServerWith(t, listingOSV(t), zodDoc)
 	resp, err := http.Post(srv.URL+"/api/adds", "application/json",
 		bytes.NewBufferString(`{"ecosystem":"npm","packages":[{"name":"zod","version":"3.0.0"}]}`))
 	if err != nil {
@@ -264,5 +277,43 @@ func TestQueueAddAnswers400WithThePackageAndTheCause(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "zod@3.0.0") || !strings.Contains(string(body), "MAL-2026-9") {
 		t.Errorf("POST /api/adds = %d %s, want 400 naming zod@3.0.0 and MAL-2026-9", resp.StatusCode, body)
+	}
+}
+
+func TestLookupPackageAnswersTheSignalsALookupRead(t *testing.T) {
+	doc := `{"name":"zod","versions":{` +
+		`"3.0.0":{"version":"3.0.0","license":"MIT","_npmUser":{"name":"colinhacks"}},` +
+		`"3.1.0":{"version":"3.1.0","license":"MIT","_npmUser":{"name":"mallory"}}},` +
+		`"time":{"3.0.0":"2021-05-01T00:00:00Z","3.1.0":"2021-06-01T00:00:00Z"}}`
+	srv, _, _ := newLookupServerWith(t, quietOSV(t), doc)
+	status, got := postLookup(t, srv, `{"ecosystem":"npm","name":"zod"}`)
+	if status != http.StatusOK || got["state"] != "found" || got["version"] != "3.1.0" {
+		t.Fatalf("status %d, body %v; want 200 found 3.1.0", status, got)
+	}
+	var answer struct {
+		Signals *[]struct {
+			Kind   string `json:"kind"`
+			Source struct{ Kind string }
+			Facts  struct {
+				Publisher string
+				Earlier   []struct{ Publisher string }
+			}
+		} `json:"signals"`
+		CheckedAt string `json:"checkedAt"`
+	}
+	raw, _ := json.Marshal(got)
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Signals == nil {
+		t.Fatalf("answer %s holds no signals", raw)
+	}
+	found := false
+	for _, s := range *answer.Signals {
+		found = found || s.Kind == "new-publisher" && s.Source.Kind == "registry" && s.Facts.Publisher == "mallory" &&
+			len(s.Facts.Earlier) == 1 && s.Facts.Earlier[0].Publisher == "colinhacks"
+	}
+	if !found {
+		t.Errorf("signals = %s, want new-publisher naming mallory after colinhacks, from the registry", raw)
+	}
+	if _, err := time.Parse(time.RFC3339, answer.CheckedAt); err != nil {
+		t.Errorf("checkedAt = %q, want an RFC 3339 instant", answer.CheckedAt)
 	}
 }
