@@ -290,3 +290,32 @@ func TestLoadRefusesAFileOfAnotherEcosystemAndSaysWhy(t *testing.T) {
 		t.Error("load of a broken file returned no error")
 	}
 }
+
+func TestRecordsEachEmbeddedListsSha256InSHA256SUMS(t *testing.T) {
+	sums, err := os.ReadFile("SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for eco, file := range map[store.Ecosystem]string{store.NPM: "npm.json", store.Pip: "pypi.json"} {
+		if line := Of(eco).Sha256 + "  " + file + "\n"; !strings.Contains(string(sums), line) {
+			t.Errorf("SHA256SUMS = %q, want the line %q", sums, line)
+		}
+	}
+}
+
+func TestEachEmbeddedListCarriesItsSourcesLicenceNotice(t *testing.T) {
+	for _, eco := range []store.Ecosystem{store.NPM, store.Pip} {
+		var f File
+		if err := json.Unmarshal(lists[eco], &f); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range f.Sources {
+			if s.Holder == "" || s.LicenceURL == "" || s.Changes == "" || len(s.Sha256) != 64 {
+				t.Errorf("%s source %s lacks its holder, licence link, changes or sha256: %+v", eco, s.URL, s)
+			}
+			if s.Licence == "MIT" && !strings.Contains(s.Notice, "Copyright (c) Titus Wormer") {
+				t.Errorf("%s source %s lacks the MIT copyright and permission notice", eco, s.URL)
+			}
+		}
+	}
+}

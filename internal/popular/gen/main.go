@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -38,15 +40,53 @@ const maxNames = 10000
 // maxAnswer bounds a source's answer.
 const maxAnswer = 16 << 20
 
-type source struct{ URL, Licence string }
+// source is a ranking and what its licence asks of a copy.
+type source struct{ URL, Licence, LicenceURL, Holder, Notice, Changes string }
+
+const mitNotice = `Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+`
 
 type sources struct{ npm, pypi source }
 
-// defaults are the sources and the licences their own pages state. npm's
-// downloads API refuses bulk reads, so npm's list holds ranks only.
+// defaults are the sources and the licences their own pages state, read
+// by hand: the gate below trusts these lines. npm's downloads API refuses
+// bulk reads, so npm's list holds ranks only. The npm ranking is pinned
+// to its 1.13.0 commit; the PyPI dataset is the latest monthly dump.
 var defaults = sources{
-	npm:  source{URL: "https://raw.githubusercontent.com/wooorm/npm-high-impact/main/lib/top-download.js", Licence: "MIT"},
-	pypi: source{URL: "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json", Licence: "CC-BY-4.0"},
+	npm: source{
+		URL:        "https://raw.githubusercontent.com/wooorm/npm-high-impact/9e29478332833af97b0e96801a5187cfd3c28382/lib/top-download.js",
+		Licence:    "MIT",
+		LicenceURL: "https://github.com/wooorm/npm-high-impact/blob/9e29478332833af97b0e96801a5187cfd3c28382/license",
+		Holder:     "Titus Wormer, npm-high-impact",
+		Notice:     mitNotice,
+		Changes:    "kept the first 10,000 names npm accepts, in the ranking's order",
+	},
+	pypi: source{
+		URL:        "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json",
+		Licence:    "CC-BY-4.0",
+		LicenceURL: "https://creativecommons.org/licenses/by/4.0/",
+		Holder:     "Hugo van Kemenade and contributors, top-pypi-packages (https://github.com/hugovk/top-pypi-packages)",
+		Changes:    "renamed each project to its PEP 503 name, merged the names that then match keeping the larger count, kept the 10,000 most downloaded",
+	},
 }
 
 type generator struct {
@@ -110,11 +150,33 @@ func (g generator) run(ctx context.Context, out string, ecos []store.Ecosystem) 
 			return err
 		}
 	}
-	return nil
+	return writeSums(out)
 }
 
-func (g generator) record(s source) popular.Source {
-	return popular.Source{URL: s.URL, Licence: s.Licence, Read: g.today}
+// writeSums records the sha256 of each list in out, so a test can hold
+// the embedded bytes to the reviewed ones.
+func writeSums(out string) error {
+	var b strings.Builder
+	for _, file := range []string{"npm.json", "pypi.json"} {
+		data, err := os.ReadFile(filepath.Join(out, file))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		fmt.Fprintf(&b, "%s  %s\n", hex.EncodeToString(sum[:]), file)
+	}
+	return os.WriteFile(filepath.Join(out, "SHA256SUMS"), []byte(b.String()), 0o644)
+}
+
+func (g generator) record(s source, body []byte, version string) popular.Source {
+	sum := sha256.Sum256(body)
+	return popular.Source{
+		URL: s.URL, Version: version, Sha256: hex.EncodeToString(sum[:]), Read: g.today,
+		Licence: s.Licence, LicenceURL: s.LicenceURL, Holder: s.Holder, Notice: s.Notice, Changes: s.Changes,
+	}
 }
 
 var quoted = regexp.MustCompile(`'([^']*)'`)
@@ -141,7 +203,7 @@ func (g generator) npm(ctx context.Context) (popular.File, error) {
 	}
 	return popular.File{
 		Ecosystem: store.NPM, Date: g.today,
-		Sources: []popular.Source{g.record(g.src.npm)},
+		Sources: []popular.Source{g.record(g.src.npm, body, "")},
 		Names:   names,
 	}, nil
 }
@@ -154,7 +216,8 @@ func (g generator) pypi(ctx context.Context) (popular.File, error) {
 		return popular.File{}, err
 	}
 	var data struct {
-		Rows []struct {
+		Updated string `json:"last_update"`
+		Rows    []struct {
 			Downloads int64  `json:"download_count"`
 			Project   string `json:"project"`
 		} `json:"rows"`
@@ -176,7 +239,7 @@ func (g generator) pypi(ctx context.Context) (popular.File, error) {
 	}
 	return popular.File{
 		Ecosystem: store.Pip, Date: g.today, Period: "month",
-		Sources: []popular.Source{g.record(g.src.pypi)},
+		Sources: []popular.Source{g.record(g.src.pypi, body, data.Updated)},
 		Names:   g.top(names),
 	}, nil
 }
