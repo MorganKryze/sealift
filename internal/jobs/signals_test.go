@@ -794,3 +794,69 @@ func TestReadSignalsStopsTheAnalysisWhenTheDocumentListsNoEnteringVersion(t *tes
 		t.Fatalf("err = %v, checked %+v; want the step stopped naming pkg 3.0.0, nothing checked", err, r.result.SignalsChecked)
 	}
 }
+
+// datedVersions is n versions by by, one a day from 2020-01-01, then
+// 2.0.0 by mallory.
+func datedVersions(n int, by string) []ver {
+	var vs []ver
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range n {
+		vs = append(vs, ver{v: fmt.Sprintf("1.%d.0", i), at: start.AddDate(0, 0, i).Format(time.RFC3339), by: by})
+	}
+	return append(vs, ver{v: "2.0.0", at: "2026-01-01T00:00:00Z", by: "mallory"})
+}
+
+func TestReadSignalsKeepsTheNewest500DatesOfTheEarlierVersions(t *testing.T) {
+	for _, c := range []struct {
+		earlier int
+		first   string
+	}{{500, "2020-01-01"}, {501, "2020-01-02"}} {
+		reg := newSignalRegistry(t, signalPackument("pkg", datedVersions(c.earlier, "alice")...))
+		r, project := signalRun(reg, noOSV(t))
+		var dates []string
+		if s := readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"); s != nil {
+			dates = s.Dates
+		}
+		if len(dates) != 500 || dates[0] != c.first {
+			t.Errorf("%d earlier versions: %d dates kept, want the newest 500 from %s", c.earlier, len(dates), c.first)
+		}
+	}
+}
+
+func TestReadSignalsCutsThePublisherTo100Characters(t *testing.T) {
+	for _, n := range []int{100, 101} {
+		vs := datedVersions(1, "alice")
+		vs[1].by = strings.Repeat("m", n)
+		reg := newSignalRegistry(t, signalPackument("pkg", vs...))
+		r, project := signalRun(reg, noOSV(t))
+		s := signalOf(readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"), NewPublisher)
+		if s == nil || s.Facts.Publisher != strings.Repeat("m", 100) {
+			t.Errorf("a %d-character publisher: signal %+v, want it cut to 100 characters", n, s)
+		}
+	}
+}
+
+// chainLock is a pnpm 9.0 lockfile where d0, a direct dependency, leads
+// through d1 to d<n-1>, whose dependency is target.
+func chainLock(n int) []byte {
+	var b strings.Builder
+	b.WriteString("lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      d0:\n        specifier: 1.0.0\n        version: 1.0.0\nsnapshots:\n")
+	for i := range n {
+		next := fmt.Sprintf("d%d", i+1)
+		if i == n-1 {
+			next = "target"
+		}
+		fmt.Fprintf(&b, "  d%d@1.0.0:\n    dependencies:\n      %s: 1.0.0\n", i, next)
+	}
+	b.WriteString("  target@1.0.0: {}\n")
+	return []byte(b.String())
+}
+
+func TestPathOfKeepsAtMost8Names(t *testing.T) {
+	if _, path := pathOf(chainLock(8), "target", "1.0.0"); len(path) != 8 || path[0] != "d0" || path[7] != "d7" {
+		t.Errorf("8 names from the direct dependency: path %q, want d0 to d7", path)
+	}
+	if direct, path := pathOf(chainLock(9), "target", "1.0.0"); direct || path != nil {
+		t.Errorf("9 names from the direct dependency: %v, %q; want no path past 8 names", direct, path)
+	}
+}
