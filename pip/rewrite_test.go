@@ -223,6 +223,67 @@ func TestRewriteLaysOutTheHashesAsTheFileLaidThemOut(t *testing.T) {
 	}
 }
 
+func TestRewriteSpacesTheHashesPlainlyPastALongSeparator(t *testing.T) {
+	indent := strings.Repeat(" ", 40)
+	tests := []struct{ name, data, want string }{
+		{
+			"spaces on the pin's line",
+			"requests==2.31.0 " + opt('3') + strings.Repeat(" ", 15000) + opt('4') + "\n",
+			"requests==2.32.3 " + opt('8') + " " + opt('9') + "\n",
+		},
+		{
+			"a deep indent on the next line",
+			"requests==2.31.0 \\\n" + indent + opt('3') + "\n",
+			"requests==2.32.3 \\\n" + indent + opt('8') + " \\\n    " + opt('9') + "\n",
+		},
+		{
+			"a deep indent after a CRLF",
+			"requests==2.31.0 \\\r\n" + indent + opt('3') + "\r\n",
+			"requests==2.32.3 \\\r\n" + indent + opt('8') + " \\\r\n    " + opt('9') + "\r\n",
+		},
+		{
+			"a separator of 24 bytes stays",
+			"requests==2.31.0 \\\n" + strings.Repeat(" ", 21) + opt('3') + "\n",
+			"requests==2.32.3 \\\n" + strings.Repeat(" ", 21) + opt('8') + " \\\n" + strings.Repeat(" ", 21) + opt('9') + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := rewriteOne(t, File{Name: "r.txt", Data: []byte(tt.data)}, map[string]Move{
+				"requests": {Version: "2.32.3", Hashes: []string{hx('8'), hx('9')}},
+			})
+			if string(got.Text) != tt.want {
+				t.Fatalf("text = %.200q\nwant   %.200q", got.Text, tt.want)
+			}
+		})
+	}
+}
+
+// A moved pin may grow its file by 300 options of 102 bytes, separator
+// included. Here the separator sits at its 24-byte bound and the version
+// grows by 126 bytes: 24 bytes past what the pin may add.
+func TestRewriteRefusesAFilePastItsSizeBoundNamingIt(t *testing.T) {
+	hashes := make([]string, 300)
+	for i := range hashes {
+		hashes[i] = fmt.Sprintf("%064x", i)
+	}
+	data := []byte("requests==2 \\\n" + strings.Repeat(" ", 21) + opt('3') + "\n")
+	version := "1" + strings.Repeat(".0", 63)
+	got, err := Rewrite([]File{{Name: "r.txt", Data: data}}, map[string]Move{"requests": {Version: version, Hashes: hashes}})
+	if err == nil {
+		t.Fatalf("no error, got %d bytes", len(got[0].Text))
+	}
+	for _, w := range []string{"r.txt", "bytes"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("error %q lacks %q", err, w)
+		}
+	}
+	got, err = Rewrite([]File{{Name: "r.txt", Data: data}}, map[string]Move{"requests": {Version: version[:len(version)-24], Hashes: hashes}})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("at the bound: %v", err)
+	}
+}
+
 func TestRewriteSaysPartialWhenSomeFileOfTheReleaseHasNoSha256(t *testing.T) {
 	got := rewriteOne(t, File{Name: "r.txt", Data: []byte("requests==2.31.0 \\\n    " + opt('3') + "\n")}, map[string]Move{
 		"requests": {Version: "2.32.3", Hashes: []string{hx('8')}, Missing: 2},
@@ -376,9 +437,40 @@ func TestRewriteCostStaysBounded(t *testing.T) {
 		}
 		moves[name] = Move{Version: "1.1.0", Hashes: hashes}
 	}
-	files := []File{{Name: "r.txt", Data: []byte(b.String())}}
+	checkRewriteCost(t, []File{{Name: "r.txt", Data: []byte(b.String())}}, moves)
+}
+
+// Pins whose two options sit 15,000 spaces apart, each moved to a release
+// of 300 files: copying that separator 299 times would write 270 MB.
+func TestRewriteCostStaysBoundedWithLongSeparators(t *testing.T) {
+	var b strings.Builder
+	moves := map[string]Move{}
+	gap := strings.Repeat(" ", 15000)
+	for i := range 60 {
+		name := fmt.Sprintf("pkg%02d", i)
+		fmt.Fprintf(&b, "%s==1.0 --hash=sha256:%064x%s--hash=sha256:%064x\n", name, 2*i, gap, 2*i+1)
+		hashes := make([]string, 300)
+		for j := range hashes {
+			hashes[j] = fmt.Sprintf("%032x%032x", i, j)
+		}
+		moves[name] = Move{Version: "1.1", Hashes: hashes}
+	}
+	checkRewriteCost(t, []File{{Name: "r.txt", Data: []byte(b.String())}}, moves)
+}
+
+// checkRewriteCost rewrites a file once for its size, against the stored
+// size plus 300 options of 102 bytes per pin, then measures the rewrite.
+func checkRewriteCost(t *testing.T, files []File, moves map[string]Move) {
+	t.Helper()
 	if len(files[0].Data) > MaxFileBytes {
 		t.Fatalf("fixture of %d bytes exceeds the parser's bound", len(files[0].Data))
+	}
+	once, err := Rewrite(files, moves)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound := len(files[0].Data) + len(moves)*300*102; len(once[0].Text) > bound {
+		t.Fatalf("rewrite wrote %d bytes, want at most %d", len(once[0].Text), bound)
 	}
 	var runErr error
 	res := testing.Benchmark(func(b *testing.B) {

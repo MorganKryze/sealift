@@ -14,6 +14,14 @@ const maxReleaseHashes = 300
 
 const hashOption = "--hash=sha256:"
 
+// maxSeparatorBytes bounds the spacing copied from the file between two new
+// --hash options; a wider one is written as one option per line, or one space.
+const maxSeparatorBytes = 24
+
+// maxHashBytes is what one new --hash option may add to a file, its
+// separator included: a moved pin grows its file by at most 300 of them.
+const maxHashBytes = len(hashOption) + 64 + maxSeparatorBytes
+
 // Move is the version a pin moves to, with the files of that release as the
 // index listed them.
 type Move struct {
@@ -139,6 +147,9 @@ func rewriteFile(f File, moves map[string]Move) (Rewritten, error) {
 	}
 	if len(spans) == 0 {
 		return r, nil
+	}
+	if bound := len(text) + len(spans)*maxReleaseHashes*maxHashBytes; size > bound {
+		return r, fmt.Errorf("%s: the rewritten file would be %d bytes, over the %d its %d moved pins allow", f.Name, size, bound, len(spans))
 	}
 
 	var b strings.Builder
@@ -292,7 +303,7 @@ func (s pinSpan) plan(pin Pin, m Move) (Change, []edit, error) {
 	if len(opts) > 1 {
 		gap = s.body[s.past(first[1]):s.at(opts[1][0])]
 	}
-	h := edit{from: s.at(first[0]), to: s.past(last[1]), hashes: m.Hashes, sep: withoutComments(gap)}
+	h := edit{from: s.at(first[0]), to: s.past(last[1]), hashes: m.Hashes, sep: boundedSeparator(withoutComments(gap))}
 	return c, append(edits, h), nil
 }
 
@@ -340,6 +351,20 @@ func withoutComments(sep string) string {
 		parts[i] = strings.TrimRight(commentRE.ReplaceAllString(strings.TrimSuffix(p, end), ""), " \t") + end
 	}
 	return strings.Join(parts, "")
+}
+
+// boundedSeparator keeps a separator up to maxSeparatorBytes and writes a
+// wider one as a continuation with its line end and four spaces, or a space.
+func boundedSeparator(sep string) string {
+	switch {
+	case len(sep) <= maxSeparatorBytes:
+		return sep
+	case strings.Contains(sep, "\r\n"):
+		return " \\\r\n    "
+	case strings.Contains(sep, "\n"):
+		return " \\\n    "
+	}
+	return " "
 }
 
 // readsBack checks that a rewritten span parses as one pin with the version
