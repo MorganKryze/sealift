@@ -643,3 +643,161 @@ func TestReleaseFilesTellsAVersionTheIndexNamesFromOneItDoesNot(t *testing.T) {
 		})
 	}
 }
+
+// requestsJSON quotes the ownership of requests as pypi.org served it at
+// /pypi/requests/json on 2026-12-03, with info, releases and urls dropped.
+const requestsJSON = `{"info":{"name":"requests","version":"2.32.5"},"last_serial":31034497,"ownership":{"organization":null,"roles":[{"role":"Owner","user":"nateprewitt"},{"role":"Owner","user":"Lukasa"},{"role":"Owner","user":"graffatcolmingov"}]},"vulnerabilities":[]}`
+
+func TestRolesReadsAProjectsRoles(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, requestsJSON)
+	}))
+	defer srv.Close()
+	for _, c := range []struct{ index, want string }{
+		{srv.URL + "/simple", "/pypi/requests/json"},
+		{srv.URL + "/simple/", "/pypi/requests/json"},
+		{srv.URL + "/repository/pypi-proxy/simple", "/repository/pypi-proxy/pypi/requests/json"},
+	} {
+		paths = nil
+		roles, served, err := (&Client{Index: c.index}).Roles(context.Background(), "Requests")
+		if err != nil || !served {
+			t.Fatalf("Roles on %s = %v, %v, %v", c.index, roles, served, err)
+		}
+		want := []Role{{"Owner", "Lukasa"}, {"Owner", "graffatcolmingov"}, {"Owner", "nateprewitt"}}
+		if fmt.Sprint(roles) != fmt.Sprint(want) {
+			t.Errorf("roles = %v, want %v sorted by account", roles, want)
+		}
+		if len(paths) != 1 || paths[0] != c.want {
+			t.Errorf("index %s: paths = %q, want %s", c.index, paths, c.want)
+		}
+	}
+}
+
+func TestRolesSaysRolesAreNotServedWhenTheAnswerHasNone(t *testing.T) {
+	for _, body := range []string{
+		`{"info":{"name":"requests"},"releases":{}}`,
+		`{"info":{"name":"requests"},"ownership":null}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+		roles, served, err := (&Client{Index: srv.URL + "/simple"}).Roles(context.Background(), "requests")
+		srv.Close()
+		if err != nil || served || roles != nil {
+			t.Errorf("%s: Roles = %v, served %v, %v; want not served", body, roles, served, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"ownership":{"organization":null,"roles":[]}}`)
+	}))
+	defer srv.Close()
+	roles, served, err := (&Client{Index: srv.URL + "/simple"}).Roles(context.Background(), "requests")
+	if err != nil || !served || len(roles) != 0 {
+		t.Errorf("an empty roles list = %v, served %v, %v; want served with none", roles, served, err)
+	}
+}
+
+func TestRolesReadsRolesOnlyOnTheIndexsHost(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, requestsJSON)
+	}))
+	defer other.Close()
+	index := httptest.NewServer(http.RedirectHandler(other.URL+"/pypi/requests/json", http.StatusFound))
+	defer index.Close()
+	roles, served, err := (&Client{Index: index.URL + "/simple"}).Roles(context.Background(), "requests")
+	if err == nil || served || roles != nil || !strings.Contains(err.Error(), "the index's host") {
+		t.Errorf("roles redirected off the index's host = %v, served %v, err %v; want a refusal naming the index's host", roles, served, err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the other host got %d requests, want 0", hits.Load())
+	}
+	for _, name := range []string{"../x", "a/b", ""} {
+		var asked atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
+		_, _, err := (&Client{Index: srv.URL + "/simple"}).Roles(context.Background(), name)
+		srv.Close()
+		if err == nil || asked.Load() != 0 {
+			t.Errorf("Roles(%q) = %v after %d requests, want a refusal before any", name, err, asked.Load())
+		}
+	}
+}
+
+// TestRolesFailsOnAnAnswerItCannotRead covers the answers that must never
+// read as roles not served: no answer, an error status, a body that is not
+// JSON, an ownership that is not an object.
+func TestRolesFailsOnAnAnswerItCannotRead(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		is     error
+	}{
+		{"not found", http.StatusNotFound, ``, ErrNotFound},
+		{"an error status", http.StatusBadGateway, ``, nil},
+		{"not JSON", http.StatusOK, `<html>`, nil},
+		{"an ownership that is not an object", http.StatusOK, `{"ownership":"alice"}`, nil},
+		{"roles that are not a list", http.StatusOK, `{"ownership":{"roles":{"role":"Owner"}}}`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+				fmt.Fprint(w, c.body)
+			}))
+			defer srv.Close()
+			roles, served, err := (&Client{Index: srv.URL + "/simple"}).Roles(context.Background(), "requests")
+			if err == nil || served || roles != nil {
+				t.Fatalf("Roles = %v, served %v, %v; want an error", roles, served, err)
+			}
+			if c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("err = %v, want %v", err, c.is)
+			}
+			if !strings.Contains(err.Error(), "requests") {
+				t.Errorf("err = %v, want the project named", err)
+			}
+		})
+	}
+}
+
+func TestRolesRefusesRolesPastTheirBound(t *testing.T) {
+	var many strings.Builder
+	many.WriteString(`{"ownership":{"roles":[`)
+	for i := range 101 {
+		if i > 0 {
+			many.WriteString(",")
+		}
+		fmt.Fprintf(&many, `{"role":"Maintainer","user":"user%03d"}`, i)
+	}
+	many.WriteString(`]}}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, many.String()) }))
+	defer srv.Close()
+	roles, served, err := (&Client{Index: srv.URL + "/simple"}).Roles(context.Background(), "requests")
+	if err == nil || served || roles != nil || !strings.Contains(err.Error(), "100 roles") {
+		t.Errorf("101 roles = %d roles, served %v, %v; want a refusal naming the 100-role bound", len(roles), served, err)
+	}
+
+	var read atomic.Int64
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: &spacesBody{left: 50 << 20, read: &read}, Request: r}, nil
+	})}
+	_, served, err = (&Client{Index: "https://pypi.example/simple", HTTP: hc}).Roles(context.Background(), "requests")
+	if err == nil || served || !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a 50 MiB answer read as served %v, err %v; want ErrTooLarge", served, err)
+	}
+	if got := read.Load(); got > maxPageBytes+64<<10 {
+		t.Errorf("read %d bytes of a 50 MiB answer, want at most the %d-byte bound", got, maxPageBytes)
+	}
+
+	long := strings.Repeat("a", 150)
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"ownership":{"roles":[{"role":"Own\u0000er","user":"%s"},{"role":"Owner","user":"b\u202ec"}]}}`, long)
+	}))
+	defer srv2.Close()
+	roles, served, err = (&Client{Index: srv2.URL + "/simple"}).Roles(context.Background(), "requests")
+	if err != nil || !served || len(roles) != 2 || roles[0] != (Role{"Owner", long[:100]}) || roles[1] != (Role{"Owner", "bc"}) {
+		t.Errorf("Roles = %q, served %v, %v; want each text printable and cut to 100 characters", roles, served, err)
+	}
+}
