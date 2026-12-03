@@ -57,3 +57,9 @@
 #   # reason or refuse: an add that keeps a package whose peer range
 #   # excludes the project's version needs a reason, or is refused.
 #   peerMismatch: reason
+#   # A package that enters counts as new when its first version is
+#   # younger than days, or when it has fewer than versions versions.
+#   # 0 turns that half off. days 0 to 3650, versions 0 to 1000.
+#   newPackage:
+#     days: 30
+#     versions: 3
