@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -407,6 +409,108 @@ func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attes
 		}
 	}
 	return "", false, fmt.Errorf("pip: the provenance of %s names no repository", f.Filename)
+}
+
+// Bounds on the roles of a project.
+const (
+	maxRoles    = 100
+	maxRoleText = 100 // characters in a role or an account
+)
+
+// Role is an account with a role on a project, such as Owner or Maintainer.
+type Role struct{ Role, User string }
+
+// Roles reads the accounts with a role on a project from the index's JSON
+// API at <index root>/pypi/<name>/json, the index root being the index URL
+// without its last "simple" segment. served is false when the answer has
+// no ownership, as an index that mirrors the files only. It refuses an
+// address or a redirect off the index's host, and an answer it cannot read
+// whole is an error, never roles not served: an ownership with no roles
+// list, or a role with no account or no role name, among them. The roles
+// are their current state on the index, sorted by account then role.
+func (c *Client) Roles(ctx context.Context, name string) (roles []Role, served bool, err error) {
+	if !ValidName(name) {
+		return nil, false, fmt.Errorf("pip: %q is not a project name", name)
+	}
+	norm := Normalize(name)
+	index, err := url.Parse(c.Index)
+	if err != nil {
+		return nil, false, fmt.Errorf("pip: index URL: %w", err)
+	}
+	root := strings.TrimSuffix(index.Path, "/")
+	if base := root[strings.LastIndex(root, "/")+1:]; base == "simple" || base == "+simple" {
+		root = strings.TrimSuffix(root, base)
+	} else {
+		root += "/"
+	}
+	u := &url.URL{Scheme: index.Scheme, Host: index.Host, Path: root + "pypi/" + norm + "/json"}
+	onIndex := func(u *url.URL) string {
+		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
+			return "is not on the index's host"
+		}
+		return ""
+	}
+	body, err := c.fetch(ctx, u.String(), "application/json", "", maxPageBytes, onIndex)
+	if err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s: %w", norm, err)
+	}
+	var doc struct {
+		Ownership json.RawMessage `json:"ownership"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s are not valid JSON: %w", norm, err)
+	}
+	if len(doc.Ownership) == 0 || string(doc.Ownership) == "null" {
+		return nil, false, nil
+	}
+	var own struct {
+		Roles []struct {
+			Role string `json:"role"`
+			User string `json:"user"`
+		} `json:"roles"`
+	}
+	if err := json.Unmarshal(doc.Ownership, &own); err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s cannot be read: %w", norm, err)
+	}
+	if own.Roles == nil {
+		return nil, false, fmt.Errorf("pip: the ownership of %s lists no roles", norm)
+	}
+	if len(own.Roles) > maxRoles {
+		return nil, false, fmt.Errorf("pip: %s lists %d roles, over the bound of %d roles", norm, len(own.Roles), maxRoles)
+	}
+	roles = make([]Role, 0, len(own.Roles))
+	for _, r := range own.Roles {
+		role := Role{Role: printable(r.Role), User: printable(r.User)}
+		if role.Role == "" || role.User == "" {
+			return nil, false, fmt.Errorf("pip: %s lists a role with no account or no role name", norm)
+		}
+		roles = append(roles, role)
+	}
+	slices.SortFunc(roles, func(a, b Role) int {
+		if c := strings.Compare(a.User, b.User); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Role, b.Role)
+	})
+	return roles, true, nil
+}
+
+// printable is s without control, format or invalid characters, cut to
+// maxRoleText characters.
+func printable(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			continue
+		}
+		if n == maxRoleText {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
 }
 
 func readYanked(raw json.RawMessage) (bool, string) {

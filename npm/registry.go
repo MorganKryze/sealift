@@ -44,16 +44,35 @@ func (p Packument) Published(version string) (time.Time, bool) {
 	return t, true
 }
 
+// Created returns when the package was created: time.created, else the
+// earliest publication time of a version the packument lists. A null date
+// decodes to the zero time without error, so a zero date counts as unread.
+func (p Packument) Created() (time.Time, bool) {
+	var created time.Time
+	if raw, ok := p.Time["created"]; ok && json.Unmarshal(raw, &created) == nil && !created.IsZero() {
+		return created, true
+	}
+	found := false
+	for version := range p.Versions {
+		if at, ok := p.Published(version); ok && !at.IsZero() && (!found || at.Before(created)) {
+			created, found = at, true
+		}
+	}
+	return created, found
+}
+
 // VersionMeta holds the fields of one published version that sealift reads.
 type VersionMeta struct {
-	Version          string                     `json:"version"`
-	Deprecated       Deprecation                `json:"deprecated"`
-	Engines          Engines                    `json:"engines"`
-	Scripts          map[string]json.RawMessage `json:"scripts"`
-	PeerDependencies map[string]string          `json:"peerDependencies"`
-	License          json.RawMessage            `json:"license"`
-	Licenses         json.RawMessage            `json:"licenses"`
-	NPMUser          struct {
+	Version              string                     `json:"version"`
+	Dependencies         Ranges                     `json:"dependencies"`
+	OptionalDependencies Ranges                     `json:"optionalDependencies"`
+	Deprecated           Deprecation                `json:"deprecated"`
+	Engines              Engines                    `json:"engines"`
+	Scripts              map[string]json.RawMessage `json:"scripts"`
+	PeerDependencies     map[string]string          `json:"peerDependencies"`
+	License              json.RawMessage            `json:"license"`
+	Licenses             json.RawMessage            `json:"licenses"`
+	NPMUser              struct {
 		Name string `json:"name"`
 	} `json:"_npmUser"`
 	Dist struct {
@@ -152,6 +171,29 @@ func zeroOrFalse(value json.RawMessage) bool {
 	var n float64
 	var b bool
 	return json.Unmarshal(value, &n) == nil && n == 0 || json.Unmarshal(value, &b) == nil && !b
+}
+
+// Ranges maps a dependency name to its version range. A value that is not
+// a string is dropped, and a value that is not an object, such as the array
+// some old packages publish, decodes to no ranges.
+type Ranges map[string]string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (r *Ranges) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(b, &raw) != nil || raw == nil {
+		*r = nil
+		return nil
+	}
+	m := make(Ranges, len(raw))
+	for name, value := range raw {
+		var s string
+		if json.Unmarshal(value, &s) == nil {
+			m[name] = s
+		}
+	}
+	*r = m
+	return nil
 }
 
 // Deprecation holds a deprecation message. A value that is not a string
@@ -277,6 +319,10 @@ func (c *Client) DownloadFile(ctx context.Context, name, version, integrity, pat
 }
 
 func (c *Client) do(ctx context.Context, u, accept string, fn func(io.Reader) error) error {
+	return c.doWith(ctx, c.httpClient(), u, accept, fn)
+}
+
+func (c *Client) doWith(ctx context.Context, hc *http.Client, u, accept string, fn func(io.Reader) error) error {
 	attempts := c.Attempts
 	if attempts <= 0 {
 		attempts = 3
@@ -290,24 +336,28 @@ func (c *Client) do(ctx context.Context, u, accept string, fn func(io.Reader) er
 			case <-time.After(c.backoff(attempt - 1)):
 			}
 		}
-		err = c.try(ctx, u, accept, fn)
-		if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrIntegrity) || errors.Is(err, ErrTooLarge) || errors.Is(err, errTarballTooLarge) || ctx.Err() != nil {
+		err = try(ctx, hc, u, accept, fn)
+		if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrIntegrity) || errors.Is(err, ErrTooLarge) || errors.Is(err, errTarballTooLarge) ||
+			errors.Is(err, errAttestationTooLarge) || errors.Is(err, errOffRegistry) || ctx.Err() != nil {
 			return err
 		}
 	}
 	return err
 }
 
-func (c *Client) try(ctx context.Context, u, accept string, fn func(io.Reader) error) error {
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP == nil {
+		return http.DefaultClient
+	}
+	return c.HTTP
+}
+
+func try(ctx context.Context, httpClient *http.Client, u, accept string, fn func(io.Reader) error) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", accept)
-	httpClient := c.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
