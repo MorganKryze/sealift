@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2430,5 +2433,35 @@ func TestAddStopsItsAnalysisWhenOSVDoesNotAnswer(t *testing.T) {
 	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
 	if info.State != store.Failed || info.Failure == nil || info.Failure.Step != "read-signals" || !strings.Contains(info.Failure.Message, "OSV") {
 		t.Errorf("analysis = %s %+v, want failed at read-signals naming OSV", info.State, info.Failure)
+	}
+}
+
+func TestAddCannotBeSealedWhenOSVListsAPackageOnlyItsAnalysisReads(t *testing.T) {
+	f, p := reactShop(t)
+	f.pnpm.trees["zod@3.23.8"] = []string{"tiny@2.0.0"}
+	listed := fakeMalware(t, map[string]string{"zod@3.23.8": "MAL-2026-9"}, nil, nil)
+	target, err := url.Parse(listed.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	// The pre-check asks about the named zod alone and finds OSV silent;
+	// the analysis asks about zod and its hidden tiny together.
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			if !bytes.Contains(body, []byte("tiny")) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	f.svc.SetOSV(&osv.Client{URL: front.URL})
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, "zod@3.23.8") || !strings.Contains(info.Failure.Message, "MAL-2026-9") {
+		t.Errorf("analysis = %s %+v, want failed naming zod@3.23.8 and MAL-2026-9", info.State, info.Failure)
 	}
 }

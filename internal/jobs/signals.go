@@ -223,17 +223,21 @@ func keepSignalled(s []Signalled) ([]Signalled, int) {
 // fact not read must never read as no signal. With no OSV client the step
 // fails: a server that cannot ask OSV must not read as one OSV cleared.
 func (r *run) stepReadSignals(project []npm.LockPackage, outcomes []candidateOutcome) error {
-	return r.runStep("read-signals", func() error {
-		if r.a.OSV == nil {
-			return errNoOSV
-		}
-		ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
-			fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
-		defer cancel()
-		// Every read returns context.Cause once ctx ends, so a stop past
-		// the bound names it.
-		return r.readSignals(ctx, project, outcomes)
-	})
+	return r.runStep("read-signals", func() error { return r.readSignalsBounded(project, outcomes) })
+}
+
+// readSignalsBounded reads the signals of outcomes within
+// signalReadTimeout; it refuses to read with no OSV client.
+func (r *run) readSignalsBounded(project []npm.LockPackage, outcomes []candidateOutcome) error {
+	if r.a.OSV == nil {
+		return errNoOSV
+	}
+	ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
+		fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
+	defer cancel()
+	// Every read returns context.Cause once ctx ends, so a stop past
+	// the bound names it.
+	return r.readSignals(ctx, project, outcomes)
 }
 
 func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcomes []candidateOutcome) error {

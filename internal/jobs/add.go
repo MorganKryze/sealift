@@ -1177,7 +1177,19 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	if err != nil {
 		return err
 	}
-	if err := r.stepReadSignals(held, outcomes); err != nil {
+	// OSV may have been silent when QueueAdd asked, so the add stops here
+	// on any entering package the read finds listed.
+	if err := r.runStep("read-signals", func() error {
+		if err := r.readSignalsBounded(held, outcomes); err != nil {
+			return err
+		}
+		for _, o := range outcomes {
+			if hits := r.maliciousHits(o.pkgs); len(hits) > 0 {
+				return fmt.Errorf("%s; remove it from the add", hits[0].Evidence)
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := r.runStep("rank", func() error {
