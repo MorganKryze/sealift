@@ -2405,11 +2405,19 @@ func TestQueueAddRefusesAnAddThatNamesAPackageOSVLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"zod@3.23.8": "MAL-2026-9"}, nil, nil).URL})
-	for _, projectID := range []string{p.ID, ""} {
-		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: projectID, Packages: zod()})
-		if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "zod@3.23.8") || !strings.Contains(err.Error(), "MAL-2026-9") {
-			t.Errorf("QueueAdd(project %q) = %v, want refused naming zod@3.23.8 and MAL-2026-9", projectID, err)
+	f.svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"zod@3.23.8": "MAL-2026-9", "react@19.0.0": "MAL-2026-10"}, nil, nil).URL})
+	for _, c := range []struct {
+		req     AddRequest
+		pin, id string
+	}{
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()}, "zod@3.23.8", "MAL-2026-9"},
+		{AddRequest{Ecosystem: store.NPM, Packages: zod()}, "zod@3.23.8", "MAL-2026-9"},
+		// The move's version enters the tree as an added package does.
+		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"tiny", "2.0.0"}}, Moves: []Pin{{"react", "19.0.0"}}}, "react@19.0.0", "MAL-2026-10"},
+	} {
+		_, _, err := f.svc.QueueAdd(c.req)
+		if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), c.pin) || !strings.Contains(err.Error(), c.id) {
+			t.Errorf("QueueAdd(%+v) = %v, want refused naming %s and %s", c.req, err, c.pin, c.id)
 		}
 	}
 	projects, err := f.st.Projects()
