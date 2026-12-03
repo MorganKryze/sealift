@@ -131,7 +131,7 @@ type SignalsChecked struct {
 	Registry string   `json:"registry"`
 	OSV      string   `json:"osv"`
 	Lists    []string `json:"lists"`
-	Count    int      `json:"count,omitempty"` // signalled packages found beyond the maxSignalled kept
+	Count    int      `json:"count,omitempty"` // signalled packages found beyond those kept
 }
 
 // Bounds on what a registry can make an analysis hold.
@@ -142,6 +142,9 @@ const (
 	maxPath      = 8
 	maxAccount   = 100
 	maxCommand   = 200
+	// maxSignalBytes bounds the kept packages as the store writes them:
+	// 10,000 at every other bound would pass the 64 MiB it reads back.
+	maxSignalBytes = 16 << 20
 )
 
 // signalReadTimeout bounds the whole read step.
@@ -189,12 +192,21 @@ func orderSignalled(s []Signalled) {
 	})
 }
 
-// keepSignalled keeps the first maxSignalled and counts the rest.
+// keepSignalled keeps the first maxSignalled, within maxSignalBytes as
+// they sit indented in the stored result, and counts the rest.
 func keepSignalled(s []Signalled) ([]Signalled, int) {
-	if len(s) <= maxSignalled {
-		return s, 0
+	size := 0
+	for i := range s {
+		if i == maxSignalled {
+			return s[:i], len(s) - i
+		}
+		// Strings, numbers and slices of them always encode.
+		b, _ := json.MarshalIndent(s[i], "    ", "  ")
+		if size += len(b); size > maxSignalBytes {
+			return s[:i], len(s) - i
+		}
 	}
-	return s[:maxSignalled], len(s) - maxSignalled
+	return s, 0
 }
 
 // stepReadSignals reads, for each package a candidate's tree holds and the

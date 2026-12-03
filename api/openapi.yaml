@@ -1993,7 +1993,9 @@ components:
             type: string
         count:
           type: integer
-          description: Signalled packages found beyond the 10,000 kept. Absent when none.
+          description: >-
+            Signalled packages found beyond those kept: at most 10,000, and at
+            most 16 MiB of them as stored. Absent when none.
       required:
         - day
         - registry

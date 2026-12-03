@@ -1329,7 +1329,7 @@ type Signalled struct {
 
 // SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
 type SignalsChecked struct {
-	// Count Signalled packages found beyond the 10,000 kept. Absent when none.
+	// Count Signalled packages found beyond those kept: at most 10,000, and at most 16 MiB of them as stored. Absent when none.
 	Count    *int     `json:"count,omitempty"`
 	Day      string   `json:"day"`
 	Lists    []string `json:"lists"`

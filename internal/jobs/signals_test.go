@@ -902,3 +902,35 @@ func TestReadSignalsTakesTheHeldVersionAsTheVersionBeforeWithoutItsDate(t *testi
 		t.Errorf("signal = %+v, want the postinstall compared with 1.0.0, held though the registry does not date it", s)
 	}
 }
+
+func TestReadSignalsKeepsWhatTheStoreReadsBackAt10000PackagesAtEveryBound(t *testing.T) {
+	long := func(n int) string { return strings.Repeat("x", n) }
+	dates := slices.Repeat([]string{"2020-01-01"}, 500)
+	runs := slices.Repeat([]Run{{From: long(64), To: long(64), Count: 1, FirstDate: "2020-01-01", LastDate: "2020-01-01", Publisher: long(100)}}, 20)
+	before := &Attested{Version: long(64), Published: "2020-01-01T00:00:00Z", Repository: long(255), Workflow: long(255), Ref: long(255), BuiltBy: long(255), Statement: long(64), LogIndex: 1 << 40}
+	worst := Signalled{Name: long(214), Version: long(64), Path: slices.Repeat([]string{long(214)}, 8), Published: "2020-01-01T00:00:00Z", Dates: dates,
+		Signals: []PackageSignal{
+			{Kind: NewPublisher, Seen: "2026-12-03", Source: Source{Kind: "registry", Host: long(261)}, Facts: Facts{Publisher: long(100), Published: "2020-01-01T00:00:00Z", Earlier: runs, EarlierCount: 1000}},
+			{Kind: ProvenanceGone, Seen: "2026-12-03", Source: Source{Kind: "registry", Host: long(261)}, Facts: Facts{Attested: new(bool), Before: before, NotRead: []string{"attestation of " + long(64)}}},
+			{Kind: LookAlike, Seen: "2026-12-03", Source: Source{Kind: "popular", List: long(80)}, Facts: Facts{Like: long(214), Edits: 2, Rank: 10_000}},
+			{Kind: NewPackage, Seen: "2026-12-03", Source: Source{Kind: "registry", Host: long(261)}, Facts: Facts{Created: "2020-01-01T00:00:00Z", Versions: 1}},
+			{Kind: InstallScript, Seen: "2026-12-03", Source: Source{Kind: "registry", Host: long(261)}, Facts: Facts{Script: "postinstall", Command: long(200), Previous: long(64)}},
+		}}
+	all := slices.Repeat([]Signalled{worst}, 10_000)
+	kept, rest := keepSignalled(all)
+	if rest == 0 || len(kept)+rest != len(all) {
+		t.Fatalf("kept %d and counted %d of %d at every bound, want some counted and none lost", len(kept), rest, len(all))
+	}
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(st.Root(), "ranking.json")
+	if err := st.WriteJSON(path, Result{Signals: kept, SignalsChecked: &SignalsChecked{Count: rest}}); err != nil {
+		t.Fatal(err)
+	}
+	var back Result
+	if err := st.ReadJSON(path, &back); err != nil || len(back.Signals) != len(kept) {
+		t.Errorf("read back %d of %d kept: %v", len(back.Signals), len(kept), err)
+	}
+}

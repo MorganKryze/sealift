@@ -1046,7 +1046,7 @@ export interface components {
             registry: string;
             osv: string;
             lists: string[];
-            /** @description Signalled packages found beyond the 10,000 kept. Absent when none. */
+            /** @description Signalled packages found beyond those kept: at most 10,000, and at most 16 MiB of them as stored. Absent when none. */
             count?: number;
         };
         /** @description What one CVE does, as the Trivy report words it, cleaned and bounded. Each field is absent when the report does not give it. */
