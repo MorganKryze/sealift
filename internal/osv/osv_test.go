@@ -219,11 +219,37 @@ func TestMaliciousRefusesAnAnswerPastItsBound(t *testing.T) {
 	if got, err := (&Client{URL: srv.URL}).Malicious(context.Background(), []Package{squaredev}, 1); err == nil || got != nil || !strings.Contains(err.Error(), "1 MiB") {
 		t.Errorf("an entry past 1 MiB = %v, %v; want a refusal naming the bound", got, err)
 	}
-	endless := fakeOSV(t, func([]query) string {
-		return `{"results":[{"vulns":[],"next_page_token":"again"}]}`
-	}, nil)
-	if got, err := (&Client{URL: endless.URL}).Malicious(context.Background(), []Package{squaredev}, 1); err == nil || got != nil {
-		t.Errorf("pages without end = %v, %v; want a refusal", got, err)
+}
+
+func TestMaliciousFollowsAtMost10PagesABatch(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		pages int
+		ok    bool
+	}{
+		{"10 pages", 10, true},
+		{"11 pages", 11, false},
+		{"pages without end", 1000, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var rounds atomic.Int32
+			srv := fakeOSV(t, func([]query) string {
+				if int(rounds.Add(1)) < c.pages {
+					return `{"results":[{"vulns":[],"next_page_token":"again"}]}`
+				}
+				return `{"results":[{"vulns":[{"id":"MAL-2024-1"}]}]}`
+			}, map[string]string{"MAL-2024-1": mal2024})
+			got, err := (&Client{URL: srv.URL}).Malicious(context.Background(), []Package{squaredev}, 1)
+			if c.ok && (err != nil || len(got[squaredev]) != 1) {
+				t.Errorf("Malicious = %v, %v; want MAL-2024-1 from the 10th page", got, err)
+			}
+			if !c.ok && (err == nil || got != nil || !strings.Contains(err.Error(), "10 pages")) {
+				t.Errorf("Malicious = %v, %v; want a refusal naming the 10-page bound", got, err)
+			}
+			if n := rounds.Load(); n > 10 {
+				t.Errorf("OSV asked %d times for one batch, want at most 10", n)
+			}
+		})
 	}
 }
 
