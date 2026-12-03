@@ -120,7 +120,7 @@ func rewriteFile(f File, moves map[string]Move) (Rewritten, error) {
 	}
 	var spans []pinSpan
 	var plans [][]edit
-	size := len(text)
+	size, count := len(text), len(lines)
 	for _, l := range logicalLines(lines) {
 		if l.text == "" || strings.HasPrefix(l.text, "-") {
 			continue
@@ -140,6 +140,7 @@ func rewriteFile(f File, moves map[string]Move) (Rewritten, error) {
 		}
 		for _, e := range edits {
 			size += e.size() - (e.to - e.from)
+			count += e.newlines() - strings.Count(body[e.from:e.to], "\n")
 		}
 		spans = append(spans, s)
 		plans = append(plans, edits)
@@ -150,6 +151,14 @@ func rewriteFile(f File, moves map[string]Move) (Rewritten, error) {
 	}
 	if bound := len(text) + len(spans)*maxReleaseHashes*maxHashBytes; size > bound {
 		return r, fmt.Errorf("%s: the rewritten file would be %d bytes, over the %d its %d moved pins allow", f.Name, size, bound, len(spans))
+	}
+	// The developer keeps the rewritten file and uploads it again, so it must
+	// stay within what the parser accepts.
+	if size > MaxFileBytes {
+		return r, fmt.Errorf("%s: the rewritten file would be %d bytes, over the %d a requirements file may hold", f.Name, size, MaxFileBytes)
+	}
+	if count > MaxLines {
+		return r, fmt.Errorf("%s: the rewritten file would have %d lines, over the %d a requirements file may hold", f.Name, count, MaxLines)
 	}
 
 	var b strings.Builder
@@ -248,6 +257,13 @@ func (e edit) size() int {
 		return len(e.text)
 	}
 	return len(e.hashes)*(len(hashOption)+64) + (len(e.hashes)-1)*len(e.sep)
+}
+
+func (e edit) newlines() int {
+	if len(e.hashes) == 0 {
+		return strings.Count(e.text, "\n")
+	}
+	return (len(e.hashes) - 1) * strings.Count(e.sep, "\n")
 }
 
 func (e edit) writeTo(b *strings.Builder) {

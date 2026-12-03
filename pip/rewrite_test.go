@@ -466,17 +466,138 @@ func TestRewriteRefusesAPinPastTheParsersLineBoundNamingIt(t *testing.T) {
 	}
 }
 
-// The most pins the parser takes, each with a hash and each moved, 100 of
-// them to a release of 300 files: about 3.5 MiB written, under the 4 MiB the
-// archive's manifest keeps for rewritten files.
+// hashes300 is a release of 300 files, distinct per seed.
+func hashes300(seed int) []string {
+	out := make([]string, 300)
+	for i := range out {
+		out[i] = fmt.Sprintf("%032x%032x", seed, i)
+	}
+	return out
+}
+
+// manyPins writes n pins, each with one --hash after sep, and moves each to
+// a release of 300 files.
+func manyPins(n int, sep string) (File, map[string]Move) {
+	var b strings.Builder
+	moves := map[string]Move{}
+	for i := range n {
+		name := fmt.Sprintf("pkg%03d", i)
+		fmt.Fprintf(&b, "%s==1.0%s--hash=sha256:%064x\n", name, sep, i)
+		moves[name] = Move{Version: "1.1", Hashes: hashes300(i)}
+	}
+	return File{Name: "r.txt", Data: []byte(b.String())}, moves
+}
+
+// commentLines is n bytes of comment lines, none past the parser's line bound.
+func commentLines(n int) string {
+	var b strings.Builder
+	for n > 0 {
+		l := min(n, 1000)
+		if l == 1 {
+			b.WriteString("\n")
+		} else {
+			b.WriteString("#" + strings.Repeat("x", l-2) + "\n")
+		}
+		n -= l
+	}
+	return b.String()
+}
+
+const onePerLine = " \\\n    "
+
+// atLineBound pads one pin moved to 300 hashes, one per line, with comment
+// lines so the rewritten file has MaxLines plus over lines: the pin takes
+// its own line and one per hash.
+func atLineBound(over int) (File, map[string]Move) {
+	f, moves := manyPins(1, onePerLine)
+	f.Data = append(f.Data, strings.Repeat("#\n", MaxLines-301+over)...)
+	return f, moves
+}
+
+// atSizeBound pads one pin moved to 300 hashes on its line with comment
+// lines so the rewritten file has MaxFileBytes plus over bytes.
+func atSizeBound(t *testing.T, over int) (File, map[string]Move) {
+	f, moves := manyPins(1, " ")
+	pin := rewriteOne(t, f, moves)
+	f.Data = append(f.Data, commentLines(MaxFileBytes-len(pin.Text)+over)...)
+	return f, moves
+}
+
+func TestRewriteKeepsAWholeFileWithinTheParsersBounds(t *testing.T) {
+	many, manyMoves := manyPins(30, onePerLine)
+	lines, lineMoves := atLineBound(0)
+	size, sizeMoves := atSizeBound(t, 0)
+	tests := []struct {
+		name  string
+		f     File
+		moves map[string]Move
+	}{
+		{"30 pins moved to 300 hashes, one per line", many, manyMoves},
+		{"lines at the bound", lines, lineMoves},
+		{"bytes at the bound", size, sizeMoves},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := rewriteOne(t, tt.f, tt.moves)
+			set, probs := ParseFiles([]File{{Name: "r.txt", Data: got.Text}})
+			if len(probs) > 0 {
+				t.Fatalf("the rewritten file does not parse: %+v", probs[0])
+			}
+			if len(set.Requirements) != len(tt.moves) {
+				t.Fatalf("read back %d pins, want %d", len(set.Requirements), len(tt.moves))
+			}
+			for _, p := range set.Requirements {
+				m := tt.moves[p.Key]
+				if p.Version != m.Version || !reflect.DeepEqual(p.Hashes, m.Hashes) {
+					t.Fatalf("%s read back as %s with %d hashes", p.Key, p.Version, len(p.Hashes))
+				}
+			}
+		})
+	}
+}
+
+func TestRewriteRefusesAFilePastTheParsersBoundsNamingThem(t *testing.T) {
+	lines, lineMoves := atLineBound(1)
+	size, sizeMoves := atSizeBound(t, 1)
+	tall, tallMoves := manyPins(40, onePerLine)
+	wide, wideMoves := manyPins(45, " ")
+	tests := []struct {
+		name  string
+		f     File
+		moves map[string]Move
+		bound int
+	}{
+		{"one line past the bound", lines, lineMoves, MaxLines},
+		{"40 pins moved to 300 hashes, one per line", tall, tallMoves, MaxLines},
+		{"one byte past the bound", size, sizeMoves, MaxFileBytes},
+		{"45 pins moved to 300 hashes on their lines", wide, wideMoves, MaxFileBytes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Rewrite([]File{tt.f}, tt.moves)
+			if err == nil {
+				t.Fatalf("no error, got %d bytes", len(got[0].Text))
+			}
+			for _, w := range []string{"r.txt", fmt.Sprint(tt.bound)} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// The most pins the parser takes, each with a hash and each moved, 7 of
+// them to a release of 300 files: about 1,030,000 bytes written, just under
+// the parser's file bound.
 func TestRewriteCostStaysBounded(t *testing.T) {
 	var b strings.Builder
 	moves := map[string]Move{}
 	for i := range MaxPins {
 		name := fmt.Sprintf("pkg%04d", i)
-		fmt.Fprintf(&b, "%s==1.0.0 \\\n    --hash=sha256:%064x\n", name, i)
+		fmt.Fprintf(&b, "%s==1.0.0 --hash=sha256:%064x\n", name, i)
 		n := 2
-		if i%50 == 0 {
+		if i%800 == 0 {
 			n = 300
 		}
 		hashes := make([]string, n)
@@ -489,12 +610,12 @@ func TestRewriteCostStaysBounded(t *testing.T) {
 }
 
 // Pins whose two options sit 15,000 spaces apart, each moved to a release
-// of 300 files: copying that separator 299 times would write 270 MB.
+// of 300 files: copying that separator 299 times would write 179 MB.
 func TestRewriteCostStaysBoundedWithLongSeparators(t *testing.T) {
 	var b strings.Builder
 	moves := map[string]Move{}
 	gap := strings.Repeat(" ", 15000)
-	for i := range 60 {
+	for i := range 40 {
 		name := fmt.Sprintf("pkg%02d", i)
 		fmt.Fprintf(&b, "%s==1.0 --hash=sha256:%064x%s--hash=sha256:%064x\n", name, 2*i, gap, 2*i+1)
 		hashes := make([]string, 300)
