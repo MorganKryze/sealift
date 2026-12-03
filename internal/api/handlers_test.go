@@ -2380,8 +2380,24 @@ func donePipServer(t *testing.T, review policy.Review) (*Handlers, *httptest.Ser
 	return h, srv, project, analysis
 }
 
+// clearSignals drops the signals the test index's fresh packages raise,
+// so a test of another rule asks no signal reason.
+func clearSignals(t *testing.T, h *Handlers, project store.Project, analysisID string) {
+	t.Helper()
+	path := filepath.Join(project.Dir, "analyses", analysisID, "pip-result.json")
+	var result map[string]any
+	if err := json.Unmarshal(readTestFile(t, path), &result); err != nil {
+		t.Fatal(err)
+	}
+	result["signals"] = []any{}
+	if err := h.Store.WriteJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueExportForAPipProject(t *testing.T) {
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	clearSignals(t, h, project, analysis.ID)
 
 	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"requests":["2.32.3"]}}`)
 	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "takes no selection") {
@@ -2455,6 +2471,7 @@ func TestPipExportAnswersEachReasonRule(t *testing.T) {
 	const withReason = `{"selection":{},"reasons":[{"kind":"yanked","dependencies":["requests"],"text":"The yank concerned a wheel we do not use."}]}`
 
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	clearSignals(t, h, project, analysis.ID)
 	markYanked(t, h, project, analysis.ID)
 	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)
 	if p := decodeProblem(t, body); status != http.StatusBadRequest || deref(p.Detail) != "requests 2.32.3 is yanked on the index and needs a reason" {

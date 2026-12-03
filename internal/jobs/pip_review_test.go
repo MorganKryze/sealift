@@ -531,3 +531,33 @@ func TestPipReviewOfSignsALeftOutPin(t *testing.T) {
 		t.Errorf("an analysis that leaves nothing out signs %+v", review.Missing)
 	}
 }
+
+func TestCheckPipReasonsAsksAReasonForASignalledPin(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+	c := pipCheckOf(r, pipReviewReasons())
+	want := []ReasonNeed{{Kind: SignalReason, Dependencies: []string{"idna@3.10"}, Version: "3.10"}}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want %+v", got, want)
+	}
+	if !slices.Contains(c.problems, "idna 3.10 has New package, and needs a reason") {
+		t.Errorf("problems = %q, want idna's signal", c.problems)
+	}
+	c = pipCheckOf(r, append(pipReviewReasons(), signalReason("A new release we read.", "IDNA@3.10")))
+	if !c.Ready() {
+		t.Errorf("with the reason, problems = %q, want ready", c.problems)
+	}
+}
+
+func TestCheckPipReasonsRefusesAPipSelectionThatShipsAListedPackage(t *testing.T) {
+	r := pipReviewResult()
+	r.Malicious = []Malicious{{Name: "idna", Version: "3.10", ID: "MAL-2026-3", Modified: "2026-12-01T00:00:00Z"}}
+	c := pipCheckOf(r, pipReviewReasons())
+	want := []string{"OSV malicious packages lists idna 3.10 as MAL-2026-3: change its pin and analyse again"}
+	if !slices.Equal(c.Refusals, want) || c.Ready() {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+	if problems := CheckPipReasons(r, pipReviewReasons()); !slices.Equal(problems, want) {
+		t.Errorf("the export's problems = %q, want %q", problems, want)
+	}
+}

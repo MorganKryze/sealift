@@ -2613,7 +2613,9 @@ components:
         dependency the registry or index does not hold. `yanked` is for a
         pip export only: an npm export refuses it. `peer-mismatch` is for an
         npm add only and names one package the add brings or moves.
-        `missing` names one dependency the analysis left out.
+        `missing` names one dependency the analysis left out. `signal`
+        names, as name@version, one package the selection ships with a
+        supply-chain signal, or every package of a need's group.
       properties:
         kind:
           type: string
@@ -2623,6 +2625,7 @@ components:
             - yanked
             - peer-mismatch
             - missing
+            - signal
         dependencies:
           type: array
           minItems: 1
@@ -2688,11 +2691,12 @@ components:
         One reason a request asks. version is the version that asks; from
         the version a major jump leaves; cves the ids no version fixes;
         peer and peerVersion the peer and the project's version of it a
-        peer conflict excludes.
+        peer conflict excludes; group the npm scope and the new publisher's
+        account a signal need's packages share, its version then empty.
       properties:
         kind:
           type: string
-          description: A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing.
+          description: A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal.
         dependencies:
           type: array
           items:
@@ -2708,6 +2712,8 @@ components:
         peer:
           type: string
         peerVersion:
+          type: string
+        group:
           type: string
         covered:
           type: boolean

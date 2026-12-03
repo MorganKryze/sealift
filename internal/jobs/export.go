@@ -87,6 +87,9 @@ type ExportRequest struct {
 	// ProjectHolders maps each "name@version" of the project's lockfile to
 	// the direct dependencies whose tree holds it.
 	ProjectHolders map[string][]string `json:"-"`
+	// Shipped holds each "name@version" the archive would carry: the
+	// selected versions' lockfiles, and the project's when it ships.
+	Shipped map[string]bool `json:"-"`
 }
 
 // Kind identifies this job to the queue and in its events.

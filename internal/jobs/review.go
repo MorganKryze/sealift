@@ -301,7 +301,7 @@ type coverage map[ReasonKind]map[string]int
 
 // cover matches the reasons to what the selection asks, and words a
 // problem for each reason that is unreadable or covers nothing.
-func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
+func cover(r Result, asks []asked, sc *signalCover, reasons []Reason) (coverage, []string) {
 	known := map[string]bool{}
 	for _, d := range r.Dependencies {
 		known[d.Name] = true
@@ -321,6 +321,10 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
 	var problems []string
 	for i, reason := range reasons {
+		if reason.Kind == SignalReason && sc != nil {
+			problems = append(problems, sc.take(i, reason)...)
+			continue
+		}
 		if needs[reason.Kind] == nil {
 			problems = append(problems, fmt.Sprintf("reason %d has an unknown kind", i+1))
 			continue
@@ -382,11 +386,16 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	if r.Add != nil {
 		asks = addAsked(r, req)
 	}
-	covered, reasonProblems := cover(r, asks, req.Reasons)
+	sc := newSignalCover(signalAsks(r.Signals, req.Shipped), func(name string) string { return name })
+	covered, reasonProblems := cover(r, asks, sc, req.Reasons)
 	var c ReviewCheck
 	refuse := func(words string) {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
+	}
+	// No reason lifts an OSV malicious entry, and no policy key softens it.
+	for _, words := range maliciousShipped(r.Malicious, req.Shipped) {
+		refuse(words + ": select versions whose trees do not hold it")
 	}
 	// The archive never carries a left-out dependency, so its reason is
 	// asked whatever the selection, and no policy key refuses it.
@@ -437,6 +446,7 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 			refuse(words)
 		}
 	}
+	sc.need(&c)
 	// A name listed twice may word one problem twice.
 	c.problems = append(slices.Compact(c.problems), reasonProblems...)
 	c.Refusals = slices.Compact(c.Refusals)
@@ -485,7 +495,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		asks = addAsked(r, req)
 	}
 	reasons := req.Reasons
-	covered, _ := cover(r, asks, reasons)
+	covered, _ := cover(r, asks, nil, reasons)
 	reasonFor := func(kind ReasonKind, name string) (int, string) {
 		i, ok := covered[kind][name]
 		if !ok {
@@ -690,4 +700,183 @@ func packageName(pkg string) string {
 		return pkg[:i]
 	}
 	return pkg
+}
+
+// SignalReason names, as name@version, one shipped package with a
+// supply-chain signal, or every package of one signal group.
+const SignalReason ReasonKind = "signal"
+
+// signalWords names each signal kind as the review page does.
+var signalWords = map[SignalKind]string{
+	NewPublisher:   "New publisher",
+	ProvenanceGone: "Provenance gone",
+	LookAlike:      "Look-alike",
+	NewPackage:     "New package",
+	InstallScript:  "Install script",
+}
+
+// signalAsk is one signal reason a selection asks.
+type signalAsk struct {
+	keys  []string // name@version, sorted
+	group string   // "<scope> <account>" or ""
+	words string   // the need, worded as the export refuses it
+}
+
+// signalAsks is one ask per signalled package shipped holds, except that
+// two or more packages of one npm scope whose only signal is New
+// publisher, naming one account, share one ask.
+func signalAsks(signalled []Signalled, shipped map[string]bool) []signalAsk {
+	groups := map[string][]Signalled{}
+	var asks []signalAsk
+	for _, s := range signalled {
+		if !shipped[s.Name+"@"+s.Version] || len(s.Signals) == 0 {
+			continue
+		}
+		if g := signalGroup(s); g != "" {
+			groups[g] = append(groups[g], s)
+			continue
+		}
+		asks = append(asks, singleAsk(s))
+	}
+	for g, members := range groups {
+		if len(members) < 2 {
+			asks = append(asks, singleAsk(members[0]))
+			continue
+		}
+		a := signalAsk{group: g}
+		for _, s := range members {
+			a.keys = append(a.keys, s.Name+"@"+s.Version)
+		}
+		slices.Sort(a.keys)
+		scope, account, _ := strings.Cut(g, " ")
+		a.words = fmt.Sprintf("%d packages of %s with %s %s need one reason", len(members), scope, signalWords[NewPublisher], account)
+		asks = append(asks, a)
+	}
+	slices.SortFunc(asks, func(a, b signalAsk) int { return cmp.Compare(a.keys[0], b.keys[0]) })
+	return asks
+}
+
+// signalGroup is the group a package may share an ask with, "" when its
+// signals are other than one New publisher of a scoped name.
+func signalGroup(s Signalled) string {
+	scope, _, scoped := strings.Cut(s.Name, "/")
+	if !scoped || !strings.HasPrefix(scope, "@") {
+		return ""
+	}
+	account := ""
+	for _, sig := range s.Signals {
+		if sig.Kind != NewPublisher || sig.Facts.Publisher == "" || (account != "" && account != sig.Facts.Publisher) {
+			return ""
+		}
+		account = sig.Facts.Publisher
+	}
+	return scope + " " + account
+}
+
+func singleAsk(s Signalled) signalAsk {
+	var kinds []string
+	for _, sig := range s.Signals {
+		if w := signalWords[sig.Kind]; !slices.Contains(kinds, w) {
+			kinds = append(kinds, w)
+		}
+	}
+	return signalAsk{keys: []string{s.Name + "@" + s.Version}, words: fmt.Sprintf("%s %s has %s, and needs a reason", s.Name, s.Version, andList(kinds))}
+}
+
+// maliciousShipped words, for each OSV entry shipped holds, the cause the
+// seal is refused for.
+func maliciousShipped(m []Malicious, shipped map[string]bool) []string {
+	var out []string
+	for _, e := range m {
+		if shipped[e.Name+"@"+e.Version] {
+			out = append(out, fmt.Sprintf("OSV malicious packages lists %s %s as %s", e.Name, e.Version, e.ID))
+		}
+	}
+	return out
+}
+
+// signalCover matches the signal reasons to the asks: a reason covers the
+// ask whose keys it names exactly. norm folds a name as the ecosystem
+// compares names.
+type signalCover struct {
+	asks    []signalAsk
+	norm    func(string) string
+	covered map[int]bool
+}
+
+func newSignalCover(asks []signalAsk, norm func(string) string) *signalCover {
+	return &signalCover{asks: asks, norm: norm, covered: map[int]bool{}}
+}
+
+func (sc *signalCover) normKey(key string) string {
+	at := strings.LastIndex(key, "@")
+	if at <= 0 {
+		return sc.norm(key)
+	}
+	return sc.norm(key[:at]) + key[at:]
+}
+
+// take records reason i, and words what is wrong with it.
+func (sc *signalCover) take(i int, reason Reason) []string {
+	at := fmt.Sprintf("reason %d (%s)", i+1, reason.Kind)
+	problems := textProblems(at, reason.Text)
+	if len(reason.Dependencies) == 0 {
+		return append(problems, at+" names no package")
+	}
+	keys := make([]string, len(reason.Dependencies))
+	for k, d := range reason.Dependencies {
+		keys[k] = sc.normKey(d)
+	}
+	slices.Sort(keys)
+	j := slices.IndexFunc(sc.asks, func(a signalAsk) bool {
+		return slices.Equal(keys, slices.Sorted(slices.Values(sc.normKeys(a.keys))))
+	})
+	switch {
+	case j < 0:
+		// An unknown key is caller text: the problem leaves it out.
+		return append(problems, at+" covers nothing the selection ships")
+	case sc.covered[j]:
+		return append(problems, at+" repeats the reason for "+sc.asks[j].name())
+	}
+	sc.covered[j] = true
+	return problems
+}
+
+func (sc *signalCover) normKeys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = sc.normKey(k)
+	}
+	return out
+}
+
+// name is the package or group an ask is for, as a problem names it.
+func (a signalAsk) name() string {
+	if a.group != "" {
+		return a.group
+	}
+	at := strings.LastIndex(a.keys[0], "@")
+	return a.keys[0][:at] + " " + a.keys[0][at+1:]
+}
+
+// need records each ask in c, covered or not.
+func (sc *signalCover) need(c *ReviewCheck) {
+	for j, a := range sc.asks {
+		n := ReasonNeed{Kind: SignalReason, Dependencies: a.keys, Group: a.group, Covered: sc.covered[j]}
+		if a.group == "" {
+			n.Version = a.keys[0][strings.LastIndex(a.keys[0], "@")+1:]
+		}
+		c.need(n, a.words)
+	}
+}
+
+// textProblems words what is wrong with a reason's text.
+func textProblems(at, text string) []string {
+	if utf8.RuneCountInString(text) > maxReasonTextRunes {
+		return []string{fmt.Sprintf("%s: the reason is longer than %d characters before trimming", at, maxReasonTextRunes)}
+	}
+	if err := archive.CheckReason(text); err != nil {
+		return []string{at + ": " + err.Error()}
+	}
+	return nil
 }

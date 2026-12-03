@@ -263,6 +263,7 @@ const (
 	ReasonKindMajorJump     ReasonKind = "major-jump"
 	ReasonKindMissing       ReasonKind = "missing"
 	ReasonKindPeerMismatch  ReasonKind = "peer-mismatch"
+	ReasonKindSignal        ReasonKind = "signal"
 	ReasonKindYanked        ReasonKind = "yanked"
 )
 
@@ -276,6 +277,8 @@ func (e ReasonKind) Valid() bool {
 	case ReasonKindMissing:
 		return true
 	case ReasonKindPeerMismatch:
+		return true
+	case ReasonKindSignal:
 		return true
 	case ReasonKindYanked:
 		return true
@@ -1276,7 +1279,7 @@ type QueueAnalysisRequest struct {
 	Without []string `json:"without"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
 	Dependencies []string   `json:"dependencies"`
@@ -1289,14 +1292,15 @@ type Reason struct {
 // ReasonKind defines model for Reason.Kind.
 type ReasonKind string
 
-// ReasonNeed One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes.
+// ReasonNeed One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty.
 type ReasonNeed struct {
 	Covered      bool      `json:"covered"`
 	Cves         *[]string `json:"cves,omitempty"`
 	Dependencies []string  `json:"dependencies"`
 	From         *string   `json:"from,omitempty"`
+	Group        *string   `json:"group,omitempty"`
 
-	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing.
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal.
 	Kind        string  `json:"kind"`
 	Peer        *string `json:"peer,omitempty"`
 	PeerVersion *string `json:"peerVersion,omitempty"`

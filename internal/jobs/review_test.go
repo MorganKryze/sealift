@@ -1716,3 +1716,191 @@ func TestReviewOfSignsEachLeftOutDependencyWithItsRegistryAndReason(t *testing.T
 		t.Errorf("an analysis that leaves nothing out signs %+v", review.Missing)
 	}
 }
+
+// signalledAt is name@version with one signal of each kind, a New
+// publisher naming account.
+func signalledAt(name, version, account string, kinds ...SignalKind) Signalled {
+	s := Signalled{Name: name, Version: version, Signals: []PackageSignal{}}
+	for _, k := range kinds {
+		sig := PackageSignal{Kind: k, Seen: "2026-12-03", Source: Source{Kind: "registry", Host: "registry.npmjs.org"}}
+		if k == NewPublisher {
+			sig.Facts.Publisher = account
+		}
+		s.Signals = append(s.Signals, sig)
+	}
+	return s
+}
+
+func signalReason(text string, keys ...string) Reason {
+	return Reason{Kind: SignalReason, Dependencies: keys, Text: text}
+}
+
+// shipping is the selection's request with the trees it ships.
+func shipping(selection map[string][]string, shipped []string, reasons ...Reason) ExportRequest {
+	req := request(selection, reasons...)
+	req.Shipped = map[string]bool{}
+	for _, k := range shipped {
+		req.Shipped[k] = true
+	}
+	return req
+}
+
+func signalNeeds(c ReviewCheck) []ReasonNeed {
+	var out []ReasonNeed
+	for _, n := range c.Needs {
+		if n.Kind == SignalReason {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func TestCheckReasonsAsksOneReasonPerSignalledPackageTheSelectionShips(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{
+		signalledAt("left-pad", "1.3.1", "", InstallScript, NewPackage),
+		signalledAt("qs", "6.14.0", "", NewPackage),
+	}
+	sel := map[string][]string{"express": {"4.20.0"}}
+	shipped := []string{"express@4.20.0", "left-pad@1.3.1", "qs@6.14.0"}
+	c := checkOf(r, shipping(sel, shipped), askReasons())
+	want := []ReasonNeed{
+		{Kind: SignalReason, Dependencies: []string{"left-pad@1.3.1"}, Version: "1.3.1"},
+		{Kind: SignalReason, Dependencies: []string{"qs@6.14.0"}, Version: "6.14.0"},
+	}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want %+v", got, want)
+	}
+	assertProblems(t, c.problems, []string{
+		"left-pad 1.3.1 has Install script and New package, and needs a reason",
+		"qs 6.14.0 has New package, and needs a reason",
+	})
+	c = checkOf(r, shipping(sel, shipped, signalReason("Read its install script.", "left-pad@1.3.1"), signalReason("A new parser we chose.", "qs@6.14.0")), askReasons())
+	if !c.Ready() || !signalNeeds(c)[0].Covered || !signalNeeds(c)[1].Covered {
+		t.Errorf("with a reason each, check = %+v, want ready", c)
+	}
+}
+
+func TestCheckReasonsAsksOneReasonForAScopeSharingANewPublisher(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{
+		signalledAt("@corp/a", "1.0.0", "mallory", NewPublisher),
+		signalledAt("@corp/b", "2.0.0", "mallory", NewPublisher),
+		signalledAt("@corp/c", "1.0.0", "eve", NewPublisher),
+		signalledAt("@other/d", "1.0.0", "mallory", NewPublisher),
+	}
+	sel := map[string][]string{"express": {"4.20.0"}}
+	shipped := []string{"@corp/a@1.0.0", "@corp/b@2.0.0", "@corp/c@1.0.0", "@other/d@1.0.0"}
+	c := checkOf(r, shipping(sel, shipped), askReasons())
+	want := []ReasonNeed{
+		{Kind: SignalReason, Dependencies: []string{"@corp/a@1.0.0", "@corp/b@2.0.0"}, Group: "@corp mallory"},
+		{Kind: SignalReason, Dependencies: []string{"@corp/c@1.0.0"}, Version: "1.0.0"},
+		{Kind: SignalReason, Dependencies: []string{"@other/d@1.0.0"}, Version: "1.0.0"},
+	}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want %+v", got, want)
+	}
+	if !slices.Contains(c.problems, "2 packages of @corp with New publisher mallory need one reason") {
+		t.Errorf("problems = %q, want the group's", c.problems)
+	}
+	c = checkOf(r, shipping(sel, shipped, signalReason("The scope moved to a new team.", "@corp/b@2.0.0", "@corp/a@1.0.0")), askReasons())
+	if got := signalNeeds(c); !got[0].Covered || got[1].Covered {
+		t.Errorf("needs = %+v, want the group covered by one reason, and @corp/c still asking", got)
+	}
+}
+
+func TestCheckReasonsTakesAPackageWithAnotherSignalOutOfItsGroup(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{
+		signalledAt("@corp/a", "1.0.0", "mallory", NewPublisher),
+		signalledAt("@corp/b", "2.0.0", "mallory", NewPublisher),
+		signalledAt("@corp/d", "1.0.0", "mallory", NewPublisher, InstallScript),
+	}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"@corp/a@1.0.0", "@corp/b@2.0.0", "@corp/d@1.0.0"}), askReasons())
+	want := []ReasonNeed{
+		{Kind: SignalReason, Dependencies: []string{"@corp/a@1.0.0", "@corp/b@2.0.0"}, Group: "@corp mallory"},
+		{Kind: SignalReason, Dependencies: []string{"@corp/d@1.0.0"}, Version: "1.0.0"},
+	}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want %+v", got, want)
+	}
+}
+
+func TestCheckReasonsAsksNothingForAPackageKeptAtItsHeldVersion(t *testing.T) {
+	r := fixableResult()
+	// The new publisher came with express 5.1.0's tree; Keep holds
+	// express at 4.17.1, whose tree the project already ships.
+	r.Signals = []Signalled{signalledAt("router", "2.2.0", "mallory", NewPublisher)}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.17.1"}}, []string{"express@4.17.1", "router@1.3.8"}), askReasons())
+	if got := signalNeeds(c); len(got) != 0 || !c.Ready() {
+		t.Errorf("needs = %+v, problems %q, want none for a package kept at its held version", got, c.problems)
+	}
+}
+
+func TestCheckReasonsAsksNothingForASignalledPackageASelectionDoesNotShip(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{signalledAt("left-pad", "1.3.1", "", InstallScript)}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "left-pad@1.3.0"}), askReasons())
+	if got := signalNeeds(c); len(got) != 0 || !c.Ready() {
+		t.Errorf("needs = %+v, problems %q, want none for a version the selection does not ship", got, c.problems)
+	}
+}
+
+func TestCheckReasonsRefusesASignalReasonThatCoversNothing(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{
+		signalledAt("@corp/a", "1.0.0", "mallory", NewPublisher),
+		signalledAt("@corp/b", "2.0.0", "mallory", NewPublisher),
+		signalledAt("left-pad", "1.3.1", "", InstallScript),
+		signalledAt("qs", "6.14.0", "", NewPackage),
+	}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"@corp/a@1.0.0", "@corp/b@2.0.0", "left-pad@1.3.1"},
+		signalReason("Read its install script.", "left-pad@1.3.1"),
+		signalReason("Read it again.", "left-pad@1.3.1"),
+		signalReason("Not shipped.", "qs@6.14.0"),
+		signalReason("Half a group.", "@corp/a@1.0.0"),
+		signalReason("No package.")), askReasons())
+	assertProblems(t, c.ReasonProblems, []string{
+		"reason 2 (signal) repeats the reason for left-pad 1.3.1",
+		"reason 3 (signal) covers nothing the selection ships",
+		"reason 4 (signal) covers nothing the selection ships",
+		"reason 5 (signal) names no package",
+	})
+	if c.Ready() {
+		t.Error("check is ready, want the group's need and the reason problems open")
+	}
+}
+
+func TestCheckReasonsRefusesTheSealOfASelectionThatShipsAPackageOSVListsNamingIt(t *testing.T) {
+	r := fixableResult()
+	r.Malicious = []Malicious{
+		{Name: "evil", Version: "1.0.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z"},
+		{Name: "other", Version: "2.0.0", ID: "MAL-2026-2", Modified: "2026-12-01T00:00:00Z"},
+	}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "evil@1.0.0"}), askReasons())
+	want := []string{"OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it"}
+	if !slices.Equal(c.Refusals, want) || c.Ready() {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+	if problems := CheckReasons(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0"}), askReasons()); len(problems) != 0 {
+		t.Errorf("problems = %q, want none when the listed packages do not ship", problems)
+	}
+}
+
+func TestCheckReasonsAsksTheAddsSignalledPackagesNamedAndHidden(t *testing.T) {
+	r := addReviewResult()
+	named := signalledAt("zod", "3.23.8", "", NewPackage)
+	named.Direct = true
+	hidden := signalledAt("css-box-model", "1.2.1", "", InstallScript)
+	hidden.Path = []string{"react-beautiful-dnd"}
+	r.Signals = []Signalled{named, hidden}
+	sel := map[string][]string{"react-beautiful-dnd": {"13.1.1"}, "zod": {"3.23.8"}}
+	c := checkOf(r, shipping(sel, []string{"react-beautiful-dnd@13.1.1", "css-box-model@1.2.1", "zod@3.23.8"}), askReasons())
+	want := []ReasonNeed{
+		{Kind: SignalReason, Dependencies: []string{"css-box-model@1.2.1"}, Version: "1.2.1"},
+		{Kind: SignalReason, Dependencies: []string{"zod@3.23.8"}, Version: "3.23.8"},
+	}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want the named and the hidden package", got)
+	}
+}

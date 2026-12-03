@@ -1286,10 +1286,10 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing";
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing" | "signal";
             /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
@@ -1306,9 +1306,9 @@ export interface components {
             reasonProblems: string[];
             signed: components["schemas"]["ReviewSigned"];
         };
-        /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes. */
+        /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal. */
             kind: string;
             dependencies: string[];
             version: string;
@@ -1316,6 +1316,7 @@ export interface components {
             cves?: string[];
             peer?: string;
             peerVersion?: string;
+            group?: string;
             covered: boolean;
         };
         /** @description The lists the seal would sign. added holds each package an add names, without via, and each hidden one under the via it ships with. moves holds each version change, jump marking one that leaves its line. */

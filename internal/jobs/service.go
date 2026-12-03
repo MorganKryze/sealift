@@ -467,6 +467,13 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 			req.ProjectHolders = holders
 		}
 	}
+	if len(result.Signals) > 0 || len(result.Malicious) > 0 {
+		shipped, err := shippedKeys(filepath.Join(project.Dir, "analyses", analysisID), req)
+		if err != nil {
+			return Result{}, req, err
+		}
+		req.Shipped = shipped
+	}
 	return result, req, nil
 }
 
@@ -878,4 +885,31 @@ func projectHolders(analysisDir string, keys []string) (map[string][]string, err
 		return nil, nil
 	}
 	return holders, nil
+}
+
+// shippedKeys reads the lockfiles the export packs into the "name@version"
+// keys the archive would carry. An unreadable lockfile fails the check, as
+// it would fail the export's package list.
+func shippedKeys(analysisDir string, req ExportRequest) (map[string]bool, error) {
+	e := &Export{Analysis: AnalysisRef{Dir: analysisDir}}
+	paths := []string{}
+	for _, name := range sortedKeys(req.Selection) {
+		for _, version := range req.Selection[name] {
+			paths = append(paths, e.candidateLockfilePath(name, version))
+		}
+	}
+	if req.IncludeProject {
+		paths = append(paths, filepath.Join(analysisDir, "project", "pnpm-lock.yaml"))
+	}
+	shipped := map[string]bool{}
+	for _, path := range paths {
+		pkgs, err := e.readLockfile(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pkgs {
+			shipped[p.Key()] = true
+		}
+	}
+	return shipped, nil
 }
