@@ -366,7 +366,7 @@ func newOSVClient() (*osv.Client, error) {
 		raw = osv.DefaultURL
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return nil, errBadOSVURL
 	}
 	switch {

@@ -487,6 +487,9 @@ func TestNewOSVClientReadsSEALIFTOSVURL(t *testing.T) {
 		{"other scheme", "ftp://osv.example.internal", "", true},
 		{"no host", "https://", "", true},
 		{"a query", "https://osv.example.internal/?a=b", "", true},
+		{"an empty query", "https://osv.example.internal/?", "", true},
+		{"a fragment", "https://osv.example.internal/#x", "", true},
+		{"an empty fragment", "https://osv.example.internal/#", "", true},
 		{"userinfo", "https://osvuser:s3cretTOKEN@osv.example.internal", "", true},
 		{"userinfo on loopback", "http://osvuser:s3cretTOKEN@127.0.0.1:8124", "", true},
 	}

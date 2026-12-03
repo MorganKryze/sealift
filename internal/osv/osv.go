@@ -54,7 +54,18 @@ type Entry struct {
 // to another scheme or host.
 type Client struct {
 	URL  string
-	HTTP *http.Client // defaults to http.DefaultClient
+	HTTP *http.Client // defaults to a client whose calls end after a minute
+}
+
+// defaultHTTP keeps a stalled OSV from holding a step past its own bound
+// when the caller gives no client.
+var defaultHTTP = &http.Client{Timeout: time.Minute}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return defaultHTTP
 }
 
 // Malicious returns the MAL- entries OSV lists for each package, withdrawn
@@ -297,11 +308,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, limit
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := onHost(hc, req.URL).Do(req)
+	resp, err := onHost(c.httpClient(), req.URL).Do(req)
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:

@@ -229,17 +229,28 @@ func TestMaliciousFollowsAtMost10PagesABatch(t *testing.T) {
 	}{
 		{"10 pages", 10, true},
 		{"11 pages", 11, false},
+		{"12 pages", 12, false},
 		{"pages without end", 1000, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var rounds atomic.Int32
+			var rounds, gets atomic.Int32
 			srv := fakeOSV(t, func([]query) string {
 				if int(rounds.Add(1)) < c.pages {
 					return `{"results":[{"vulns":[],"next_page_token":"again"}]}`
 				}
 				return `{"results":[{"vulns":[{"id":"MAL-2024-1"}]}]}`
 			}, map[string]string{"MAL-2024-1": mal2024})
+			counted := srv.Config.Handler
+			srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					gets.Add(1)
+				}
+				counted.ServeHTTP(w, r)
+			})
 			got, err := (&Client{URL: srv.URL}).Malicious(context.Background(), []Package{squaredev}, 1)
+			if !c.ok && gets.Load() != 0 {
+				t.Errorf("OSV got %d entry reads past the page bound, want 0", gets.Load())
+			}
 			if c.ok && (err != nil || len(got[squaredev]) != 1) {
 				t.Errorf("Malicious = %v, %v; want MAL-2024-1 from the 10th page", got, err)
 			}
@@ -281,10 +292,13 @@ func TestMaliciousFailsOnABatchItCannotReadWhole(t *testing.T) {
 		{"a withdrawn text that is not a date", listed, 200, withdrawn(`"soon"`), "withdrawn"},
 		{"a withdrawn number", listed, 200, withdrawn(`1`), "withdrawn"},
 		{"a MAL- id it cannot read", `{"results":[{},{"vulns":[{"id":"MAL-2024-1/../x"}]}]}`, 200, nil, "OSV"},
+		{"a MAL- id with no number", `{"results":[{},{"vulns":[{"id":"MAL-2024-"}]}]}`, 200, nil, "OSV"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			var gets atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
+					gets.Add(1)
 					e, ok := c.entries[strings.TrimPrefix(r.URL.Path, "/v1/vulns/")]
 					if !ok {
 						http.NotFound(w, r)
@@ -303,6 +317,9 @@ func TestMaliciousFailsOnABatchItCannotReadWhole(t *testing.T) {
 			}
 			if err != nil && (!strings.Contains(err.Error(), "OSV") || !strings.Contains(err.Error(), c.says)) {
 				t.Errorf("err = %v, want OSV and %q named", err, c.says)
+			}
+			if strings.HasPrefix(c.name, "a MAL- id") && gets.Load() != 0 {
+				t.Errorf("OSV got %d entry reads for an id it cannot read, want 0", gets.Load())
 			}
 		})
 	}
@@ -338,6 +355,16 @@ func TestMaliciousRefusesARedirectOffOSVsHost(t *testing.T) {
 				t.Errorf("the other host got %d requests, want 0", n)
 			}
 		})
+	}
+}
+
+func TestClientDefaultsToAnHTTPClientWithATimeout(t *testing.T) {
+	if hc := (&Client{}).httpClient(); hc == http.DefaultClient || hc.Timeout <= 0 {
+		t.Errorf("a Client with no HTTP client sends through %+v, want one with a timeout", hc)
+	}
+	own := &http.Client{}
+	if hc := (&Client{HTTP: own}).httpClient(); hc != own {
+		t.Error("a Client with its own HTTP client does not send through it")
 	}
 }
 
