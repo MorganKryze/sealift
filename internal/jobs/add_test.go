@@ -2445,32 +2445,46 @@ func TestAddStopsItsAnalysisWhenOSVDoesNotAnswer(t *testing.T) {
 }
 
 func TestAddCannotBeSealedWhenOSVListsAPackageOnlyItsAnalysisReads(t *testing.T) {
-	f, p := reactShop(t)
-	f.pnpm.trees["zod@3.23.8"] = []string{"tiny@2.0.0"}
-	listed := fakeMalware(t, map[string]string{"zod@3.23.8": "MAL-2026-9"}, nil, nil)
-	target, err := url.Parse(listed.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	// The pre-check asks about the named zod alone and finds OSV silent;
-	// the analysis asks about zod and its hidden tiny together.
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			body, _ := io.ReadAll(r.Body)
-			if !bytes.Contains(body, []byte("tiny")) {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
+	for _, c := range []struct {
+		name     string
+		packages []Pin
+		listed   string
+	}{
+		{"the named package", zod(), "zod@3.23.8"},
+		// Each package resolves on its own, so the listed tiny sits in the
+		// tree of the second package alone, by order and by name.
+		{"a package only the second tree holds", []Pin{{"ansi-styles", "6.2.1"}, {"zod", "3.23.8"}}, "tiny@2.0.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, p := reactShop(t)
+			f.pnpm.trees["zod@3.23.8"] = []string{"tiny@2.0.0"}
+			listed := fakeMalware(t, map[string]string{c.listed: "MAL-2026-9"}, nil, nil)
+			target, err := url.Parse(listed.URL)
+			if err != nil {
+				t.Fatal(err)
 			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(front.Close)
-	f.svc.SetOSV(&osv.Client{URL: front.URL})
-	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
-	if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, "zod@3.23.8") || !strings.Contains(info.Failure.Message, "MAL-2026-9") {
-		t.Errorf("analysis = %s %+v, want failed naming zod@3.23.8 and MAL-2026-9", info.State, info.Failure)
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			// The pre-check asks about the named packages alone and finds
+			// OSV silent; the analysis asks about them and the hidden tiny
+			// together.
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					body, _ := io.ReadAll(r.Body)
+					if !bytes.Contains(body, []byte("tiny")) {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			f.svc.SetOSV(&osv.Client{URL: front.URL})
+			_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: c.packages})
+			if info.State != store.Failed || info.Failure == nil || !strings.Contains(info.Failure.Message, c.listed) || !strings.Contains(info.Failure.Message, "MAL-2026-9") {
+				t.Errorf("analysis = %s %+v, want failed naming %s and MAL-2026-9", info.State, info.Failure, c.listed)
+			}
+		})
 	}
 }
 
