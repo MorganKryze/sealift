@@ -274,6 +274,20 @@ func TestPipReadSignalsRecordsRolesNotReadWhenTheIndexServesNone(t *testing.T) {
 	}
 }
 
+func TestPipReadSignalsRecordsTheUploadTimeNotReadWhenThePageGivesNone(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": {{version: "0.9"}, {version: "1.0"}, {version: "2.0"}}})
+	index.roles["demo"] = ownership("Owner alice")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := pipSignalled(r, "demo")
+	if s == nil || !slices.Equal(s.NotRead, []string{"upload time of 2.0"}) || s.Published != "" || len(s.Signals) != 0 {
+		t.Errorf("demo = %+v, want its upload time not read, no date and no signal", s)
+	}
+}
+
 func TestPipReadSignalsNamesProvenanceGoneWhenTheReleaseBeforeHadAPEP740Provenance(t *testing.T) {
 	st, project := pipSignalStore(t)
 	rels := oldRels("0.9", "1.0", "2.0")
@@ -441,6 +455,17 @@ func TestLookupReadsTheSignalsOfThePipVersionALookupTakes(t *testing.T) {
 	}
 	if got.CheckedAt == "" || slices.IndexFunc(got.Signals, func(s PackageSignal) bool { return s.Kind == NewPackage }) < 0 {
 		t.Errorf("signals = %+v, checked %q; want New package, a project of one release, and the read time", got.Signals, got.CheckedAt)
+	}
+}
+
+func TestLookupLeavesThePipFactsNotAvailableWhenTheIndexServesNoRoles(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}}
+	svc, _ := newLookupService(t, nil, index)
+	svc.Review = policy.DefaultReview()
+	svc.SetOSV(quietOSV(t))
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
 	}
 }
 
