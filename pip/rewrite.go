@@ -175,8 +175,8 @@ func rewriteFile(f File, moves map[string]Move) (Rewritten, error) {
 	for i, s := range spans {
 		c := &r.Changes[i]
 		after := out[bounds[i][0]:bounds[i][1]]
-		if !readsBack(after, Normalize(c.Name), c.To, plans[i][len(plans[i])-1].hashes) {
-			return r, fmt.Errorf("%s:%d: the rewritten pin of %s does not read back as %s==%s", f.Name, c.Line, c.Name, c.Name, c.To)
+		if reason := readsBack(after, Normalize(c.Name), c.To, plans[i][len(plans[i])-1].hashes); reason != "" {
+			return r, fmt.Errorf("%s:%d: the rewritten pin of %s %s", f.Name, c.Line, c.Name, reason)
 		}
 		c.Before = splitLines(body[s.start():s.end()])
 		c.After = splitLines(after)
@@ -367,21 +367,27 @@ func boundedSeparator(sep string) string {
 	return " "
 }
 
-// readsBack checks that a rewritten span parses as one pin with the version
-// and hashes it was given.
-func readsBack(span, key, version string, hashes []string) bool {
+// readsBack says why a rewritten span would not parse, within the parser's
+// line bound, as one pin with the version and hashes it was given.
+func readsBack(span, key, version string, hashes []string) string {
 	var pins []Pin
 	for _, l := range logicalLines(physicalLines(span)) {
 		if l.text == "" {
 			continue
 		}
+		if l.raw > MaxLineBytes {
+			return fmt.Sprintf("would be longer than %d bytes", MaxLineBytes)
+		}
 		p, reason := parseRequirement(l.text)
 		if reason != "" {
-			return false
+			return "does not parse: " + reason
 		}
 		pins = append(pins, p)
 	}
-	return len(pins) == 1 && pins[0].Key == key && pins[0].Version == version && slices.Equal(pins[0].Hashes, hashes)
+	if len(pins) != 1 || pins[0].Key != key || pins[0].Version != version || !slices.Equal(pins[0].Hashes, hashes) {
+		return fmt.Sprintf("does not read back as %s==%s", key, version)
+	}
+	return ""
 }
 
 func splitLines(s string) []string {

@@ -71,7 +71,7 @@ func TestParseFilesRefusals(t *testing.T) {
 		{"include with two names", one("-r a.txt b.txt\n"), "r.txt", 1, "one file name"},
 		{"include cycle", cycle, "b.txt", 2, "include cycle"},
 		{"too many files", many, "f32.txt", 0, "at most 32 files"},
-		{"long line", one("x==1.0\n" + long + "\n"), "r.txt", 2, "line is longer than 16384 bytes"},
+		{"long line", one("x==1.0\n" + long + "\n"), "r.txt", 2, "line is longer than 65536 bytes"},
 		{"big file", one(strings.Repeat("#\n", MaxFileBytes/2+1)), "r.txt", 0, "file is larger than 1048576 bytes"},
 		{"many lines", one(strings.Repeat("\n", MaxLines+1)), "r.txt", 0, "more than 10000 lines"},
 		{"not utf-8", one("x==1.0\n\xff\n"), "r.txt", 0, "not valid UTF-8"},

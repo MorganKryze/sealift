@@ -418,6 +418,54 @@ func TestRewriteWritesAtMost300HashesPerPin(t *testing.T) {
 	}
 }
 
+func TestRewriteReadsBackItsOwnRewriteAt300HashesPerPin(t *testing.T) {
+	hashes := make([]string, 300)
+	for i := range hashes {
+		hashes[i] = fmt.Sprintf("%064x", i)
+	}
+	tests := []struct{ name, data string }{
+		{"one per line", "requests==2.31.0 \\\n    " + opt('3') + "\n"},
+		{"one per line after a CRLF", "requests==2.31.0 \\\r\n    " + opt('3') + "\r\n"},
+		{"a separator at its bound", "requests==2.31.0 \\\n" + strings.Repeat(" ", 21) + opt('3') + "\n"},
+		{"on the pin's line", "requests==2.31.0 " + opt('3') + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := rewriteOne(t, File{Name: "r.txt", Data: []byte(tt.data)}, map[string]Move{
+				"requests": {Version: "2.32.3", Hashes: hashes},
+			})
+			set, probs := ParseFiles([]File{{Name: "r.txt", Data: got.Text}})
+			if len(probs) > 0 {
+				t.Fatalf("the rewritten file does not parse: %+v", probs)
+			}
+			if len(set.Requirements) != 1 || set.Requirements[0].Version != "2.32.3" || !reflect.DeepEqual(set.Requirements[0].Hashes, hashes) {
+				t.Fatalf("pins = %+v", set.Requirements)
+			}
+		})
+	}
+}
+
+func TestRewriteRefusesAPinPastTheParsersLineBoundNamingIt(t *testing.T) {
+	spaces := MaxLineBytes - 20000
+	if spaces <= 0 {
+		t.Fatalf("a line of %d bytes cannot hold 300 hashes", MaxLineBytes)
+	}
+	hashes := make([]string, 300)
+	for i := range hashes {
+		hashes[i] = fmt.Sprintf("%064x", i)
+	}
+	data := []byte("requests==2.31.0" + strings.Repeat(" ", spaces) + opt('3') + "\n")
+	got, err := Rewrite([]File{{Name: "r.txt", Data: data}}, map[string]Move{"requests": {Version: "2.32.3", Hashes: hashes}})
+	if err == nil {
+		t.Fatalf("no error, got %d bytes", len(got[0].Text))
+	}
+	for _, w := range []string{"r.txt:1", "requests", fmt.Sprint(MaxLineBytes)} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("error %q lacks %q", err, w)
+		}
+	}
+}
+
 // The most pins the parser takes, each with a hash and each moved, 100 of
 // them to a release of 300 files: about 3.5 MiB written, under the 4 MiB the
 // archive's manifest keeps for rewritten files.

@@ -15,7 +15,7 @@ const (
 	MaxFiles     = 32
 	MaxFileBytes = 1 << 20
 	MaxLines     = 10000
-	MaxLineBytes = 16 << 10
+	MaxLineBytes = 64 << 10 // 300 --hash options, one per line, take 25,200 bytes
 	MaxPins      = 5000
 
 	maxIncludeDepth = 8
