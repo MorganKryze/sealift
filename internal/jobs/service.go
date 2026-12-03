@@ -277,6 +277,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 		Pnpm:     s.pnpm,
 		Trivy:    s.trivy,
 		Registry: s.reg,
+		OSV:      s.osv,
 		Project:  project,
 		Settings: settings,
 		Review:   s.Review,

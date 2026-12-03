@@ -937,10 +937,117 @@ export interface components {
             families?: components["schemas"]["Family"][];
             /** @description The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
             without?: components["schemas"]["MissingDependency"][];
+            /** @description Each package an update brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a version the update brings, withdrawn entries left out, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
             };
+        };
+        /** @description A package an update brings, with the signals read on it. */
+        Signalled: {
+            name: string;
+            version: string;
+            /** @description Absent when a direct dependency does not pull it in itself. */
+            direct?: boolean;
+            /** @description The shortest path of names from a direct dependency to the package that pulls this one in, first in name order on a tie. Absent for a direct dependency. */
+            path?: string[];
+            /** @description The version's publication, RFC 3339 in UTC. */
+            published?: string;
+            /** @description The UTC days of the earlier versions, oldest first, the newest 500. */
+            dates?: string[];
+            signals: components["schemas"]["PackageSignal"][];
+            /** @description Facts the registry did not answer, which raised no signal. Absent when every fact was read. */
+            notRead?: string[];
+        };
+        /** @description One signal, with the day it was read, its source and its raw facts. */
+        PackageSignal: {
+            /** @enum {string} */
+            kind: "new-publisher" | "provenance-gone" | "look-alike" | "new-package" | "install-script";
+            /** @description The UTC day the facts were read. */
+            seen: string;
+            source: components["schemas"]["SignalSource"];
+            facts: components["schemas"]["SignalFacts"];
+        };
+        SignalSource: {
+            /** @description registry, popular or project. */
+            kind: string;
+            host?: string;
+            /** @description The popular list's version, its date and the sha256 of its file. */
+            list?: string;
+            project?: string;
+            crossing?: string;
+        };
+        /** @description The raw facts of a signal; each kind sets its own fields, the others are absent. */
+        SignalFacts: {
+            publisher?: string;
+            published?: string;
+            earlier?: components["schemas"]["PublisherRun"][];
+            earlierCount?: number;
+            attested?: boolean;
+            repository?: string;
+            before?: components["schemas"]["AttestedVersion"];
+            like?: string;
+            rule?: string;
+            edits?: number;
+            /** @description The popular name's rank on npm's list. */
+            rank?: number;
+            /**
+             * Format: int64
+             * @description The popular name's download count over period, on PyPI's list only.
+             */
+            downloads?: number;
+            period?: string;
+            created?: string;
+            versions?: number;
+            script?: string;
+            command?: string;
+            previous?: string;
+            notRead?: string[];
+        };
+        /** @description Consecutive earlier versions by one publisher. */
+        PublisherRun: {
+            from: string;
+            to: string;
+            count: number;
+            firstDate: string;
+            lastDate: string;
+            publisher: string;
+            repository?: string;
+            workflow?: string;
+        };
+        /** @description What the attestation of the version before said, as the registry served it. */
+        AttestedVersion: {
+            version: string;
+            published?: string;
+            repository?: string;
+            workflow?: string;
+            ref?: string;
+            builtBy?: string;
+            statement?: string;
+            /** Format: int64 */
+            logIndex?: number;
+        };
+        /** @description An entry of OSV's malicious-packages list naming a version. */
+        MaliciousEntry: {
+            name: string;
+            version: string;
+            id: string;
+            published?: string;
+            modified: string;
+            summary?: string;
+        };
+        /** @description When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them. */
+        SignalsChecked: {
+            day: string;
+            registry: string;
+            osv: string;
+            lists: string[];
+            /** @description Signalled packages found beyond the 10,000 kept. Absent when none. */
+            count?: number;
         };
         /** @description What one CVE does, as the Trivy report words it, cleaned and bounded. Each field is absent when the report does not give it. */
         Advisory: {

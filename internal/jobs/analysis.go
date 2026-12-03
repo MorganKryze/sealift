@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -27,6 +28,7 @@ type Analysis struct {
 	Pnpm     runner.Pnpm
 	Trivy    runner.Trivy
 	Registry *npm.Client
+	OSV      *osv.Client // nil leaves an update's signals unread
 	Project  store.Project
 	Settings store.Settings
 	Review   policy.Review
@@ -54,6 +56,12 @@ type Result struct {
 	Advisories   map[string]Advisory `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Add          *AddResult          `json:"add,omitempty"`        // an add's; absent for an update and before adds
 	Without      []MissingDependency `json:"without,omitempty"`    // the dependencies left out; absent when none, and before sealift could leave one out
+	// The signals of the packages an update brings, the MAL- entries OSV
+	// lists for them, and when and against what they were read; absent
+	// when not read, and before sealift read them.
+	Signals        []Signalled     `json:"signals,omitempty"`
+	Malicious      []Malicious     `json:"malicious,omitempty"`
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -276,6 +284,8 @@ type run struct {
 	// missing is what the registry lacks, once the project's resolve
 	// failed on it.
 	missing *Missing
+	// malicious holds OSV's entries by name@version, once read.
+	malicious map[string][]Malicious
 }
 
 // warn records msg as one of the result's warnings, cleaned as a failure
@@ -466,6 +476,10 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 
 	combinedIndex, err := r.stepScanCandidates(outcomes)
 	if err != nil {
+		return err
+	}
+
+	if err := r.stepReadSignals(projectPkgs, outcomes); err != nil {
 		return err
 	}
 

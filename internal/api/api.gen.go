@@ -134,6 +134,33 @@ func (e LookupPublisherState) Valid() bool {
 	}
 }
 
+// Defines values for PackageSignalKind.
+const (
+	InstallScript  PackageSignalKind = "install-script"
+	LookAlike      PackageSignalKind = "look-alike"
+	NewPackage     PackageSignalKind = "new-package"
+	NewPublisher   PackageSignalKind = "new-publisher"
+	ProvenanceGone PackageSignalKind = "provenance-gone"
+)
+
+// Valid indicates whether the value is a known member of the PackageSignalKind enum.
+func (e PackageSignalKind) Valid() bool {
+	switch e {
+	case InstallScript:
+		return true
+	case LookAlike:
+		return true
+	case NewPackage:
+		return true
+	case NewPublisher:
+		return true
+	case ProvenanceGone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PipBlockingKind.
 const (
 	PipBlockingKindHashMismatch   PipBlockingKind = "hash-mismatch"
@@ -405,12 +432,33 @@ type AnalysisResult struct {
 	// Families The groups of dependencies whose jumps must move together, sorted by name. Absent from an analysis written before families existed.
 	Families *[]Family `json:"families,omitempty"`
 
+	// Malicious The entries of OSV's malicious-packages list that name a version the update brings, withdrawn entries left out, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
+	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
+
+	// Signals Each package an update brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them.
+	Signals *[]Signalled `json:"signals,omitempty"`
+
+	// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+
 	// Target The system a resolution or an export is prepared for
 	Target   Target   `json:"target"`
 	Warnings []string `json:"warnings"`
 
 	// Without The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out.
 	Without *[]MissingDependency `json:"without,omitempty"`
+}
+
+// AttestedVersion What the attestation of the version before said, as the registry served it.
+type AttestedVersion struct {
+	BuiltBy    *string `json:"builtBy,omitempty"`
+	LogIndex   *int64  `json:"logIndex,omitempty"`
+	Published  *string `json:"published,omitempty"`
+	Ref        *string `json:"ref,omitempty"`
+	Repository *string `json:"repository,omitempty"`
+	Statement  *string `json:"statement,omitempty"`
+	Version    string  `json:"version"`
+	Workflow   *string `json:"workflow,omitempty"`
 }
 
 // Brand The name and the marks the interface shows.
@@ -723,6 +771,16 @@ type LookupTree struct {
 	Total int `json:"total"`
 }
 
+// MaliciousEntry An entry of OSV's malicious-packages list naming a version.
+type MaliciousEntry struct {
+	Id        string  `json:"id"`
+	Modified  string  `json:"modified"`
+	Name      string  `json:"name"`
+	Published *string `json:"published,omitempty"`
+	Summary   *string `json:"summary,omitempty"`
+	Version   string  `json:"version"`
+}
+
 // Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.
 type Missing struct {
 	// Count Every missing dependency found, including those past the 50 listed.
@@ -766,6 +824,20 @@ type MissingPeer struct {
 	// Version The newest accepted version in the range; absent when none is
 	Version *string `json:"version,omitempty"`
 }
+
+// PackageSignal One signal, with the day it was read, its source and its raw facts.
+type PackageSignal struct {
+	// Facts The raw facts of a signal; each kind sets its own fields, the others are absent.
+	Facts SignalFacts       `json:"facts"`
+	Kind  PackageSignalKind `json:"kind"`
+
+	// Seen The UTC day the facts were read.
+	Seen   string       `json:"seen"`
+	Source SignalSource `json:"source"`
+}
+
+// PackageSignalKind defines model for PackageSignal.Kind.
+type PackageSignalKind string
 
 // PeerConflict A peer an added package names that the project holds outside the range it accepts.
 type PeerConflict struct {
@@ -1087,6 +1159,18 @@ type ProjectSummary struct {
 	Target *Target `json:"target,omitempty"`
 }
 
+// PublisherRun Consecutive earlier versions by one publisher.
+type PublisherRun struct {
+	Count      int     `json:"count"`
+	FirstDate  string  `json:"firstDate"`
+	From       string  `json:"from"`
+	LastDate   string  `json:"lastDate"`
+	Publisher  string  `json:"publisher"`
+	Repository *string `json:"repository,omitempty"`
+	To         string  `json:"to"`
+	Workflow   *string `json:"workflow,omitempty"`
+}
+
 // QueueAnalysisRequest The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names.
 type QueueAnalysisRequest struct {
 	Without []string `json:"without"`
@@ -1178,6 +1262,79 @@ type Signal struct {
 	Blocking bool   `json:"blocking"`
 	Evidence string `json:"evidence"`
 	Name     string `json:"name"`
+}
+
+// SignalFacts The raw facts of a signal; each kind sets its own fields, the others are absent.
+type SignalFacts struct {
+	Attested *bool `json:"attested,omitempty"`
+
+	// Before What the attestation of the version before said, as the registry served it.
+	Before  *AttestedVersion `json:"before,omitempty"`
+	Command *string          `json:"command,omitempty"`
+	Created *string          `json:"created,omitempty"`
+
+	// Downloads The popular name's download count over period, on PyPI's list only.
+	Downloads    *int64          `json:"downloads,omitempty"`
+	Earlier      *[]PublisherRun `json:"earlier,omitempty"`
+	EarlierCount *int            `json:"earlierCount,omitempty"`
+	Edits        *int            `json:"edits,omitempty"`
+	Like         *string         `json:"like,omitempty"`
+	NotRead      *[]string       `json:"notRead,omitempty"`
+	Period       *string         `json:"period,omitempty"`
+	Previous     *string         `json:"previous,omitempty"`
+	Published    *string         `json:"published,omitempty"`
+	Publisher    *string         `json:"publisher,omitempty"`
+
+	// Rank The popular name's rank on npm's list.
+	Rank       *int    `json:"rank,omitempty"`
+	Repository *string `json:"repository,omitempty"`
+	Rule       *string `json:"rule,omitempty"`
+	Script     *string `json:"script,omitempty"`
+	Versions   *int    `json:"versions,omitempty"`
+}
+
+// SignalSource defines model for SignalSource.
+type SignalSource struct {
+	Crossing *string `json:"crossing,omitempty"`
+	Host     *string `json:"host,omitempty"`
+
+	// Kind registry, popular or project.
+	Kind string `json:"kind"`
+
+	// List The popular list's version, its date and the sha256 of its file.
+	List    *string `json:"list,omitempty"`
+	Project *string `json:"project,omitempty"`
+}
+
+// Signalled A package an update brings, with the signals read on it.
+type Signalled struct {
+	// Dates The UTC days of the earlier versions, oldest first, the newest 500.
+	Dates *[]string `json:"dates,omitempty"`
+
+	// Direct Absent when a direct dependency does not pull it in itself.
+	Direct *bool  `json:"direct,omitempty"`
+	Name   string `json:"name"`
+
+	// NotRead Facts the registry did not answer, which raised no signal. Absent when every fact was read.
+	NotRead *[]string `json:"notRead,omitempty"`
+
+	// Path The shortest path of names from a direct dependency to the package that pulls this one in, first in name order on a tie. Absent for a direct dependency.
+	Path *[]string `json:"path,omitempty"`
+
+	// Published The version's publication, RFC 3339 in UTC.
+	Published *string         `json:"published,omitempty"`
+	Signals   []PackageSignal `json:"signals"`
+	Version   string          `json:"version"`
+}
+
+// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
+type SignalsChecked struct {
+	// Count Signalled packages found beyond the 10,000 kept. Absent when none.
+	Count    *int     `json:"count,omitempty"`
+	Day      string   `json:"day"`
+	Lists    []string `json:"lists"`
+	Osv      string   `json:"osv"`
+	Registry string   `json:"registry"`
 }
 
 // SignedAdded defines model for SignedAdded.

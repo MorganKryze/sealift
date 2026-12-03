@@ -1,0 +1,643 @@
+package jobs
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/popular"
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/npm"
+)
+
+// SignalKind names one supply-chain signal.
+type SignalKind string
+
+// The five signals, in the order a package's worst signal is ranked.
+const (
+	NewPublisher   SignalKind = "new-publisher"
+	ProvenanceGone SignalKind = "provenance-gone"
+	LookAlike      SignalKind = "look-alike"
+	NewPackage     SignalKind = "new-package"
+	InstallScript  SignalKind = "install-script"
+)
+
+var kindOrder = []SignalKind{NewPublisher, ProvenanceGone, LookAlike, NewPackage, InstallScript}
+
+// sameFoldRule is the look-alike rule a folded name match records.
+const sameFoldRule = "same once - . and _ are ignored"
+
+// Source is where a signal's facts were read.
+type Source struct {
+	Kind     string `json:"kind"` // registry, popular or project
+	Host     string `json:"host,omitempty"`
+	List     string `json:"list,omitempty"` // the popular list's version
+	Project  string `json:"project,omitempty"`
+	Crossing string `json:"crossing,omitempty"` // the crossing's UTC day
+}
+
+// Run is a stretch of consecutive earlier versions with one publisher.
+type Run struct {
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Count      int    `json:"count"`
+	FirstDate  string `json:"firstDate"` // UTC day
+	LastDate   string `json:"lastDate"`  // UTC day
+	Publisher  string `json:"publisher"`
+	Repository string `json:"repository,omitempty"`
+	Workflow   string `json:"workflow,omitempty"`
+}
+
+// Attested is what an earlier version's attestation said.
+type Attested struct {
+	Version    string `json:"version"`
+	Published  string `json:"published,omitempty"` // RFC 3339, UTC
+	Repository string `json:"repository,omitempty"`
+	Workflow   string `json:"workflow,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	BuiltBy    string `json:"builtBy,omitempty"`
+	Statement  string `json:"statement,omitempty"` // sha256 hex of the statement
+	LogIndex   int64  `json:"logIndex,omitempty"`
+}
+
+// Facts are a signal's raw facts: each kind sets its own fields.
+type Facts struct {
+	Publisher    string    `json:"publisher,omitempty"`
+	Published    string    `json:"published,omitempty"` // RFC 3339, UTC
+	Earlier      []Run     `json:"earlier,omitempty"`   // the newest runs, at most maxRuns
+	EarlierCount int       `json:"earlierCount,omitempty"`
+	Attested     *bool     `json:"attested,omitempty"`
+	Repository   string    `json:"repository,omitempty"`
+	Before       *Attested `json:"before,omitempty"`
+	Like         string    `json:"like,omitempty"`
+	Rule         string    `json:"rule,omitempty"`
+	Edits        int       `json:"edits,omitempty"`
+	Rank         int       `json:"rank,omitempty"`      // npm's list: the name's rank
+	Downloads    int64     `json:"downloads,omitempty"` // PyPI's list: the name's count over Period
+	Period       string    `json:"period,omitempty"`
+	Created      string    `json:"created,omitempty"` // RFC 3339, UTC
+	Versions     int       `json:"versions,omitempty"`
+	Script       string    `json:"script,omitempty"`
+	Command      string    `json:"command,omitempty"`
+	Previous     string    `json:"previous,omitempty"`
+	NotRead      []string  `json:"notRead,omitempty"` // facts not read, by name
+}
+
+// PackageSignal is one signal on an entering package.
+type PackageSignal struct {
+	Kind   SignalKind `json:"kind"`
+	Seen   string     `json:"seen"` // UTC day
+	Source Source     `json:"source"`
+	Facts  Facts      `json:"facts"`
+}
+
+// Signalled is an entering package with its signals.
+type Signalled struct {
+	Name      string          `json:"name"`
+	Version   string          `json:"version"`
+	Direct    bool            `json:"direct,omitempty"`
+	Path      []string        `json:"path,omitempty"`      // from a direct dependency to the parent, at most maxPath names
+	Published string          `json:"published,omitempty"` // RFC 3339, UTC
+	Dates     []string        `json:"dates,omitempty"`     // earlier versions' UTC days, the newest maxDates
+	Signals   []PackageSignal `json:"signals"`
+	NotRead   []string        `json:"notRead,omitempty"` // facts not read that raised nothing
+}
+
+// Malicious is one OSV malicious-packages entry naming an entering version.
+type Malicious struct {
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	ID        string `json:"id"`
+	Published string `json:"published,omitempty"` // RFC 3339, UTC
+	Modified  string `json:"modified"`            // RFC 3339, UTC
+	Summary   string `json:"summary,omitempty"`
+}
+
+// SignalsChecked says when and against what the signals were read.
+type SignalsChecked struct {
+	Day      string   `json:"day"` // UTC day
+	Registry string   `json:"registry"`
+	OSV      string   `json:"osv"`
+	Lists    []string `json:"lists"`
+	Count    int      `json:"count,omitempty"` // signalled packages found beyond the maxSignalled kept
+}
+
+// Bounds on what a registry can make an analysis hold.
+const (
+	maxSignalled = 10_000
+	maxRuns      = 20
+	maxDates     = 500
+	maxPath      = 8
+	maxAccount   = 100
+	maxCommand   = 200
+)
+
+// signalReadTimeout bounds the whole read step.
+var signalReadTimeout = 2 * time.Minute
+
+var installScripts = []string{"preinstall", "install", "postinstall"}
+
+// entering returns the name@version keys the trees hold and project does
+// not, sorted.
+func entering(project []npm.LockPackage, trees ...[]npm.LockPackage) []string {
+	held := make(map[string]bool, len(project))
+	for _, p := range project {
+		held[p.Key()] = true
+	}
+	var keys []string
+	for _, tree := range trees {
+		for _, p := range tree {
+			if !held[p.Key()] {
+				keys = append(keys, p.Key())
+			}
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// orderSignalled sorts by signal count, most first, then by the earliest
+// kind each carries, then newest first, then by name and version.
+func orderSignalled(s []Signalled) {
+	worst := func(x Signalled) int {
+		w := len(kindOrder)
+		for _, sig := range x.Signals {
+			w = min(w, slices.Index(kindOrder, sig.Kind))
+		}
+		return w
+	}
+	slices.SortFunc(s, func(a, b Signalled) int {
+		return cmp.Or(
+			cmp.Compare(len(b.Signals), len(a.Signals)),
+			cmp.Compare(worst(a), worst(b)),
+			strings.Compare(b.Published, a.Published),
+			strings.Compare(a.Name, b.Name),
+			strings.Compare(a.Version, b.Version),
+		)
+	})
+}
+
+// keepSignalled keeps the first maxSignalled and counts the rest.
+func keepSignalled(s []Signalled) ([]Signalled, int) {
+	if len(s) <= maxSignalled {
+		return s, 0
+	}
+	return s[:maxSignalled], len(s) - maxSignalled
+}
+
+// stepReadSignals reads, for each package a candidate's tree holds and the
+// project's does not, the registry's facts and OSV's malicious entries. A
+// document or OSV that does not answer stops the step with the cause: a
+// fact not read must never read as no signal. With no OSV client the step
+// does not run, and the result says no signal was checked.
+func (r *run) stepReadSignals(project []npm.LockPackage, outcomes []candidateOutcome) error {
+	if r.a.OSV == nil {
+		return nil
+	}
+	return r.runStep("read-signals", func() error {
+		ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
+			fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
+		defer cancel()
+		err := r.readSignals(ctx, project, outcomes)
+		if ctx.Err() != nil && r.ctx.Err() == nil {
+			return context.Cause(ctx)
+		}
+		return err
+	})
+}
+
+func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcomes []candidateOutcome) error {
+	now := time.Now
+	if r.a.now != nil {
+		now = r.a.now
+	}
+	day := now().UTC().Format(time.DateOnly)
+	list := popular.Of(store.NPM)
+	registryHost := hostOf(r.a.Registry.Registry)
+	osvURL := cmp.Or(r.a.OSV.URL, osv.DefaultURL)
+	checked := &SignalsChecked{Day: day, Registry: registryHost, OSV: hostOf(osvURL), Lists: []string{list.Version()}}
+
+	var trees [][]npm.LockPackage
+	lockOf := map[string][]byte{}
+	for _, o := range outcomes {
+		if o.err != nil {
+			continue
+		}
+		trees = append(trees, o.pkgs)
+		for _, p := range o.pkgs {
+			if _, ok := lockOf[p.Key()]; !ok {
+				lockOf[p.Key()] = o.lock
+			}
+		}
+	}
+	keys := entering(project, trees...)
+	held := map[string][]string{}
+	for _, p := range project {
+		held[p.Name] = append(held[p.Name], p.Version)
+	}
+	parallel := max(r.a.Settings.ResolveParallelism, 1)
+
+	pkgs := make([]osv.Package, len(keys))
+	var names []string
+	for i, k := range keys {
+		name, version, _ := strings.Cut(k[1:], "@")
+		name = k[:1] + name
+		pkgs[i] = osv.Package{Ecosystem: "npm", Name: name, Version: version}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+
+	packuments := make([]npm.Packument, len(names))
+	if err := limited(ctx, len(names), parallel, func(ctx context.Context, i int) error {
+		p, err := r.a.Registry.Packument(ctx, names[i])
+		if err != nil {
+			return fmt.Errorf("read the registry's document of %s: %w", names[i], err)
+		}
+		packuments[i] = p
+		return nil
+	}); err != nil {
+		return err
+	}
+	byName := make(map[string]npm.Packument, len(names))
+	for i, n := range names {
+		byName[n] = packuments[i]
+	}
+
+	listed, err := r.a.OSV.Malicious(ctx, pkgs, parallel)
+	if err != nil {
+		return err
+	}
+	r.malicious = map[string][]Malicious{}
+	for _, p := range pkgs {
+		for _, e := range listed[osv.Package{Ecosystem: "npm", Name: p.Name, Version: p.Version}] {
+			m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary}
+			if !e.Published.IsZero() {
+				m.Published = e.Published.UTC().Format(time.RFC3339)
+			}
+			r.result.Malicious = append(r.result.Malicious, m)
+			r.malicious[p.Name+"@"+p.Version] = append(r.malicious[p.Name+"@"+p.Version], m)
+		}
+	}
+
+	read := signalReader{
+		r: r, day: day, now: now().UTC(), list: list, held: held,
+		registry: Source{Kind: "registry", Host: registryHost},
+	}
+	found := make([]*Signalled, len(pkgs))
+	if err := limited(ctx, len(pkgs), parallel, func(ctx context.Context, i int) error {
+		s, err := read.one(ctx, pkgs[i].Name, pkgs[i].Version, byName[pkgs[i].Name])
+		found[i] = s
+		return err
+	}); err != nil {
+		return err
+	}
+	var all []Signalled
+	for _, s := range found {
+		if s == nil {
+			continue
+		}
+		s.Direct, s.Path = pathOf(lockOf[s.Name+"@"+s.Version], s.Name, s.Version)
+		all = append(all, *s)
+	}
+	orderSignalled(all)
+	r.result.Signals, checked.Count = keepSignalled(all)
+	r.result.SignalsChecked = checked
+	return nil
+}
+
+// limited runs fn for 0 to n-1, at most parallel at once, and returns the
+// first error.
+func limited(ctx context.Context, n, parallel int, fn func(context.Context, int) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for i := range n {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if err := fn(ctx, i); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+type signalReader struct {
+	r        *run
+	day      string
+	now      time.Time
+	list     *popular.List
+	held     map[string][]string // the project's versions by name
+	registry Source
+}
+
+// one reads the signals of name@version from its packument, nil when it
+// raises none and records nothing as not read.
+func (s signalReader) one(ctx context.Context, name, version string, p npm.Packument) (*Signalled, error) {
+	meta, ok := p.Versions[version]
+	if !ok {
+		return nil, fmt.Errorf("the registry's document of %s lists no version %s", name, version)
+	}
+	out := &Signalled{Name: name, Version: version}
+	published, dated := p.Published(version)
+	if dated {
+		out.Published = instant(published)
+	}
+	var earlier []string // versions dated strictly before this one, oldest first
+	if dated {
+		for v := range p.Versions {
+			if at, ok := p.Published(v); ok && !at.IsZero() && at.Before(published) {
+				earlier = append(earlier, v)
+			}
+		}
+		slices.SortFunc(earlier, func(a, b string) int {
+			at, _ := p.Published(a)
+			bt, _ := p.Published(b)
+			return cmp.Or(at.Compare(bt), strings.Compare(a, b))
+		})
+	}
+	for _, v := range earlier[max(len(earlier)-maxDates, 0):] {
+		at, _ := p.Published(v)
+		out.Dates = append(out.Dates, at.UTC().Format(time.DateOnly))
+	}
+	before := s.versionBefore(name, earlier)
+	add := func(kind SignalKind, src Source, f Facts) {
+		out.Signals = append(out.Signals, PackageSignal{Kind: kind, Seen: s.day, Source: src, Facts: f})
+	}
+
+	if pub := cut(meta.NPMUser.Name, maxAccount); pub != "" && len(earlier) > 0 {
+		runs := runsOf(earlier, p)
+		if !slices.ContainsFunc(runs, func(r Run) bool { return r.Publisher == pub }) {
+			add(NewPublisher, s.registry, Facts{Publisher: pub, Published: out.Published,
+				Earlier: runs[max(len(runs)-maxRuns, 0):], EarlierCount: len(runs)})
+		}
+	}
+
+	if before != "" {
+		if err := s.provenance(ctx, name, version, meta, before, p, add, out); err != nil {
+			return nil, err
+		}
+	}
+
+	isNew, created := s.isNew(p)
+	{
+		f := popular.Fold(store.NPM, name)
+		var others []string
+		for n := range s.held {
+			if n != name && popular.Fold(store.NPM, n) == f {
+				others = append(others, n)
+			}
+		}
+		slices.Sort(others)
+		switch {
+		case len(others) > 0:
+			add(LookAlike, Source{Kind: "project", Project: s.r.a.Project.Name}, Facts{Like: others[0], Rule: sameFoldRule})
+		default:
+			if like, ok := s.list.SameFold(name); ok {
+				add(LookAlike, s.listSource(), s.standing(Facts{Like: like.Name, Rule: sameFoldRule}, like))
+			} else if like, edits, ok := s.list.Near(name); ok && isNew {
+				add(LookAlike, s.listSource(), s.standing(Facts{Like: like.Name, Edits: edits}, like))
+			}
+		}
+	}
+	if isNew {
+		f := Facts{Versions: len(p.Versions)}
+		if !created.IsZero() {
+			f.Created = instant(created)
+		}
+		add(NewPackage, s.registry, f)
+	}
+
+	if before != "" {
+		prev := p.Versions[before]
+		for _, script := range installScripts {
+			raw, has := meta.Scripts[script]
+			if _, had := prev.Scripts[script]; !has || had {
+				continue
+			}
+			var command string
+			_ = json.Unmarshal(raw, &command)
+			add(InstallScript, s.registry, Facts{Script: script, Command: cut(command, maxCommand), Previous: before})
+		}
+	}
+
+	if len(out.Signals) == 0 && len(out.NotRead) == 0 {
+		return nil, nil
+	}
+	if out.Signals == nil {
+		out.Signals = []PackageSignal{}
+	}
+	return out, nil
+}
+
+// versionBefore is the newest version the project held that the registry
+// dates before this one, else the newest earlier version.
+func (s signalReader) versionBefore(name string, earlier []string) string {
+	for i := len(earlier) - 1; i >= 0; i-- {
+		if slices.Contains(s.held[name], earlier[i]) {
+			return earlier[i]
+		}
+	}
+	if len(earlier) == 0 {
+		return ""
+	}
+	return earlier[len(earlier)-1]
+}
+
+// provenance raises Provenance gone when this version carries no
+// attestation and the one before did, or both do and name different
+// repositories. A statement that does not answer is recorded as not read.
+func (s signalReader) provenance(ctx context.Context, name, version string, meta npm.VersionMeta, before string, p npm.Packument, add func(SignalKind, Source, Facts), out *Signalled) error {
+	prev := p.Versions[before]
+	if !prev.HasProvenance() {
+		return nil
+	}
+	b := &Attested{Version: before}
+	if at, ok := p.Published(before); ok {
+		b.Published = instant(at)
+	}
+	prevAtt, prevErr := s.r.a.Registry.Attestation(ctx, name, before)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if prevErr == nil {
+		b.Repository, b.Workflow, b.Ref, b.BuiltBy = prevAtt.Repository, prevAtt.Workflow, prevAtt.Ref, prevAtt.BuiltBy
+		b.Statement, b.LogIndex = prevAtt.Statement, prevAtt.LogIndex
+	}
+	if !meta.HasProvenance() {
+		f := Facts{Attested: new(bool), Before: b}
+		if prevErr != nil {
+			f.NotRead = []string{"attestation of " + before}
+		}
+		add(ProvenanceGone, s.registry, f)
+		return nil
+	}
+	att, err := s.r.a.Registry.Attestation(ctx, name, version)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if prevErr != nil {
+		out.NotRead = append(out.NotRead, "attestation of "+before)
+	}
+	if err != nil {
+		out.NotRead = append(out.NotRead, "attestation of "+version)
+	}
+	if prevErr != nil || err != nil || att.Repository == prevAtt.Repository {
+		return nil
+	}
+	attested := true
+	add(ProvenanceGone, s.registry, Facts{Attested: &attested, Repository: att.Repository, Before: b})
+	return nil
+}
+
+// isNew applies the policy's new-package rule, 0 turning a half off.
+func (s signalReader) isNew(p npm.Packument) (bool, time.Time) {
+	rule := s.r.a.Review.NewPackage
+	created, ok := p.Created()
+	young := rule.Days > 0 && ok && created.After(s.now.Add(-time.Duration(rule.Days)*24*time.Hour))
+	few := rule.Versions > 0 && len(p.Versions) < rule.Versions
+	if !ok {
+		created = time.Time{}
+	}
+	return young || few, created
+}
+
+func (s signalReader) listSource() Source {
+	return Source{Kind: "popular", List: s.list.Version()}
+}
+
+// standing adds a list name's rank, and its count and period where the
+// list gives counts.
+func (s signalReader) standing(f Facts, n popular.Name) Facts {
+	f.Rank = n.Rank
+	if n.Downloads > 0 {
+		f.Downloads, f.Period = n.Downloads, s.list.Period
+	}
+	return f
+}
+
+// runsOf folds the earlier versions, oldest first, into runs of one
+// publisher.
+func runsOf(earlier []string, p npm.Packument) []Run {
+	var runs []Run
+	for _, v := range earlier {
+		at, _ := p.Published(v)
+		d := at.UTC().Format(time.DateOnly)
+		pub := cut(p.Versions[v].NPMUser.Name, maxAccount)
+		if n := len(runs); n > 0 && runs[n-1].Publisher == pub {
+			runs[n-1].To, runs[n-1].LastDate = v, d
+			runs[n-1].Count++
+			continue
+		}
+		runs = append(runs, Run{From: v, To: v, Count: 1, FirstDate: d, LastDate: d, Publisher: pub})
+	}
+	return runs
+}
+
+// pathOf reads lock, a pnpm 9.0 lockfile, and returns whether name@version
+// is a direct dependency, else the shortest path of names from a direct
+// dependency to its parent, the first in name order on a tie.
+func pathOf(lock []byte, name, version string) (bool, []string) {
+	var raw struct {
+		Importers map[string]struct {
+			Dependencies         map[string]struct{ Version string } `yaml:"dependencies"`
+			OptionalDependencies map[string]struct{ Version string } `yaml:"optionalDependencies"`
+		} `yaml:"importers"`
+		Snapshots map[string]struct {
+			Dependencies         map[string]string `yaml:"dependencies"`
+			OptionalDependencies map[string]string `yaml:"optionalDependencies"`
+		} `yaml:"snapshots"`
+	}
+	if len(lock) == 0 || yaml.Unmarshal(lock, &raw) != nil {
+		return false, nil
+	}
+	bare := func(v string) string { v, _, _ = strings.Cut(v, "("); return v }
+	children := map[string][]string{}
+	for key, s := range raw.Snapshots {
+		k := bare(key)
+		for _, deps := range []map[string]string{s.Dependencies, s.OptionalDependencies} {
+			for n, v := range deps {
+				children[k] = append(children[k], n+"@"+bare(v))
+			}
+		}
+	}
+	type node struct {
+		key  string
+		path []string
+	}
+	var queue []node
+	for _, imp := range raw.Importers {
+		for _, deps := range []map[string]struct{ Version string }{imp.Dependencies, imp.OptionalDependencies} {
+			for n, v := range deps {
+				queue = append(queue, node{key: n + "@" + bare(v.Version)})
+			}
+		}
+	}
+	want := name + "@" + version
+	slices.SortFunc(queue, func(a, b node) int { return strings.Compare(a.key, b.key) })
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if n.key == want {
+			return len(n.path) == 0, n.path
+		}
+		if seen[n.key] {
+			continue
+		}
+		seen[n.key] = true
+		next := slices.Clone(children[n.key])
+		slices.Sort(next)
+		at := strings.LastIndex(n.key, "@")
+		path := append(slices.Clone(n.path), n.key[:at])
+		if len(path) > maxPath {
+			continue
+		}
+		for _, c := range next {
+			queue = append(queue, node{key: c, path: path})
+		}
+	}
+	return false, nil
+}
+
+// instant writes t as an RFC 3339 instant in UTC, to the second.
+func instant(t time.Time) string {
+	return t.UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
+// cut keeps s's printable characters, at most n of them.
+func cut(s string, n int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			continue
+		}
+		if count == n {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
+}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -3733,4 +3734,83 @@ func mustJSONString(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// getStoredAnalysis writes ranking as a done analysis's ranking.json, as
+// the store keeps it, and answers GET on it.
+func getStoredAnalysis(t *testing.T, ranking string) (string, Analysis) {
+	t.Helper()
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "analyses", "20261203T101502Z")
+	for name, body := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan} {
+		if err := os.MkdirAll(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := http.Get(fmt.Sprintf("%s/api/projects/%s/analyses/20261203T101502Z", srv.URL, project.Id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", resp.StatusCode, data)
+	}
+	var got Analysis
+	if err := json.Unmarshal(data, &got); err != nil || got.Result == nil {
+		t.Fatalf("decode: %v, body: %s", err, data)
+	}
+	return string(data), got
+}
+
+const rankingBefore = `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":null,"dependencies":[],"warnings":[]`
+
+func TestGetAnalysisAnswersAnAnalysisWithItsSignals(t *testing.T) {
+	ranking := rankingBefore + `,"signals":[{"name":"tar-fs","version":"3.0.9","path":["puppeteer","@puppeteer/browsers"],"published":"2026-11-02T10:00:00Z","dates":["2026-10-01"],` +
+		`"signals":[{"kind":"new-publisher","seen":"2026-12-03","source":{"kind":"registry","host":"registry.npmjs.org"},"facts":{"publisher":"mallory","published":"2026-11-02T10:00:00Z","earlier":[{"from":"1.0.0","to":"3.0.8","count":40,"firstDate":"2017-01-01","lastDate":"2026-10-01","publisher":"mafintosh"}],"earlierCount":1}},` +
+		`{"kind":"look-alike","seen":"2026-12-03","source":{"kind":"popular","list":"2026-12-03 sha256:ab"},"facts":{"like":"tar","edits":2,"rank":40}}]}],` +
+		`"malicious":[{"name":"tar-fs","version":"3.0.9","id":"MAL-2026-1","published":"2026-11-03T00:00:00Z","modified":"2026-11-04T00:00:00Z","summary":"Malicious code in tar-fs (npm)"}],` +
+		`"signalsChecked":{"day":"2026-12-03","registry":"registry.npmjs.org","osv":"api.osv.dev","lists":["2026-12-03 sha256:ab"]}}`
+	_, got := getStoredAnalysis(t, ranking)
+	r := got.Result
+	if r.Signals == nil || len(*r.Signals) != 1 || r.Malicious == nil || len(*r.Malicious) != 1 || r.SignalsChecked == nil {
+		t.Fatalf("result = %+v, want the signals, the malicious entry and the check", r)
+	}
+	s := (*r.Signals)[0]
+	if s.Name != "tar-fs" || len(s.Signals) != 2 || s.Signals[0].Kind != NewPublisher || *s.Signals[0].Facts.Publisher != "mallory" ||
+		(*s.Signals[0].Facts.Earlier)[0].Count != 40 || *s.Signals[1].Facts.Rank != 40 || (*s.Path)[1] != "@puppeteer/browsers" {
+		t.Errorf("signalled = %+v, want the stored facts carried through", s)
+	}
+	if m := (*r.Malicious)[0]; m.Id != "MAL-2026-1" || r.SignalsChecked.Osv != "api.osv.dev" {
+		t.Errorf("malicious = %+v, checked %+v", m, r.SignalsChecked)
+	}
+}
+
+func TestGetAnalysisReadsA0110AnalysisWithNoSignalsAsBefore(t *testing.T) {
+	body, got := getStoredAnalysis(t, rankingBefore+`}`)
+	if got.Result.Signals != nil || got.Result.Malicious != nil || got.Result.SignalsChecked != nil {
+		t.Errorf("result = %+v, want no signals, malicious or check on an analysis written before them", got.Result)
+	}
+	for _, key := range []string{`"signals"`, `"malicious"`, `"signalsChecked"`} {
+		if strings.Contains(body, key) {
+			t.Errorf("body holds %s, want it absent: %s", key, body)
+		}
+	}
+}
+
+func TestOpenAPIKeepsTheContractsVersion1(t *testing.T) {
+	spec, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^info:\n(?:  .*\n)*?  version: "1"$`).Match(spec) {
+		t.Error(`api/openapi.yaml's info.version is not "1"`)
+	}
 }

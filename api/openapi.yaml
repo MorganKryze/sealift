@@ -1735,6 +1735,29 @@ components:
             out.
           items:
             $ref: "#/components/schemas/MissingDependency"
+        signals:
+          type: array
+          maxItems: 10000
+          description: >-
+            Each package an update brings that carries a signal, worst first:
+            most signals, then the first kind in the order new-publisher,
+            provenance-gone, look-alike, new-package, install-script, then the
+            newest, then name and version. Absent when none was found or the
+            signals were not read, and from an analysis written before
+            sealift read them.
+          items:
+            $ref: "#/components/schemas/Signalled"
+        malicious:
+          type: array
+          description: >-
+            The entries of OSV's malicious-packages list that name a version
+            the update brings, withdrawn entries left out, sorted by name,
+            version and id. Absent when none, and from an analysis written
+            before sealift read them.
+          items:
+            $ref: "#/components/schemas/MaliciousEntry"
+        signalsChecked:
+          $ref: "#/components/schemas/SignalsChecked"
         advisories:
           type: object
           description: >-
@@ -1753,6 +1776,229 @@ components:
         - before
         - dependencies
         - warnings
+    Signalled:
+      type: object
+      description: A package an update brings, with the signals read on it.
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        direct:
+          type: boolean
+          description: Absent when a direct dependency does not pull it in itself.
+        path:
+          type: array
+          maxItems: 8
+          description: >-
+            The shortest path of names from a direct dependency to the package
+            that pulls this one in, first in name order on a tie. Absent for a
+            direct dependency.
+          items:
+            type: string
+        published:
+          type: string
+          description: The version's publication, RFC 3339 in UTC.
+        dates:
+          type: array
+          maxItems: 500
+          description: The UTC days of the earlier versions, oldest first, the newest 500.
+          items:
+            type: string
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/PackageSignal"
+        notRead:
+          type: array
+          description: Facts the registry did not answer, which raised no signal. Absent when every fact was read.
+          items:
+            type: string
+      required:
+        - name
+        - version
+        - signals
+    PackageSignal:
+      type: object
+      description: One signal, with the day it was read, its source and its raw facts.
+      properties:
+        kind:
+          type: string
+          enum: [new-publisher, provenance-gone, look-alike, new-package, install-script]
+        seen:
+          type: string
+          description: The UTC day the facts were read.
+        source:
+          $ref: "#/components/schemas/SignalSource"
+        facts:
+          $ref: "#/components/schemas/SignalFacts"
+      required:
+        - kind
+        - seen
+        - source
+        - facts
+    SignalSource:
+      type: object
+      properties:
+        kind:
+          type: string
+          description: registry, popular or project.
+        host:
+          type: string
+        list:
+          type: string
+          description: The popular list's version, its date and the sha256 of its file.
+        project:
+          type: string
+        crossing:
+          type: string
+      required:
+        - kind
+    SignalFacts:
+      type: object
+      description: The raw facts of a signal; each kind sets its own fields, the others are absent.
+      properties:
+        publisher:
+          type: string
+        published:
+          type: string
+        earlier:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/PublisherRun"
+        earlierCount:
+          type: integer
+        attested:
+          type: boolean
+        repository:
+          type: string
+        before:
+          $ref: "#/components/schemas/AttestedVersion"
+        like:
+          type: string
+        rule:
+          type: string
+        edits:
+          type: integer
+        rank:
+          type: integer
+          description: The popular name's rank on npm's list.
+        downloads:
+          type: integer
+          format: int64
+          description: The popular name's download count over period, on PyPI's list only.
+        period:
+          type: string
+        created:
+          type: string
+        versions:
+          type: integer
+        script:
+          type: string
+        command:
+          type: string
+        previous:
+          type: string
+        notRead:
+          type: array
+          items:
+            type: string
+    PublisherRun:
+      type: object
+      description: Consecutive earlier versions by one publisher.
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        count:
+          type: integer
+        firstDate:
+          type: string
+        lastDate:
+          type: string
+        publisher:
+          type: string
+        repository:
+          type: string
+        workflow:
+          type: string
+      required:
+        - from
+        - to
+        - count
+        - firstDate
+        - lastDate
+        - publisher
+    AttestedVersion:
+      type: object
+      description: What the attestation of the version before said, as the registry served it.
+      properties:
+        version:
+          type: string
+        published:
+          type: string
+        repository:
+          type: string
+        workflow:
+          type: string
+        ref:
+          type: string
+        builtBy:
+          type: string
+        statement:
+          type: string
+        logIndex:
+          type: integer
+          format: int64
+      required:
+        - version
+    MaliciousEntry:
+      type: object
+      description: An entry of OSV's malicious-packages list naming a version.
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        id:
+          type: string
+        published:
+          type: string
+        modified:
+          type: string
+        summary:
+          type: string
+      required:
+        - name
+        - version
+        - id
+        - modified
+    SignalsChecked:
+      type: object
+      description: >-
+        When and against what the signals were read. Absent when they were
+        not read, and from an analysis written before sealift read them.
+      properties:
+        day:
+          type: string
+        registry:
+          type: string
+        osv:
+          type: string
+        lists:
+          type: array
+          items:
+            type: string
+        count:
+          type: integer
+          description: Signalled packages found beyond the 10,000 kept. Absent when none.
+      required:
+        - day
+        - registry
+        - osv
+        - lists
     Advisory:
       type: object
       description: >-
