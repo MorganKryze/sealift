@@ -21,6 +21,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/popular"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/rank"
 )
 
 var signalsNow = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
@@ -633,5 +634,31 @@ snapshots:
 	}
 	if direct, path := pathOf(lock, "puppeteer", "1.0.0"); !direct || path != nil {
 		t.Errorf("pathOf(puppeteer) = %v, %q; want direct", direct, path)
+	}
+}
+
+func TestReadSignalsBlocksACandidateWhoseTreeHoldsAPackageOSVLists(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("evil", old("1.0.0", "alice"), old("2.0.0", "alice"), old("3.0.0", "alice")))
+	r, project := signalRun(reg, fakeMalware(t, map[string]string{"evil@2.0.0": "MAL-2026-7"}, nil, nil).URL)
+	if err := r.stepReadSignals(project, tree("evil@2.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	hits := r.maliciousHits(lockPkgs("left-pad@1.3.0", "evil@2.0.0"))
+	if len(hits) != 1 || hits[0].Signal != rank.Malicious || !hits[0].Signal.Blocking() || !strings.Contains(hits[0].Evidence, "MAL-2026-7") || !strings.Contains(hits[0].Evidence, "evil@2.0.0") {
+		t.Errorf("hits = %+v, want one blocking malicious hit naming the id and the package", hits)
+	}
+	if m := r.result.Malicious; len(m) != 1 || m[0].ID != "MAL-2026-7" || m[0].Published != "2025-01-02T03:04:05Z" {
+		t.Errorf("malicious = %+v, want the entry with its dates", m)
+	}
+}
+
+func TestReadSignalsKeepsACandidateWhoseListedEntryIsWithdrawn(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("evil", old("1.0.0", "alice"), old("2.0.0", "alice"), old("3.0.0", "alice")))
+	r, project := signalRun(reg, fakeMalware(t, map[string]string{"evil@2.0.0": "MAL-2026-7"}, map[string]bool{"MAL-2026-7": true}, nil).URL)
+	if err := r.stepReadSignals(project, tree("evil@2.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	if hits := r.maliciousHits(lockPkgs("evil@2.0.0")); len(hits) != 0 || r.result.Malicious != nil {
+		t.Errorf("hits = %+v, malicious %+v; want none for a withdrawn entry", hits, r.result.Malicious)
 	}
 }

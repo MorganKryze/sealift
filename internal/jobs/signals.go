@@ -18,6 +18,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/popular"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
+	"github.com/MorganKryze/sealift/rank"
 )
 
 // SignalKind names one supply-chain signal.
@@ -314,6 +315,18 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	r.result.Signals, checked.Count = keepSignalled(all)
 	r.result.SignalsChecked = checked
 	return nil
+}
+
+// maliciousHits is one blocking hit for each package of tree that OSV
+// lists, naming the entry and the package.
+func (r *run) maliciousHits(tree []npm.LockPackage) []rank.Hit {
+	var hits []rank.Hit
+	for _, p := range tree {
+		for _, m := range r.malicious[p.Key()] {
+			hits = append(hits, rank.Hit{Signal: rank.Malicious, Evidence: "OSV lists " + p.Key() + " as malicious (" + m.ID + ")"})
+		}
+	}
+	return hits
 }
 
 // limited runs fn for 0 to n-1, at most parallel at once, and returns the

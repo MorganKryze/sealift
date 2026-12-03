@@ -13,7 +13,8 @@ import (
 // Signal names a fact about a candidate version worth the user's attention.
 type Signal string
 
-// Signals. The first four block a candidate from being the best one.
+// Signals. The first four and Malicious block a candidate from being the
+// best one.
 const (
 	TooRecent          Signal = "too-recent"
 	NodeMismatch       Signal = "node-mismatch"
@@ -23,11 +24,12 @@ const (
 	ProvenanceLost     Signal = "provenance-lost"
 	PublisherChanged   Signal = "publisher-changed"
 	MajorJump          Signal = "major-jump"
+	Malicious          Signal = "malicious" // OSV lists a package of the candidate's tree as malicious
 )
 
 // Blocking reports whether the signal keeps a candidate from being the best one.
 func (s Signal) Blocking() bool {
-	return s == TooRecent || s == NodeMismatch || s == Unresolvable || s == Deprecated
+	return s == TooRecent || s == NodeMismatch || s == Unresolvable || s == Deprecated || s == Malicious
 }
 
 // Hit is a signal with the evidence behind it.
