@@ -856,3 +856,18 @@ func TestLookupInAProjectNamesTheProjectsPackageItLooksLike(t *testing.T) {
 		t.Errorf("look-alike = %+v, want react-dom, which the project shop holds, by the same-fold rule", s)
 	}
 }
+
+func TestLookupLeavesTheFactsNotAvailableWhenTheRegistryLeavesAnEarlierVersionUndated(t *testing.T) {
+	// Undated, colin's 1.0.0 may come before mallory's 1.1.0, so New
+	// publisher cannot be read.
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {user: "colin", license: "MIT"},
+		"1.1.0": {time: "2026-02-01T00:00:00Z", user: "mallory", license: "MIT"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	svc.SetOSV(quietOSV(t))
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.1.0"})
+	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+	}
+}

@@ -288,8 +288,9 @@ func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, project *sto
 
 // lookupSignals asks OSV about the version a lookup takes, refusing it
 // when the malicious-packages list names it, then reads its signals from
-// p. A source that does not answer leaves the facts unchecked, with no
-// check time: Analyse stays open, and the add's analysis asks again.
+// p. A source that does not answer, or a fact the read leaves unread,
+// leaves the facts unchecked, with no check time: Analyse stays open, and
+// the add's analysis asks again.
 func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project *store.Project, p npm.Packument, out *Lookup) {
 	s.mu.Lock()
 	client := s.osv
@@ -333,6 +334,11 @@ func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project 
 	found, err := read.one(ctx, out.Name, out.Version, p)
 	if err != nil {
 		logNoAnswer(req, "signals", err)
+		return
+	}
+	// A lookup has no field to name what was not read, and signals read
+	// without it would pass for the whole answer.
+	if found != nil && len(found.NotRead) > 0 {
 		return
 	}
 	out.Signals = []PackageSignal{}
