@@ -254,3 +254,14 @@ describe("HomeArchiveRow", () => {
     expect(within(row).getByRole("link", { name: "Import web-portal-2026-11-20/" })).toBeInTheDocument()
   })
 })
+
+describe("a refused archive's row", () => {
+  it("drops Can be imported and lets the folder and the reason wrap whole", async () => {
+    const reason = "archive sha256 aa1dd5b7c0e94f2a8d36b1c7e05f9a4d2b8c63e1f07a5d94c2b8e6f13a0d7c5b9 differs from the manifest's"
+    renderRow(withLatest("refused"), imp("refused", [attempt("refused", [], {}, reason)]))
+    const shown = await screen.findByText(reason)
+    expect(screen.queryByText("Can be imported")).not.toBeInTheDocument()
+    expect(shown.className).not.toMatch(/line-clamp/)
+    expect(screen.getByText("2026-11-05-reports/").className).not.toMatch(/line-clamp/)
+  })
+})
