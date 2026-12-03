@@ -257,23 +257,30 @@ func TestMaliciousFollowsAtMost10PagesABatch(t *testing.T) {
 // never read as "nothing listed".
 func TestMaliciousFailsOnABatchItCannotReadWhole(t *testing.T) {
 	two := []Package{squaredev, anjelo}
+	listed := `{"results":[{},{"vulns":[{"id":"MAL-2024-1"}]}]}`
+	withdrawn := func(at string) map[string]string {
+		return map[string]string{"MAL-2024-1": strings.Replace(mal2024, `"schema_version"`, `"withdrawn":`+at+`,"schema_version"`, 1)}
+	}
 	for _, c := range []struct {
 		name    string
 		batch   string
 		status  int
 		entries map[string]string
+		says    string
 	}{
-		{"fewer results than packages", `{"results":[{"vulns":[{"id":"MAL-2024-1"}]}]}`, 200, nil},
-		{"more results than packages", `{"results":[{},{},{}]}`, 200, nil},
-		{"no results", `{}`, 200, nil},
-		{"not JSON", `<html>`, 200, nil},
-		{"cut short", `{"results":[{},{"vulns":[`, 200, nil},
-		{"an error status", `{}`, http.StatusServiceUnavailable, nil},
-		{"an entry that does not answer", `{"results":[{},{"vulns":[{"id":"MAL-2024-1"}]}]}`, 200, map[string]string{}},
-		{"an entry with another id", `{"results":[{},{"vulns":[{"id":"MAL-2024-1"}]}]}`, 200, map[string]string{"MAL-2024-1": mal2023}},
-		{"an entry with no modified date", `{"results":[{},{"vulns":[{"id":"MAL-2024-1"}]}]}`, 200,
-			map[string]string{"MAL-2024-1": `{"id":"MAL-2024-1","summary":"s"}`}},
-		{"a MAL- id it cannot read", `{"results":[{},{"vulns":[{"id":"MAL-2024-1/../x"}]}]}`, 200, nil},
+		{"fewer results than packages", `{"results":[{"vulns":[{"id":"MAL-2024-1"}]}]}`, 200, nil, "OSV"},
+		{"more results than packages", `{"results":[{},{},{}]}`, 200, nil, "OSV"},
+		{"no results", `{}`, 200, nil, "OSV"},
+		{"not JSON", `<html>`, 200, nil, "OSV"},
+		{"cut short", `{"results":[{},{"vulns":[`, 200, nil, "OSV"},
+		{"an error status over a whole answer", listed, http.StatusServiceUnavailable, map[string]string{"MAL-2024-1": mal2024}, "503"},
+		{"an entry that does not answer", listed, 200, map[string]string{}, "OSV"},
+		{"an entry with another id", listed, 200, map[string]string{"MAL-2024-1": mal2023}, "OSV"},
+		{"an entry with no modified date", listed, 200,
+			map[string]string{"MAL-2024-1": `{"id":"MAL-2024-1","summary":"s"}`}, "OSV"},
+		{"a withdrawn text that is not a date", listed, 200, withdrawn(`"soon"`), "withdrawn"},
+		{"a withdrawn number", listed, 200, withdrawn(`1`), "withdrawn"},
+		{"a MAL- id it cannot read", `{"results":[{},{"vulns":[{"id":"MAL-2024-1/../x"}]}]}`, 200, nil, "OSV"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -294,8 +301,8 @@ func TestMaliciousFailsOnABatchItCannotReadWhole(t *testing.T) {
 			if err == nil || got != nil {
 				t.Errorf("Malicious = %v, %v; want an error and no answer", got, err)
 			}
-			if err != nil && !strings.Contains(err.Error(), "OSV") {
-				t.Errorf("err = %v, want OSV named", err)
+			if err != nil && (!strings.Contains(err.Error(), "OSV") || !strings.Contains(err.Error(), c.says)) {
+				t.Errorf("err = %v, want OSV and %q named", err, c.says)
 			}
 		})
 	}
