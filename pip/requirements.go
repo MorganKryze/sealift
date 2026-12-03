@@ -15,7 +15,7 @@ const (
 	MaxFiles     = 32
 	MaxFileBytes = 1 << 20
 	MaxLines     = 10000
-	MaxLineBytes = 16 << 10
+	MaxLineBytes = 64 << 10 // 300 --hash options, one per line, take 25,200 bytes
 	MaxPins      = 5000
 
 	maxIncludeDepth = 8
@@ -30,7 +30,6 @@ var (
 	pathStartRE   = regexp.MustCompile(`^(?:[./~]|[^\s=<>!~;\[@]*[/\\])`)
 	leadingNameRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?`)
 	markerCharsRE = regexp.MustCompile(`^[A-Za-z0-9_.<>=!~"' ()-]*$`)
-	hashHexRE     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	userinfoRE    = regexp.MustCompile(`(://)[^/\s@]*@`)
 )
 
@@ -346,32 +345,18 @@ func parseFile(f File, names map[string]bool, probs *problems) *parsedFile {
 		probs.add(f.Name, 0, "", "file is not valid UTF-8")
 		return pf
 	}
-	data := strings.TrimPrefix(string(f.Data), "\xef\xbb\xbf")
-	data = strings.ReplaceAll(data, "\r", "")
-	lines := strings.Split(strings.TrimSuffix(data, "\n"), "\n")
-	if data == "" {
+	data := strings.TrimPrefix(string(f.Data), byteOrderMark)
+	if strings.Trim(data, "\r") == "" {
 		return pf
 	}
+	lines := physicalLines(data)
 	if len(lines) > MaxLines {
 		probs.add(f.Name, 0, "", fmt.Sprintf("file has more than %d lines", MaxLines))
 		return pf
 	}
 
-	for i := 0; i < len(lines); i++ {
-		start := i + 1
-		var joined strings.Builder
-		raw := 0
-		for ; i < len(lines); i++ {
-			raw += len(lines[i])
-			part := strings.TrimRight(commentRE.ReplaceAllString(lines[i], ""), " \t")
-			if cont := strings.HasSuffix(part, `\`); cont && i+1 < len(lines) {
-				joined.WriteString(strings.TrimSuffix(part, `\`))
-				continue
-			}
-			joined.WriteString(strings.TrimSuffix(part, `\`))
-			break
-		}
-		line := strings.TrimSpace(joined.String())
+	for _, l := range logicalLines(lines) {
+		start, line, raw := l.first+1, l.text, l.raw
 		if line == "" {
 			continue
 		}
@@ -392,6 +377,66 @@ func parseFile(f File, names map[string]bool, probs *problems) *parsedFile {
 		pf.pins = append(pf.pins, pin)
 	}
 	return pf
+}
+
+const byteOrderMark = "\xef\xbb\xbf"
+
+// physicalLines splits a file's text, its byte order mark removed, into lines
+// that keep their line ends.
+func physicalLines(text string) []string {
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// logicalLine is one line as pip reads it: physical lines joined where one
+// ends in a backslash, comments removed.
+type logicalLine struct {
+	first, last int    // physical lines, 0-based, inclusive
+	text        string // joined and trimmed
+	raw         int    // bytes of the physical lines, line ends and carriage returns aside
+	parts       []int  // bytes each physical line gives the joined text before trimming
+	lead        int    // bytes trimmed from the joined text's start
+}
+
+// logicalLines is the one reading of physical lines that the parser and the
+// rewrite share, so a pin's span is never read two ways.
+func logicalLines(lines []string) []logicalLine {
+	var out []logicalLine
+	var pieces []string
+	var parts []int // one backing array for every line's parts
+	for i := 0; i < len(lines); i++ {
+		l := logicalLine{first: i}
+		pieces = pieces[:0]
+		for ; i < len(lines); i++ {
+			clean := strings.ReplaceAll(strings.TrimSuffix(lines[i], "\n"), "\r", "")
+			l.raw += len(clean)
+			part := clean
+			if strings.IndexByte(part, '#') >= 0 {
+				part = commentRE.ReplaceAllString(part, "")
+			}
+			part = strings.TrimRight(part, " \t")
+			cont := strings.HasSuffix(part, `\`) && i+1 < len(lines)
+			part = strings.TrimSuffix(part, `\`)
+			pieces = append(pieces, part)
+			parts = append(parts, len(part))
+			if !cont {
+				break
+			}
+		}
+		l.last = i
+		l.parts = parts[len(parts)-len(pieces):]
+		full := pieces[0]
+		if len(pieces) > 1 {
+			full = strings.Join(pieces, "")
+		}
+		l.text = strings.TrimSpace(full)
+		l.lead = len(full) - len(strings.TrimLeftFunc(full, unicode.IsSpace))
+		out = append(out, l)
+	}
+	return out
 }
 
 func parseOption(file string, lineNo int, line string, names map[string]bool, pf *parsedFile, probs *problems) {
@@ -557,7 +602,7 @@ func parseHashes(tokens []string) ([]string, string) {
 		switch {
 		case !strings.EqualFold(algo, "sha256"):
 			return nil, "only sha256 hashes are accepted"
-		case !hashHexRE.MatchString(digest):
+		case !isSHA256Hex(digest):
 			return nil, "a sha256 hash is 64 hexadecimal digits"
 		}
 		digest = strings.ToLower(digest)
@@ -566,6 +611,21 @@ func parseHashes(tokens []string) ([]string, string) {
 		}
 	}
 	return hashes, ""
+}
+
+// isSHA256Hex reports whether s is 64 hexadecimal digits, in either case.
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // cleanText makes a requirements line, or a fragment of one quoted in a
