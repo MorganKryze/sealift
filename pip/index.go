@@ -425,8 +425,9 @@ type Role struct{ Role, User string }
 // without its last "simple" segment. served is false when the answer has
 // no ownership, as an index that mirrors the files only. It refuses an
 // address or a redirect off the index's host, and an answer it cannot read
-// whole is an error, never roles not served. The roles are their current
-// state on the index, sorted by account then role.
+// whole is an error, never roles not served: an ownership with no roles
+// list, or a role with no account or no role name, among them. The roles
+// are their current state on the index, sorted by account then role.
 func (c *Client) Roles(ctx context.Context, name string) (roles []Role, served bool, err error) {
 	if !ValidName(name) {
 		return nil, false, fmt.Errorf("pip: %q is not a project name", name)
@@ -471,12 +472,19 @@ func (c *Client) Roles(ctx context.Context, name string) (roles []Role, served b
 	if err := json.Unmarshal(doc.Ownership, &own); err != nil {
 		return nil, false, fmt.Errorf("pip: the roles of %s cannot be read: %w", norm, err)
 	}
+	if own.Roles == nil {
+		return nil, false, fmt.Errorf("pip: the ownership of %s lists no roles", norm)
+	}
 	if len(own.Roles) > maxRoles {
 		return nil, false, fmt.Errorf("pip: %s lists %d roles, over the bound of %d roles", norm, len(own.Roles), maxRoles)
 	}
 	roles = make([]Role, 0, len(own.Roles))
 	for _, r := range own.Roles {
-		roles = append(roles, Role{Role: printable(r.Role), User: printable(r.User)})
+		role := Role{Role: printable(r.Role), User: printable(r.User)}
+		if role.Role == "" || role.User == "" {
+			return nil, false, fmt.Errorf("pip: %s lists a role with no account or no role name", norm)
+		}
+		roles = append(roles, role)
 	}
 	slices.SortFunc(roles, func(a, b Role) int {
 		if c := strings.Compare(a.User, b.User); c != 0 {

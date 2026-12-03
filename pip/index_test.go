@@ -726,8 +726,9 @@ func TestRolesReadsRolesOnlyOnTheIndexsHost(t *testing.T) {
 }
 
 // TestRolesFailsOnAnAnswerItCannotRead covers the answers that must never
-// read as roles not served: no answer, an error status, a body that is not
-// JSON, an ownership that is not an object.
+// read as roles not served or as no roles: no answer, an error status, a
+// body that is not JSON, an ownership that is not an object or lists no
+// roles, a role with no account or no role.
 func TestRolesFailsOnAnAnswerItCannotRead(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -740,6 +741,12 @@ func TestRolesFailsOnAnAnswerItCannotRead(t *testing.T) {
 		{"not JSON", http.StatusOK, `<html>`, nil},
 		{"an ownership that is not an object", http.StatusOK, `{"ownership":"alice"}`, nil},
 		{"roles that are not a list", http.StatusOK, `{"ownership":{"roles":{"role":"Owner"}}}`, nil},
+		{"an empty ownership", http.StatusOK, `{"ownership":{}}`, nil},
+		{"an ownership with no roles", http.StatusOK, `{"ownership":{"organization":null}}`, nil},
+		{"null roles", http.StatusOK, `{"ownership":{"roles":null}}`, nil},
+		{"a role with no account", http.StatusOK, `{"ownership":{"roles":[{"role":"Owner","user":"Lukasa"},{"role":"Owner"}]}}`, nil},
+		{"a role with no role", http.StatusOK, `{"ownership":{"roles":[{"user":"Lukasa"}]}}`, nil},
+		{"an account of control characters", http.StatusOK, `{"ownership":{"roles":[{"role":"Owner","user":"\u0007\u200b"}]}}`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
