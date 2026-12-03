@@ -19,7 +19,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- The Review of an add no longer reads Ready to seal while the instance prepares its tools. It reads This instance is still preparing its tools, keeps **Seal** disabled, and opens it once the tools are ready, with no reload. [Adding packages](docs/adding.md#seal) describes the wait.
+- Review no longer reads Ready to seal while the instance prepares its tools, for an add, an update or a pip project. It reads This instance is still preparing its tools, names the tools it waits for, keeps **Seal** disabled, and opens it once the tools are ready, with no reload. [Adding packages](docs/adding.md#seal) describes the wait.
 - **Follow their preparation on Home**, on a notice that the tools are not ready, now opens Preparing this instance. It used to land on Home with nothing to follow.
 - A pip export on a server with no package index is refused before its reasons are asked. API callers, and an add's Review through `review-check`, now see `this server is not set up to export pip projects` first. They used to be asked every reason, then refused.
 - An analysis still waiting in the queue when the server restarts is kept. Its Analyse step reads Analysis interrupted, then The server restarted before it started. **Start again** queues it with its request, an add's packages and moves included. It used to vanish from the session. `neverStarted` marks it in the API. [Troubleshooting](docs/troubleshooting.md#an-analysis-shows-analysis-interrupted-after-a-restart) describes it.

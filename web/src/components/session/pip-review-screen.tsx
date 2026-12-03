@@ -1,12 +1,13 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ArrowRight, ArrowUpRight, ChevronDown, CircleAlert, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Plus, Shield } from "lucide-react"
-import { useId, useState, type ReactNode } from "react"
+import { useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
 import { checkReview, queueAnalysis, queueExport, type Analysis, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
+import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { PUBLISHES } from "@/components/session/analysis-screen"
 import { useInstance } from "@/components/ephemeral"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
@@ -19,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
+import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needKey, reasonsFor } from "@/lib/addReview"
 import {
   pipCveTotals,
@@ -173,7 +175,11 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     placeholderData: keepPreviousData,
     staleTime: Infinity,
     enabled: Boolean(result) && analysis.state === "done",
+    // The tools turn ready on their own, so the page asks again until the answer changes.
+    refetchInterval: askWhileToolsMissing,
   })
+  const heading = useRef<HTMLHeadingElement>(null)
+  const toolsWait = useToolsWait(check, heading)
   const answer = check.data
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
   // Seal reads only the answer to the request as it stands.
@@ -194,6 +200,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     onSuccess: (created) => {
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) => (prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev))
       onNavigateStep("export")
+    },
+    // The check answered before the tools went missing: drop it so the page waits with them.
+    onError: (error) => {
+      if (toolsMissing(error)) void queryClient.invalidateQueries({ queryKey: ["review-check", project.id, analysis.id] })
     },
   })
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
@@ -227,7 +237,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
   const things = waiting.noWheel.length + refused.length + waiting.missing.length + missingWaiting.length
   const ready = things === 0
-  const title =
+  const title = toolsWait ? "This instance is still preparing its tools" :
     !answer && (result.without?.length ?? 0) > 0 ? "Checking the review" : ready ? "Ready to seal" : things === 1 ? "One thing needs you" : `${plural(things, "thing", "things")} need you`
   const shownNames = new Map(result.packages.map((pkg) => [pkg.name, pipName(pkg)]))
   const shownOf = (names: string[]) => names.map((name) => shownNames.get(name) ?? name)
@@ -240,7 +250,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     ...(wheelless.length > 0 ? [`${andList(wheelless)} ${wheelless.length === 1 ? "has" : "have"} a wheel for the target`] : []),
     ...(absent.length > 0 ? [`${andList(absent)} ${absent.length === 1 ? "is" : "are"} not in the archive, with a reason`] : []),
   ]
-  const cause =
+  const cause = toolsWait ? "Opens once its tools are ready." :
     waiting.noWheel.length > 0
       ? `Opens once ${blockedCause.join(" and ")}.`
       : refused.length > 0
@@ -295,7 +305,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       <StepBar steps={steps} />
 
       <div className={ready ? "mb-1" : "mb-5"}>
-        <h1 className="text-[28px] font-bold tracking-tight text-ink">{title}</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-[28px] font-bold tracking-tight text-ink outline-none">{title}</h1>
+        {toolsWait ? <ToolsWaitNotice problem={toolsWait.problem} className="mt-3" /> : null}
         {ready ? null : (
         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[15px] text-muted">
           <span data-known-cves className="inline-flex flex-wrap items-center gap-x-1.5">

@@ -6,12 +6,14 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "re
 import { ProblemError } from "@/api/client"
 import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReviewCheck } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
+import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
+import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -22,7 +24,6 @@ const SHOWN = 15
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
 /** How often the page asks the check again while the instance prepares its tools. */
-const TOOLS_WAIT_MS = 5_000
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
@@ -40,11 +41,6 @@ function analysedWhen(createdAt: string, now = new Date()): string {
 function publisherOf(p: AddedPackage): string {
   if (p.publisher.state === "named") return p.publisher.name ?? "Not available"
   return p.publisher.state === "no-attestation" ? "No attestation" : "Not available"
-}
-
-/** Whether the check refused because the instance still prepares its tools. */
-function toolsMissing(error: unknown): error is ProblemError {
-  return error instanceof ProblemError && error.problem?.type === "tools-missing"
 }
 
 interface AddReviewProps {
@@ -86,13 +82,11 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     placeholderData: keepPreviousData,
     staleTime: Infinity,
     // The tools turn ready on their own, so the page asks again until the answer changes.
-    refetchInterval: (q) => (toolsMissing(q.state.error) ? TOOLS_WAIT_MS : false),
+    refetchInterval: askWhileToolsMissing,
   })
   if (check.data && check.data !== lastAnswer) setLastAnswer(check.data)
-  // A re-ask of a request with no answer clears its error while it runs, so the wait holds until an answer or another error.
-  const [toolsWait, setToolsWait] = useState<ProblemError | null>(null)
-  const waiting = check.isError ? (toolsMissing(check.error) ? check.error : null) : check.data && !check.isPlaceholderData ? null : toolsWait
-  if (waiting !== toolsWait) setToolsWait(waiting)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const waiting = useToolsWait(check, heading)
   // A new request that meets the wait has no answer of its own, so the needs and lists stay those of the last one.
   const answer = waiting ? lastAnswer : check.data
   // Seal reads only the answer to the request as it stands.
@@ -165,7 +159,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   return (
     <div className="animate-enter mx-auto flex w-full max-w-240 flex-1 flex-col px-5 py-9">
       <StepBar steps={steps} />
-      <h1 className="text-[28px] font-bold tracking-tight text-ink">{title}</h1>
+      <h1 ref={heading} tabIndex={-1} className="text-[28px] font-bold tracking-tight text-ink outline-none">{title}</h1>
       <p className="mt-1 mb-5 text-[15px] text-muted">
         {`Analysed ${analysedWhen(analysis.createdAt)}`}
         {analysis.trivyDbDate ? (
@@ -175,7 +169,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           </>
         ) : null}
       </p>
-      {waiting ? <ProblemNotice status={waiting.status} problem={waiting.problem} className="mb-5" /> : null}
+      {waiting ? <ToolsWaitNotice problem={waiting.problem} className="mb-5" /> : null}
 
       {refusals.length + groups.length + (answer?.reasonProblems.length ?? 0) > 0 ? (
         <div data-add-needs className="mb-5 flex flex-col gap-4">

@@ -549,3 +549,37 @@ describe("AddReview while the instance prepares its tools", () => {
     expect(await screen.findByRole("link", { name: "Follow their preparation on Home" })).toHaveAttribute("href", "/")
   })
 })
+
+describe("AddReview's tools notice", () => {
+  const preparing = () => new ProblemError(409, { type: "tools-missing", title: "tools not ready", status: 409, detail: "the start has not prepared every tool yet; missing lists what it waits for", missing: ["trivy", "trivy-db"] })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("names what it waits for, never the API's title and detail", async () => {
+    show(reviewOf({ xlsx: false }), () => {
+      throw preparing()
+    })
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Waiting for Trivy and the CVE database.")
+    expect(alert).not.toHaveTextContent(/tools not ready|missing lists/)
+  })
+
+  it("moves the focus to the title when the wait ends under it", async () => {
+    let calls = 0
+    show(reviewOf({ xlsx: false }), (req, result) => {
+      calls += 1
+      if (calls === 1) throw preparing()
+      return usual(req, result)
+    })
+    const link = await screen.findByRole("link", { name: "Follow their preparation on Home" })
+    link.focus()
+    await vi.advanceTimersByTimeAsync(5_000)
+    const title = await screen.findByRole("heading", { level: 1, name: "Ready to seal" })
+    await waitFor(() => expect(title).toHaveFocus())
+  })
+})

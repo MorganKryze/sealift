@@ -56,7 +56,7 @@ export function ProblemNotice({ status, problem, className, children }: ProblemN
 }
 
 // A ready answer stays cached and Home shows the preparation only on a not-ready one, so the click asks the instance again.
-function PreparationLink() {
+export function PreparationLink() {
   const queryClient = useQueryClient()
   return (
     <Link to="/" onClick={() => void queryClient.invalidateQueries({ queryKey: ["instance"] })} className="mt-1 inline-flex min-h-8 items-center font-medium text-accent underline underline-offset-2">
