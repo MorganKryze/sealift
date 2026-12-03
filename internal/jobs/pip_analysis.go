@@ -174,6 +174,9 @@ type pipRun struct {
 	uvBin      string
 	resolved   []runner.Resolved    // with each blocked pin at its version
 	indexFiles map[string]indexPage // by name@version, each page read once
+	// sealed maps each name the last sealed crossing held to its version,
+	// read once by choose-wheels; nil until then.
+	sealed     map[string]string
 	wheels     map[string]PipWheel  // by normalized name
 	yanked     map[string]PipYanked // by normalized name
 	blocking   []PipBlocking        // every package with no wheel the target can install

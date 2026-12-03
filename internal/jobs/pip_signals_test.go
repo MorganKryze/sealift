@@ -154,7 +154,7 @@ func pipSignalRun(t *testing.T, st *store.Store, project store.Project, index *f
 			chosen = append(chosen, runner.Resolved{Name: p.Name, Version: p.Version})
 		}
 	}
-	pages, err := fetchIndexFiles(context.Background(), a.Index, chosen, 2, func(int) {})
+	pages, err := fetchIndexFiles(context.Background(), a.Index, chosen, 2, nil, func(int) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,5 +679,27 @@ func TestPipReadSignalsFailsItsStepWithTheCauseWhenTheResultCannotBeWritten(t *t
 	last := r.steps[len(r.steps)-1]
 	if last.Name != "read-signals" || last.State != string(store.Failed) || !strings.Contains(last.Error, "write the analysis result") {
 		t.Errorf("step = %+v, want read-signals failed naming the result's write", last)
+	}
+}
+
+func TestPipChooseWheelsKeepsOnlyThePagesOfPackagesTheLastSealedCrossingDidNotHold(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("requests", "2.32.3"), sealedPkg("idna", "3.9"))
+	index := newFakeSignalIndex(t, map[string][]pipRel{
+		"requests": oldRels("2.32.1", "2.32.2", "2.32.3"), "idna": oldRels("3.8", "3.9", "3.10"),
+	})
+	a := &PipAnalysis{Store: st, Index: &pip.Client{Index: index.URL + "/simple"}, Project: project, Settings: store.Settings{ResolveParallelism: 2}}
+	r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}}, a: a, createdAt: signalsNow, start: signalsNow}
+	if err := r.stepChooseWheels([]runner.Resolved{{Name: "idna", Version: "3.10"}, {Name: "requests", Version: "2.32.3"}}); err != nil {
+		t.Fatal(err)
+	}
+	if r.indexFiles["idna@3.10"].page == nil {
+		t.Error("idna 3.10's page was dropped, want it kept for the signals read")
+	}
+	if r.indexFiles["requests@2.32.3"].page != nil {
+		t.Error("requests 2.32.3's page was kept, want it dropped: the last sealed crossing held that version")
+	}
+	if _, ok := r.wheels["requests"]; !ok {
+		t.Error("requests has no wheel, want its wheel chosen from the page's files")
 	}
 }

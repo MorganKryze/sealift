@@ -161,7 +161,8 @@ func (r *pipRun) chooseWheels(step string, pkgs []runner.Resolved) ([]wheelChoic
 			unread = append(unread, p)
 		}
 	}
-	fetched, err := fetchIndexFiles(r.ctx, r.a.Index, unread, r.a.Settings.ResolveParallelism, func(done int) {
+	r.readSealed()
+	fetched, err := fetchIndexFiles(r.ctx, r.a.Index, unread, r.a.Settings.ResolveParallelism, r.readsSignalsOf, func(done int) {
 		r.progress(step, done, len(unread))
 	})
 	if err != nil {
@@ -215,10 +216,35 @@ func notOnIndex(p runner.Resolved, host string, unknown bool) wheelChoice {
 	}
 }
 
+// readsSignalsOf is false for a package the last sealed crossing held at
+// this version: read-signals never reads its page, so choose-wheels keeps
+// its files only. A crossing that cannot be read keeps every page, and
+// scan warns of it.
+// The caller reads the crossing first (readSealed): pages are fetched in
+// parallel.
+func (r *pipRun) readsSignalsOf(p runner.Resolved) bool {
+	v, ok := r.sealed[p.Name]
+	return !ok || !pip.SameVersion(v, p.Version)
+}
+
+// readSealed reads, once, the versions the last sealed crossing held.
+func (r *pipRun) readSealed() {
+	if r.sealed != nil {
+		return
+	}
+	r.sealed = map[string]string{}
+	if previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt); err == nil && previous != nil {
+		for _, e := range earlier {
+			r.sealed[e.Name] = e.Version
+		}
+	}
+}
+
 // fetchIndexFiles reads the index's files of each package, parallel pages
-// at a time. A project the index does not know gets no files. It never
-// fetches a file itself, only the pages that list them.
-func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved, parallel int, onDone func(done int)) ([]indexPage, error) {
+// at a time, and keeps the whole page of those keep accepts, every page
+// when keep is nil. A project the index does not know gets no files. It
+// never fetches a file itself, only the pages that list them.
+func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved, parallel int, keep func(runner.Resolved) bool, onDone func(done int)) ([]indexPage, error) {
 	parallel = max(parallel, 1)
 	files := make([]indexPage, len(pkgs))
 	errs := make([]error, len(pkgs))
@@ -233,7 +259,9 @@ func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved,
 			var page indexPage
 			pg, err := c.Page(ctx, p.Name)
 			if err == nil {
-				page.page = pg
+				if keep == nil || keep(p) {
+					page.page = pg
+				}
 				page.files, page.named, err = pg.ReleaseFiles(p.Version)
 			}
 			if errors.Is(err, pip.ErrNotFound) {
