@@ -773,3 +773,24 @@ func TestReadSignalsSaysNothingWhenBothVersionsNameTheSameRepository(t *testing.
 		t.Errorf("signalled = %+v, want nothing for two attestations naming one repository", s)
 	}
 }
+
+func TestReadSignalsComparesTheScriptsWithTheVersionTheProjectHeld(t *testing.T) {
+	script := map[string]string{"postinstall": "node setup.js"}
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice"),
+		ver{v: "1.5.0", at: "2020-01-05T00:00:00Z", by: "alice", scripts: script},
+		ver{v: "2.0.0", at: "2020-01-06T00:00:00Z", by: "alice", scripts: script}))
+	r, project := signalRun(reg, noOSV(t), "pkg@1.0.0")
+	s := signalOf(readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"), InstallScript)
+	if s == nil || s.Facts.Script != "postinstall" || s.Facts.Previous != "1.0.0" {
+		t.Errorf("signal = %+v, want the postinstall compared with 1.0.0, the version the project held", s)
+	}
+}
+
+func TestReadSignalsStopsTheAnalysisWhenTheDocumentListsNoEnteringVersion(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice"), old("2.0.0", "alice")))
+	r, project := signalRun(reg, noOSV(t))
+	err := r.stepReadSignals(project, tree("pkg@3.0.0"))
+	if err == nil || !strings.Contains(err.Error(), "pkg") || !strings.Contains(err.Error(), "3.0.0") || r.result.SignalsChecked != nil {
+		t.Fatalf("err = %v, checked %+v; want the step stopped naming pkg 3.0.0, nothing checked", err, r.result.SignalsChecked)
+	}
+}
