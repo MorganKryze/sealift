@@ -921,12 +921,13 @@ func checkAdd(req AddRequest) error {
 // project, reserves the analysis directory, writes add.json there whole,
 // then queues an analysis of the add as QueueAnalysis queues an update.
 // A project with a job still queued or running answers store.ErrBusy:
-// the add starts from its latest crossing.
-func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, error) {
+// the add starts from its latest crossing. ctx bounds the checks made
+// before anything is written; a caller that leaves queues nothing.
+func (s *Service) QueueAdd(ctx context.Context, req AddRequest) (store.Project, store.AnalysisInfo, error) {
 	if err := checkAdd(req); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
-	if err := s.refuseListed(req); err != nil {
+	if err := s.refuseListed(ctx, req); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
@@ -989,8 +990,8 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 // refuseListed refuses an npm add that names a package, or moves to a
 // version, that OSV's malicious-packages list names. With no client, or
 // when OSV does not answer, the add queues: its analysis asks again and
-// stops there.
-func (s *Service) refuseListed(req AddRequest) error {
+// stops there. A ctx that ends first refuses the add with its cause.
+func (s *Service) refuseListed(ctx context.Context, req AddRequest) error {
 	s.mu.Lock()
 	client := s.osv
 	s.mu.Unlock()
@@ -1001,9 +1002,12 @@ func (s *Service) refuseListed(req AddRequest) error {
 	for _, pin := range slices.Concat(req.Packages, req.Moves) {
 		pkgs = append(pkgs, osv.Package{Ecosystem: "npm", Name: pin.Name, Version: pin.Version})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	asked, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	listed, err := client.Malicious(ctx, pkgs, max(s.store.Settings().ResolveParallelism, 1))
+	listed, err := client.Malicious(asked, pkgs, max(s.store.Settings().ResolveParallelism, 1))
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	if err != nil {
 		slog.Warn("jobs: OSV did not answer for an add; its analysis asks again", "error", err)
 		return nil

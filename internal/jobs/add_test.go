@@ -593,7 +593,7 @@ func TestAddAllowsAPackageAnEarlierAddNeverSealed(t *testing.T) {
 	crossing(t, p, "20260402T100000Z", &Add{Packages: zod()})
 	seal(t, p, "20260402T100000Z", "20260402T100000Z")
 	ended := f.ended()
-	_, info, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	_, info, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
 	if err != nil {
 		t.Fatalf("QueueAdd: %v", err)
 	}
@@ -885,7 +885,7 @@ func TestLookupAnswersALookupsTreeWithinTheLookupsTime(t *testing.T) {
 func queueAdd(t *testing.T, f *treeFixture, req AddRequest) (store.Project, store.AnalysisInfo) {
 	t.Helper()
 	ended := f.ended()
-	p, info, err := f.svc.QueueAdd(req)
+	p, info, err := f.svc.QueueAdd(context.Background(), req)
 	if err != nil {
 		t.Fatalf("QueueAdd: %v", err)
 	}
@@ -975,7 +975,7 @@ func TestQueueAddRefusesAnAddOfMoreThan50PackagesWithItsCause(t *testing.T) {
 	for i := range pins {
 		pins[i] = Pin{Name: "pkg" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Version: "1.0.0"}
 	}
-	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: pins})
+	_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, Packages: pins})
 	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "an add holds at most 50 packages, missing peers included; this one holds 51") {
 		t.Fatalf("err = %v, want the bound named", err)
 	}
@@ -991,7 +991,7 @@ func TestQueueAddRefusesAMalformedPinWithItsRule(t *testing.T) {
 		{"zod", "^3.0.0"}:     "zod: An npm version is exact",
 		{"zod", ""}:           "zod needs an exact version",
 	} {
-		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: []Pin{pin}})
+		_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, Packages: []Pin{pin}})
 		if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), rule) {
 			t.Errorf("QueueAdd(%v) = %v, want %q", pin, err, rule)
 		}
@@ -1001,10 +1001,10 @@ func TestQueueAddRefusesAMalformedPinWithItsRule(t *testing.T) {
 func TestQueueAddAnswersBusyWhileTheProjectIsBusy(t *testing.T) {
 	f, p := reactShop(t)
 	f.pnpm.block = true
-	if _, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()}); err != nil {
+	if _, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()}); err != nil {
 		t.Fatalf("first QueueAdd: %v", err)
 	}
-	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+	_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
 	if !errors.Is(err, store.ErrBusy) {
 		t.Fatalf("err = %v, want store.ErrBusy", err)
 	}
@@ -1139,7 +1139,7 @@ func TestAddLeavesAnUpdatesResultAsA080AnalysisWroteIt(t *testing.T) {
 
 func TestQueueAddRefusesAnNpmAddOfADependencyTheProjectHolds(t *testing.T) {
 	f, p := reactShop(t)
-	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"react", "19.0.0"}, {"zod", "3.23.8"}}})
+	_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"react", "19.0.0"}, {"zod", "3.23.8"}}})
 	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "react is already in the project; an update moves it") {
 		t.Fatalf("err = %v, want react refused as held", err)
 	}
@@ -1150,11 +1150,11 @@ func TestQueueAddRefusesAnNpmAddOfADependencyTheProjectHolds(t *testing.T) {
 
 func TestQueueAddRefusesAMoveOfAPackageTheProjectDoesNotHold(t *testing.T) {
 	f, p := reactShop(t)
-	_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"tiny", "2.0.5"}}})
+	_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod(), Moves: []Pin{{"tiny", "2.0.5"}}})
 	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "tiny is not in the project; an add moves only the project's dependencies") {
 		t.Fatalf("err = %v, want the move of tiny refused", err)
 	}
-	_, _, err = f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}})
+	_, _, err = f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, Packages: zod(), Moves: []Pin{{"react", "19.0.0"}}})
 	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "an add with no project moves no dependency") {
 		t.Fatalf("err = %v, want a move refused with no project", err)
 	}
@@ -1344,7 +1344,7 @@ func TestQueueAddRefusesAMoveThatBreaksARuleWithTheRule(t *testing.T) {
 		{AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}, Moves: []Pin{{"idna", "3.7"}}}, "a pip add moves no dependency"},
 		{AddRequest{Ecosystem: store.NPM, ProjectID: project, Packages: zod()}, fmt.Sprintf("no project %q", cleanText(project, shownProjectID))},
 	} {
-		_, _, err := f.svc.QueueAdd(c.req)
+		_, _, err := f.svc.QueueAdd(context.Background(), c.req)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("QueueAdd(moves %d) = %v, want %q", len(c.req.Moves), err, c.want)
 		}
@@ -1394,7 +1394,7 @@ func TestAddAnalysesAPipAddWithTheEarlierAddsAndWhatItBrings(t *testing.T) {
 	pipCrossing(t, p, "20260401T100000Z", nil, "demo@1.0")
 	pipCrossing(t, p, "20260402T100000Z", &Add{Packages: []Pin{{"idna", "3.7"}}}, "demo@1.0", "idna@3.7")
 
-	_, _, err = f.svc.QueueAdd(AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"idna", "3.8"}}})
+	_, _, err = f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"idna", "3.8"}}})
 	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "idna is already in the project; an update moves it") {
 		t.Fatalf("err = %v, want idna refused as held by the earlier add", err)
 	}
@@ -1756,7 +1756,7 @@ func TestQueueAddWaitsForTheProjectsLockBeforeReadingIt(t *testing.T) {
 	unlock := f.svc.lockProject(p.ID)
 	errs := make(chan error, 1)
 	go func() {
-		_, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
+		_, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
 		errs <- err
 	}()
 	for waiting := false; !waiting; {
@@ -1809,7 +1809,7 @@ func TestQueueAddLeavesNoProjectWhenAnAddOnlyFailsToQueue(t *testing.T) {
 	f, _ := reactShop(t)
 	f.svc.queue.Close()
 	before, _ := f.st.Projects()
-	if _, _, err := f.svc.QueueAdd(AddRequest{Ecosystem: store.NPM, Packages: zod()}); err == nil {
+	if _, _, err := f.svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.NPM, Packages: zod()}); err == nil {
 		t.Fatal("QueueAdd on a closed queue: no error")
 	}
 	if after, _ := f.st.Projects(); len(after) != len(before) {
@@ -2415,7 +2415,7 @@ func TestQueueAddRefusesAnAddThatNamesAPackageOSVLists(t *testing.T) {
 		// The move's version enters the tree as an added package does.
 		{AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: []Pin{{"tiny", "2.0.0"}}, Moves: []Pin{{"react", "19.0.0"}}}, "react@19.0.0", "MAL-2026-10"},
 	} {
-		_, _, err := f.svc.QueueAdd(c.req)
+		_, _, err := f.svc.QueueAdd(context.Background(), c.req)
 		if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), c.pin) || !strings.Contains(err.Error(), c.id) {
 			t.Errorf("QueueAdd(%+v) = %v, want refused naming %s and %s", c.req, err, c.pin, c.id)
 		}
@@ -2531,5 +2531,34 @@ func TestPipAddNeverAsksOSVAboutItsPackagesAsNpm(t *testing.T) {
 	defer mu.Unlock()
 	if slices.ContainsFunc(asked, func(q string) bool { return strings.HasPrefix(q, "npm ") }) {
 		t.Errorf("OSV asked %q, want no npm query for a pip add", asked)
+	}
+}
+
+func TestQueueAddQueuesNothingWhenItsCallerLeavesDuringTheMalwareCheck(t *testing.T) {
+	f, _ := reactShop(t)
+	reached := make(chan struct{}, 1)
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server sees the client leave only once the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(stalled.Close)
+	f.svc.SetOSV(&osv.Client{URL: stalled.URL})
+	before, err := f.st.Projects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-reached; cancel() }()
+	_, _, err = f.svc.QueueAdd(ctx, AddRequest{Ecosystem: store.NPM, Packages: zod()})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("QueueAdd = %v, want the caller's cancel", err)
+	}
+	if after, err := f.st.Projects(); err != nil || len(after) != len(before) {
+		t.Errorf("projects %d, then %d (%v); want no project made for the add", len(before), len(after), err)
 	}
 }
