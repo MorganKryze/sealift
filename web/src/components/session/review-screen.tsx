@@ -1,18 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowRight, ArrowUpRight, ChevronDown, Info, LoaderCircle, Lock, Minus, Pause } from "lucide-react"
 import { useEffect, useId, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
-import { getProjectManifest, queueExport, type Analysis, type DependencyResult, type Project } from "@/api/projects"
+import { checkReview, getProjectManifest, queueExport, type Analysis, type DependencyResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { ReadySummary } from "@/components/session/ready-summary"
-import { ReasonsBlock } from "@/components/session/reasons-block"
-import { DecidePanel, JumpPanel, SeverityCounts, VersionChange, releaseAge } from "@/components/session/review-panels"
+import { MissingRows, ReasonsBlock } from "@/components/session/reasons-block"
+import { AddDecidePanel, DecidePanel, JumpPanel, SeverityCounts, VersionChange, releaseAge } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons, useSelection } from "@/hooks/use-selection"
+import { useSettled } from "@/hooks/use-settled"
+import { needKey, reasonsFor } from "@/lib/addReview"
 import { exportSelection } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
 import { reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
@@ -34,7 +36,10 @@ function andList(items: string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
 }
 
-type Opened = { kind: "decide" | "jump"; name: string }
+type Opened = { kind: "decide" | "jump" | "missing"; name: string }
+
+/** How long the page waits after a change before it asks the check again. */
+const SETTLE_MS = 250
 
 export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreenProps) {
   const queryClient = useQueryClient()
@@ -87,13 +92,32 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     return text.trim() === "" || reasonProblem(text) !== undefined
   })
 
+  // The export's own check answers what a left-out dependency needs; the last answer stays until the
+  // next one comes, so its needs shape the next request.
+  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
+  const missingNeeds = lastNeeds.filter((n) => n.kind === "missing")
+  const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
+  const request: ExportRequest = {
+    selection: toExport,
+    includeProject: false,
+    reasons: [...reasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons],
+  }
+  const asked = JSON.stringify(request)
+  const settled = useSettled(asked, SETTLE_MS)
+  const check = useQuery({
+    queryKey: ["review-check", project.id, analysis.id, settled],
+    queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
+    enabled: Boolean(result),
+  })
+  const answer = check.data
+  if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  // Seal reads only the answer to the request as it stands.
+  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? answer : undefined
+
   const sealMutation = useMutation({
-    mutationFn: () =>
-      queueExport(project.id, analysis.id, {
-        selection: toExport,
-        includeProject: false,
-        reasons: reasonsToSend(needed, reasons.reasons),
-      }),
+    mutationFn: () => queueExport(project.id, analysis.id, request),
     onSuccess: (created) => {
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) =>
         prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev,
@@ -130,8 +154,10 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   // The combined check measured the proposal only; any other selection sums each package's own scan.
   const checkedTogether = !departs && result.after !== undefined
   const after = checkedTogether && result.after ? result.after : afterVectorOf(dependencies, picked)
-  const ready = waiting.length === 0
+  const missingWaiting = missingNeeds.filter((n) => !n.covered).map((n) => n.dependencies[0])
+  const ready = waiting.length === 0 && missingWaiting.length === 0
   const changed = Object.keys(toExport).length
+  const things = waiting.length + missingWaiting.length
 
   const hasCveBand = needed.some((n) => n.kind === "cve-without-fix")
   const hasJumpBand = needed.some((n) => n.kind === "major-jump")
@@ -145,14 +171,33 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
         .find(({ key, d }) => total(rowVectors(key, d, picked(d)).flat()) > 0)
 
   // The server refuses an export that selects no version, so a recorded reason alone leaves nothing to seal.
-  const title = ready ? (changed === 0 ? "Nothing to seal" : "Ready to seal") : waiting.length === 1 ? "One thing needs you" : `${plural(waiting.length, "thing", "things")} need you`
-  const names = waiting.map((n) => n.label)
+  const title =
+    !answer && (result.without?.length ?? 0) > 0
+      ? "Checking the review"
+      : ready
+        ? changed === 0
+          ? "Nothing to seal"
+          : "Ready to seal"
+        : things === 1
+          ? "One thing needs you"
+          : `${plural(things, "thing", "things")} need you`
+  const names = [...missingWaiting, ...waiting.map((n) => n.label)]
   const cause =
     names.length > 0
       ? `Opens once ${andList(names)} ${names.length === 1 ? "has" : "have"} a reason.`
       : changed === 0
         ? "Opens once a package changes version."
-        : undefined
+        : check.isError
+          ? "Opens once the check answers."
+          : !current
+            ? "Checking the review."
+            : current.ready
+              ? undefined
+              : current.reasonProblems.length > 0
+                ? "Opens once each reason reads right."
+                : current.refusals.length > 0
+                  ? current.refusals.join(" ")
+                  : "Opens once the check is ready."
 
   function toggle(key: ReviewGroupKey) {
     setOpen((was) => {
@@ -199,6 +244,8 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
       {ready ? <ReadySummary before={result.before} after={after} checkedTogether={checkedTogether} directDependencies={dependencies.length} /> : null}
 
       <AnalysisWarnings warnings={result.warnings} />
+
+      <MissingRows needs={missingNeeds} without={result.without ?? []} reasons={missingReasons} onDecide={(name) => setOpened({ kind: "missing", name })} />
 
       <ReasonsBlock
         needed={needed}
@@ -266,6 +313,29 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
           }}
         />
       ) : null}
+      {opened?.kind === "missing"
+        ? (() => {
+            const left = result.without?.find((d) => d.name === opened.name)
+            const version = missingNeeds.find((n) => n.dependencies[0] === opened.name)?.version ?? left?.version ?? ""
+            const key = needKey({ kind: "missing", dependencies: [opened.name] })
+            return (
+              <AddDecidePanel
+                name={opened.name}
+                version={version}
+                cves={[]}
+                publisher={{ state: "not-available" }}
+                missing
+                fact={`${opened.name} ${version} is not on ${left?.registry ?? "the registry"}. The archive does not carry it.`}
+                reason={reasons.reasons[key] ?? ""}
+                onClose={() => setOpened(null)}
+                onRecord={(choice) => {
+                  if (choice.carry) reasons.setReason(key, choice.reason)
+                  setOpened(null)
+                }}
+              />
+            )
+          })()
+        : null}
       {opened?.kind === "jump" && openedDependency
         ? (() => {
             const { family, members } = membersOf(openedDependency)

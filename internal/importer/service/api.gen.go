@@ -49,10 +49,11 @@ func (e ArchiveSignature) Valid() bool {
 
 // Defines values for CarriedItemKind.
 const (
-	Cve    CarriedItemKind = "cve"
-	Jump   CarriedItemKind = "jump"
-	Peer   CarriedItemKind = "peer"
-	Yanked CarriedItemKind = "yanked"
+	Cve     CarriedItemKind = "cve"
+	Jump    CarriedItemKind = "jump"
+	Missing CarriedItemKind = "missing"
+	Peer    CarriedItemKind = "peer"
+	Yanked  CarriedItemKind = "yanked"
 )
 
 // Valid indicates whether the value is a known member of the CarriedItemKind enum.
@@ -61,6 +62,8 @@ func (e CarriedItemKind) Valid() bool {
 	case Cve:
 		return true
 	case Jump:
+		return true
+	case Missing:
 		return true
 	case Peer:
 		return true
@@ -383,10 +386,12 @@ type AuditRow struct {
 	Review   AuditReview     `json:"review"`
 }
 
-// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict
+// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
 type CarriedItem struct {
 	// Ids The CVE ids, on a cve item only
-	Ids  *[]string       `json:"ids,omitempty"`
+	Ids *[]string `json:"ids,omitempty"`
+
+	// Kind missing is absent from every record written before sealift recorded it.
 	Kind CarriedItemKind `json:"kind"`
 
 	// Moves The packages a jump moves, on a jump item only
@@ -396,11 +401,11 @@ type CarriedItem struct {
 	Peer   *CarriedPeer `json:"peer,omitempty"`
 	Reason string       `json:"reason"`
 
-	// Subject name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency
+	// Subject name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
 	Subject string `json:"subject"`
 }
 
-// CarriedItemKind defines model for CarriedItem.Kind.
+// CarriedItemKind missing is absent from every record written before sealift recorded it.
 type CarriedItemKind string
 
 // CarriedPeer The peer of a carried peer conflict, its range and the version the project holds
@@ -855,6 +860,18 @@ type ReviewYanked struct {
 	Version     string  `json:"version"`
 }
 
+// SignedMissing A dependency the archive does not carry: its version, the host of the registry or index that did not hold it, and the reason given for leaving it out
+type SignedMissing struct {
+	Dependency string `json:"dependency"`
+	Reason     string `json:"reason"`
+
+	// Registry The registry's or index's host, with its port when it has one
+	Registry string `json:"registry"`
+
+	// Version An exact version, at most 256 bytes
+	Version string `json:"version"`
+}
+
 // SignedReview The lists of the signed review as the import kept it. Count vectors hold critical, high, medium, low and unknown, in that order.
 type SignedReview struct {
 	// Added The packages an add brought, each named one and each hidden one under the package that brings it. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier.
@@ -862,6 +879,9 @@ type SignedReview struct {
 	Jumps []ReviewJump   `json:"jumps"`
 	Kept  []ReviewKept   `json:"kept"`
 	Left  []ReviewCVE    `json:"left"`
+
+	// Missing The dependencies the archive does not carry, each with the host that did not hold it and the reason given for leaving it out. Absent from a review that leaves none out, and from every archive sealed before sealift recorded it.
+	Missing *[]SignedMissing `json:"missing,omitempty"`
 
 	// Peers The peer conflicts an add carries, each with its reason. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier.
 	Peers     *[]ReviewPeer  `json:"peers,omitempty"`

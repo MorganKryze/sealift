@@ -8,19 +8,14 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- The image `ghcr.io/morgankryze/sealift-import` runs `sealift import`, `sealift import-server` and `sealift rollback-list` for the air-gapped side. It holds one binary with no capability on Debian 12 slim, with no Node and no Python, at 153 MB against the exporter's 419 MB on amd64. [Deployment](docs/deployment.md#the-images) describes both images.
-- `sealift rollback-list <import.json>` lists what one import published, what it may have published and what it never uploaded, from the importer. [The runbook](docs/runbook.md#the-rollback-list) runs it in the pod.
+- An analysis that stops on a dependency the registry or the index does not hold names it, its version and the host, such as xlsx 0.20.3 not on registry.npmjs.org. **Analyse without** starts a new analysis that leaves those dependencies out, for 1 to 10 of them and fewer than half of the project's. The stored manifest does not change. [Troubleshooting](docs/troubleshooting.md#a-dependency-is-not-on-registrynpmjsorg) describes it.
+- Review asks a reason for each dependency left out, and the export signs each one with the host that did not hold it and its reason.
+- The import report lists the dependencies an archive does not carry under `Not in this archive`, with the host and the reason, and the audit and its CSV show each one. [Importing](docs/importing.md#an-imports-report) describes it.
 - A refused import's page offers the one action its cause allows. **Retry** shows when this side now trusts another key than the one the attempt checked with, or when the cause was on this side; **Start again** when only the typed sha256 differed; **Import the new archive** when new files wait in the folder. Any other refusal says to carry a new archive into the folder. A refused archive's row on Archives offers `Open import` in place of `Start`. `again` on the import service's imports says which, if any. [Importing](docs/importing.md#what-a-refused-import-offers) lists them.
 
 ### Changed
 
-- The import roles leave `ghcr.io/morgankryze/sealift`, which now runs the collection role only. This is a breaking change for import deployments: they change their image name to `ghcr.io/morgankryze/sealift-import` and nothing else. A deployment that bumps only its tag stops at start with `sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import`. [Deployment](docs/deployment.md#from-090) gives the steps.
-- The chart's default image is `ghcr.io/morgankryze/sealift-import`.
-- The chart's network policy check prints a resolve line, then a connect line, and runs from the importer without Node.
-
-### Removed
-
-- The chart's `files/published.mjs`. `sealift rollback-list` replaces it.
+- A pip pin the index does not hold reads `Not on <host>`, such as `Not on pypi.org`.
 
 ### Fixed
 
@@ -32,6 +27,23 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - The collection server sends the import service's `Content-Security-Policy`, `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` on every answer, so its pages load scripts, styles, images and fonts from their own origin only and no other site can frame them. The page carries one style nonce per response, and no cache may keep it. [Deployment](docs/deployment.md#reverse-proxy) says what a proxy in front must leave alone.
+
+## [0.10.0] - 2026-12-02
+
+### Added
+
+- The image `ghcr.io/morgankryze/sealift-import` runs `sealift import`, `sealift import-server` and `sealift rollback-list` for the air-gapped side. It holds one binary with no capability on Debian 12 slim, with no Node and no Python, at 153 MB against the exporter's 419 MB on amd64. [Deployment](docs/deployment.md#the-images) describes both images.
+- `sealift rollback-list <import.json>` lists what one import published, what it may have published and what it never uploaded, from the importer. [The runbook](docs/runbook.md#the-rollback-list) runs it in the pod.
+
+### Changed
+
+- The import roles leave `ghcr.io/morgankryze/sealift`, which now runs the collection role only. This is a breaking change for import deployments: they change their image name to `ghcr.io/morgankryze/sealift-import` and nothing else. A deployment that bumps only its tag stops at start with `sealift: this image runs the collection role; sealift import-server runs from ghcr.io/morgankryze/sealift-import`. [Deployment](docs/deployment.md#from-090) gives the steps.
+- The chart's default image is `ghcr.io/morgankryze/sealift-import`.
+- The chart's network policy check prints a resolve line, then a connect line, and runs from the importer without Node.
+
+### Removed
+
+- The chart's `files/published.mjs`. `sealift rollback-list` replaces it.
 
 ## [0.9.0] - 2026-12-01
 
@@ -376,7 +388,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/MorganKryze/sealift/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/MorganKryze/sealift/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MorganKryze/sealift/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/MorganKryze/sealift/compare/v0.6.2...v0.7.0

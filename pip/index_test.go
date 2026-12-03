@@ -612,3 +612,34 @@ func TestReleasesSkipsAMalformedFileAndKeepsTheOthers(t *testing.T) {
 		t.Fatalf("releases = %v, want %q", versions, want)
 	}
 }
+
+func TestReleaseFilesTellsAVersionTheIndexNamesFromOneItDoesNot(t *testing.T) {
+	file := fmt.Sprintf(`{"filename":"demo-1.0.0-py3-none-any.whl","url":"http://h/1","hashes":{"sha256":%q}}`, sha)
+	listed := `{"meta":{"api-version":"1.1"},"name":"demo","files":[` + file + `],"versions":["1.0.0","2.0"]}`
+	other := func(name string) string {
+		return fmt.Sprintf(`{"filename":%q,"url":"http://h/2","hashes":{"sha256":%q}}`, name, sha)
+	}
+	cases := []struct {
+		name, body, version string
+		files               int
+		named               bool
+	}{
+		{"a version with a file", page(file), "1.0", 1, true},
+		{"a version the versions list names with no file", listed, "2.0.0", 0, true},
+		{"a version the versions list does not name", listed, "3.0.0", 0, false},
+		{"a version no file names on a page with no versions list", page(file), "2.0.0", 0, false},
+		{"a version only an egg names", page(other("demo-2.0.0-py2.7.egg")), "2.0", 0, true},
+		{"a version only a bzip2 tarball names", page(other("demo-2.0.0.tar.bz2")), "2.0.0", 0, true},
+		{"a version only a tgz names", page(other("Demo-2.0.0.tgz")), "2.0.0", 0, true},
+		{"another project's tgz", page(other("demo-extra-2.0.0.tgz")), "2.0.0", 0, false},
+		{"a tgz of another version", page(other("demo-2.0.0rc1.tgz")), "2.0.0", 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			files, named, err := serve(t, 200, jsonType, c.body).ReleaseFiles(context.Background(), "demo", c.version)
+			if err != nil || len(files) != c.files || named != c.named {
+				t.Errorf("ReleaseFiles = %d files, named %v (%v), want %d, named %v", len(files), named, err, c.files, c.named)
+			}
+		})
+	}
+}

@@ -1607,3 +1607,112 @@ func TestAddAsksAReasonForACVEOnAPackageOnlyTheCombinedResolvePlaces(t *testing.
 		t.Errorf("left = %+v, want %+v", got.Left, want)
 	}
 }
+
+// withoutResult is fixableResult with two dependencies the registry did
+// not hold left out of the analysis, recorded out of order.
+func withoutResult() Result {
+	r := fixableResult()
+	r.Without = []MissingDependency{
+		{Name: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Direct: true},
+		{Name: "@corp/ui", Version: "2.0.0", Registry: "registry.npmjs.org", Unknown: true, Direct: true},
+	}
+	return r
+}
+
+func missingReason(text string, deps ...string) Reason {
+	return Reason{Kind: MissingReason, Dependencies: deps, Text: text}
+}
+
+func TestCheckReasonsAsksOneReasonPerLeftOutDependency(t *testing.T) {
+	r := withoutResult()
+	for _, tc := range []struct {
+		name      string
+		selection map[string][]string
+	}{
+		{"a selection inside the lines", map[string][]string{"express": {"4.20.0"}}},
+		{"a selection that takes every dependency", map[string][]string{
+			"esbuild": {"0.18.2"}, "express": {"4.20.0"}, "html-minifier": {"4.0.1"}, "react": {"18.3.1"}, "react-dom": {"18.3.1"},
+		}},
+		{"a selection that takes nothing", map[string][]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := checkOf(r, request(tc.selection), askReasons())
+			want := []ReasonNeed{
+				{Kind: MissingReason, Dependencies: []string{"@corp/ui"}, Version: "2.0.0"},
+				{Kind: MissingReason, Dependencies: []string{"xlsx"}, Version: "0.20.3"},
+			}
+			if !reflect.DeepEqual(c.Needs, want) {
+				t.Errorf("needs = %+v, want %+v", c.Needs, want)
+			}
+			assertProblems(t, c.problems, []string{
+				"@corp/ui 2.0.0 is not on registry.npmjs.org and needs a reason",
+				"xlsx 0.20.3 is not on registry.npmjs.org and needs a reason",
+			})
+
+			c = checkOf(r, request(tc.selection, missingReason("Carried apart.", "xlsx"), missingReason("It crosses next week.", "@corp/ui")), askReasons())
+			if len(c.Needs) != 2 || !c.Needs[0].Covered || !c.Needs[1].Covered || !c.Ready() {
+				t.Errorf("needs = %+v, problems = %q, want both covered and the export ready", c.Needs, c.problems)
+			}
+		})
+	}
+	if c := checkOf(fixableResult(), request(map[string][]string{"express": {"4.20.0"}}), askReasons()); len(c.Needs) != 0 || !c.Ready() {
+		t.Errorf("an analysis that leaves nothing out asks %+v", c.Needs)
+	}
+}
+
+func TestCheckReasonsRefusesAnExportWhoseLeftOutDependencyHasNoReason(t *testing.T) {
+	got := CheckReasons(withoutResult(), request(map[string][]string{"express": {"4.20.0"}}, missingReason("Carried apart.", "xlsx")), askReasons())
+	assertProblems(t, got, []string{"@corp/ui 2.0.0 is not on registry.npmjs.org and needs a reason"})
+	// No policy key refuses a left-out dependency: refuse everywhere still
+	// asks its reason.
+	refuse := policy.Review{MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, PeerMismatch: policy.Refuse, Yanked: policy.Refuse}
+	got = CheckReasons(withoutResult(), request(map[string][]string{"express": {"4.20.0"}}, missingReason("Carried apart.", "xlsx"), missingReason("Later.", "@corp/ui")), refuse)
+	assertProblems(t, got, nil)
+}
+
+func TestCheckReasonsRefusesAMissingReasonThatCoversNothing(t *testing.T) {
+	both := []Reason{missingReason("Carried apart.", "xlsx"), missingReason("It crosses next week.", "@corp/ui")}
+	for _, tc := range []struct {
+		name    string
+		result  Result
+		reasons []Reason
+		want    []string
+	}{
+		{"a dependency the analysis holds", withoutResult(), append(slices.Clone(both), missingReason("In case.", "express")),
+			[]string{"reason 3 (missing) covers nothing the selection takes"}},
+		{"a second reason for one dependency", withoutResult(), append(slices.Clone(both), missingReason("Again.", "xlsx")),
+			[]string{"reason 3 (missing) covers nothing the selection takes"}},
+		{"two dependencies in one reason", withoutResult(), []Reason{missingReason("Both later.", "xlsx", "@corp/ui")}, []string{
+			"@corp/ui 2.0.0 is not on registry.npmjs.org and needs a reason",
+			"xlsx 0.20.3 is not on registry.npmjs.org and needs a reason",
+			"reason 1 (missing) names 2 dependencies, and a missing reason covers one",
+		}},
+		{"a name the analysis never met", withoutResult(), append(slices.Clone(both), missingReason("In case.", "evil\u202ename")),
+			[]string{"reason 3 (missing) names a dependency the analysis does not hold"}},
+		{"an analysis that leaves nothing out", fixableResult(), []Reason{missingReason("In case.", "xlsx")},
+			[]string{"reason 1 (missing) names a dependency the analysis does not hold"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertProblems(t, CheckReasons(tc.result, request(map[string][]string{"express": {"4.20.0"}}, tc.reasons...), askReasons()), tc.want)
+		})
+	}
+}
+
+func TestReviewOfSignsEachLeftOutDependencyWithItsRegistryAndReason(t *testing.T) {
+	r := withoutResult()
+	req := request(map[string][]string{"express": {"4.20.0"}}, missingReason("  It crosses next week. ", "@corp/ui"), missingReason("Carried apart.", "xlsx"))
+	want := []archive.ReviewMissing{
+		{Dependency: "@corp/ui", Version: "2.0.0", Registry: "registry.npmjs.org", Reason: "It crosses next week."},
+		{Dependency: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Reason: "Carried apart."},
+	}
+	review := ReviewOf(r, req, nil)
+	if !reflect.DeepEqual(review.Missing, want) {
+		t.Errorf("review.missing = %+v, want %+v", review.Missing, want)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+	if review := ReviewOf(fixableResult(), request(map[string][]string{"express": {"4.20.0"}}), nil); review.Missing != nil {
+		t.Errorf("an analysis that leaves nothing out signs %+v", review.Missing)
+	}
+}

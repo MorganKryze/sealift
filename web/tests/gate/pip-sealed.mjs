@@ -117,11 +117,29 @@ const answer = (page, project) => page.route((url) => url.pathname === `/api/pro
 const projectWith = (pipResult, exports = [], name = ID) => ({ id: ID, name, ecosystem: "pip", pipTarget: TARGET, analyses: [analysis(pipResult)], exports })
 const stored = (page, reasons) => page.addInitScript(([key, value]) => sessionStorage.setItem(key, JSON.stringify(value)), [`sealift:reasons:${AT}`, reasons])
 
+// The review-check route as the export's own check answers the set under the instance's rules, which ask a
+// reason for each major jump: the server holds no such project, so the page's check is answered here.
+const checked = (made) => (page) =>
+  page.route((url) => url.pathname === `/api/projects/${ID}/analyses/${AT}/review-check`, (route) => {
+    const sent = route.request().postDataJSON().reasons ?? []
+    const jumps = made.packages.filter((pkg) => pkg.previous?.majorJump)
+    const needs = jumps.map((pkg) => ({
+      kind: "major-jump",
+      dependencies: [pkg.name],
+      version: pkg.version,
+      from: pkg.previous.version,
+      covered: sent.some((r) => r.kind === "major-jump" && r.dependencies[0] === pkg.name && r.text.trim() !== ""),
+    }))
+    const moves = jumps.map((pkg) => ({ name: pkg.name, from: pkg.previous.version, to: pkg.version, jump: true }))
+    return route.fulfill({ json: { ready: needs.every((n) => n.covered), needs, refusals: [], reasonProblems: [], signed: { added: [], moves, peers: [] } } })
+  })
+
 const ready = (made, reasons, name) => async (page) => {
   await answer(page, projectWith(made, [], name))
+  await checked(made)(page)
   if (reasons) await stored(page, reasons)
 }
-// Seal answered as internal/api answers a set under a refuse rule.
+// Seal answered as internal/api answers a set under a refuse rule, as when the rule changes after the check answered ready.
 const refused = async (page) => {
   await ready(billing(), BILLING_REASONS)(page)
   await page.route(

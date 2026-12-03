@@ -944,3 +944,172 @@ func TestKeepsAHiddenPackageWhoseViaNamesADependencyTheReviewMoves(t *testing.T)
 		})
 	}
 }
+
+// missingDoc is a review that names two dependencies the archive does not
+// carry, with names and versions valid in npm and pip alike.
+func missingDoc() map[string]any {
+	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+	review["missing"] = []any{
+		map[string]any{"dependency": "xlsx", "version": "0.20.3", "registry": "registry.npmjs.org", "reason": "The vendor ships it as a tarball we carry apart."},
+		map[string]any{"dependency": "zod", "version": "3.23.8", "registry": "nexus.example.org:8443", "reason": "It crosses next week."},
+	}
+	return review
+}
+
+var wantMissing = []ReviewMissing{
+	{Dependency: "xlsx", Version: "0.20.3", Registry: "registry.npmjs.org", Reason: "The vendor ships it as a tarball we carry apart."},
+	{Dependency: "zod", Version: "3.23.8", Registry: "nexus.example.org:8443", Reason: "It crosses next week."},
+}
+
+func TestKeepsTheReviewOfAManifestWhoseReviewCarriesLeftOutDependencies(t *testing.T) {
+	for eco, got := range parseBoth(t, missingDoc()) {
+		if got.review == nil || got.problem != "" {
+			t.Errorf("%s: the review was kept out: %q", eco, got.problem)
+		}
+	}
+}
+
+func TestReadsTheLeftOutDependenciesAReviewCarries(t *testing.T) {
+	for eco, got := range parseBoth(t, missingDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		if !reflect.DeepEqual(got.review.Missing, wantMissing) {
+			t.Errorf("%s: missing = %+v, want %+v", eco, got.review.Missing, wantMissing)
+		}
+	}
+	r := wantReview("react-dom", "18.3.1", "19.1.0")
+	r.Missing = wantMissing
+	for _, eco := range []Ecosystem{NPM, Pip} {
+		if err := CheckReview(*r, eco); err != nil {
+			t.Errorf("CheckReview(%s) refused the left-out dependencies the import keeps: %v", eco, err)
+		}
+	}
+}
+
+// keptOut runs each edit on missingDoc through both readers and wants the
+// review kept out with the problem named for that ecosystem, or kept when
+// the problem is empty. No problem repeats the planted "owned".
+func keptOut(t *testing.T, tests []struct {
+	name    string
+	edit    func(review map[string]any)
+	problem map[string]string
+}) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := missingDoc()
+			tt.edit(review)
+			for eco, got := range parseBoth(t, review) {
+				want := tt.problem[eco]
+				if (want == "") != (got.review != nil) || got.problem != want {
+					t.Errorf("%s: review kept = %v, problem = %q, want %q", eco, got.review != nil, got.problem, want)
+				}
+				if strings.Contains(got.problem, "owned") {
+					t.Errorf("%s: problem %q repeats the value", eco, got.problem)
+				}
+			}
+		})
+	}
+}
+
+func both(problem string) map[string]string { return map[string]string{"npm": problem, "pip": problem} }
+
+func TestKeepsOutAReviewWhoseLeftOutHostIsNotAHostName(t *testing.T) {
+	notHost := both("review.missing[0].registry is not a host name with an optional port")
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"a path", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "registry.npmjs.org/owned" }, notHost},
+		{"user information", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "owned:secret@registry.npmjs.org" }, notHost},
+		{"a space", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "owned host" }, notHost},
+		{"a control character", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "owned\x1b[31m.org" }, notHost},
+		{"a bidirectional override", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "owned\u202e.org" }, notHost},
+		{"no host", func(r map[string]any) { delete(entryOf(r, "missing", 1), "registry") }, both("review.missing[1].registry is missing")},
+		{"262 bytes", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "owned" + strings.Repeat("a", 257) },
+			both("review.missing[0].registry is longer than 261 bytes")},
+		{"an address with a port", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = "[::1]:4873" }, both("")},
+		{"261 bytes", func(r map[string]any) { entryOf(r, "missing", 0)["registry"] = strings.Repeat("a", 253) + ".org:443" }, both("")},
+	})
+}
+
+func TestKeepsOutALeftOutVersionTheEcosystemRefuses(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"a range", func(r map[string]any) { entryOf(r, "missing", 0)["version"] = ">=0.20-owned" }, both("review.missing[0].version is not an exact version")},
+		{"no version", func(r map[string]any) { delete(entryOf(r, "missing", 1), "version") }, both("review.missing[1].version is missing")},
+		{"a version npm refuses and pip takes", func(r map[string]any) { entryOf(r, "missing", 1)["version"] = "3.23" },
+			map[string]string{"npm": "review.missing[1].version is not an exact version", "pip": ""}},
+		{"a scoped name pip refuses", func(r map[string]any) { entryOf(r, "missing", 0)["dependency"] = "@sheetjs/xlsx" },
+			map[string]string{"npm": "", "pip": "review.missing[0].dependency is not a valid package name"}},
+		{"a bad name", func(r map[string]any) { entryOf(r, "missing", 0)["dependency"] = "../owned" }, both("review.missing[0].dependency is not a valid package name")},
+		{"a list of the wrong type", func(r map[string]any) { r["missing"] = "owned" }, both("review.missing has the wrong type")},
+	})
+}
+
+func TestKeepsOutALeftOutReasonPastItsBoundOrWithAControlCharacter(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"301 characters", func(r map[string]any) { entryOf(r, "missing", 0)["reason"] = "owned" + strings.Repeat("a", 296) },
+			both("review.missing[0].reason is longer than 300 characters")},
+		{"a control character", func(r map[string]any) { entryOf(r, "missing", 1)["reason"] = "owned\x1b[31m" },
+			both("review.missing[1].reason holds a control, line-separating, bidirectional or format character")},
+		{"a line separator", func(r map[string]any) { entryOf(r, "missing", 0)["reason"] = "owned second line" },
+			both("review.missing[0].reason holds a control, line-separating, bidirectional or format character")},
+		{"no reason", func(r map[string]any) { delete(entryOf(r, "missing", 1), "reason") }, both("review.missing[1].reason is empty")},
+		{"300 characters", func(r map[string]any) { entryOf(r, "missing", 0)["reason"] = strings.Repeat("é", 300) }, both("")},
+	})
+}
+
+// The list's bound holds within the manifest's own cap, and the reader
+// stops on it in bounded time.
+func TestHoldsAtMost100000LeftOutEntries(t *testing.T) {
+	doc := manifestDoc()
+	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+	review["missing"] = repeated(map[string]any{"dependency": "a", "version": "1.0.0", "registry": "h", "reason": "r"}, maxReviewEntries+1)
+	doc["review"] = review
+	data := encode(t, doc)
+	if len(data) > MaxManifestSize {
+		t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
+	}
+	start := time.Now()
+	m, err := ParseManifest(data)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("reading 100,001 left-out dependencies took %v, want under 10s", took)
+	}
+	if err != nil {
+		t.Fatalf("ParseManifest refused the manifest: %v", err)
+	}
+	if want := "review.missing holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
+		t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
+	}
+	review["missing"] = repeated(map[string]any{"dependency": "a", "version": "1.0.0", "registry": "h", "reason": "r"}, maxReviewEntries)
+	if m, err = ParseManifest(encode(t, doc)); err != nil || m.Review == nil || len(m.Review.Missing) != maxReviewEntries {
+		t.Errorf("a list of 100,000 was kept out: %q (%v)", m.ReviewProblem, err)
+	}
+}
+
+func TestReadsAReviewWithoutTheListAsBefore(t *testing.T) {
+	for eco, got := range parseBoth(t, reviewDoc("express", "4.17.1", "5.1.0")) {
+		if want := wantReview("express", "4.17.1", "5.1.0"); got.review == nil || !reflect.DeepEqual(got.review, want) {
+			t.Errorf("%s: review = %+v (%q), want %+v", eco, got.review, got.problem, want)
+		}
+	}
+	for _, r := range []*Review{wantReview("express", "4.17.1", "5.1.0"), {Missing: []ReviewMissing{}}} {
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `"missing"`) {
+			t.Errorf("review = %s, holds a missing key", data)
+		}
+	}
+}

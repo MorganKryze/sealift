@@ -9,7 +9,8 @@
 // With UI_CAPTURES set to a folder, each page is saved there once checked, as
 // <role>-<route slug>-<width>-<theme>.png, for a reader to compare with the drawn screens.
 // Each module of tests/gate/ may export `routes`, `states`, `sessions` and `answers`, appended to UI's
-// lists below, so the states of one screen live in their own file.
+// lists below, so the states of one screen live in their own file, and `seed`, which seed.mjs calls with
+// the data directory before the collection server starts.
 
 // GET /api/instance as the collection server answered it on an empty volume, with its stand-in upstream
 // answering 404 to everything: Trivy, pnpm and uv failed once and wait for their next try. Captured once

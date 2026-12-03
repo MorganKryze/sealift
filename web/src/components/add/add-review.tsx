@@ -11,6 +11,7 @@ import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
+import { useSettled } from "@/hooks/use-settled"
 import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -44,16 +45,6 @@ function publisherOf(p: AddedPackage): string {
 /** Whether the check refused because the instance still prepares its tools. */
 function toolsMissing(error: unknown): error is ProblemError {
   return error instanceof ProblemError && error.problem?.type === "tools-missing"
-}
-
-/** value once it has stayed the same for ms. */
-function useSettled<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return settled
 }
 
 interface AddReviewProps {

@@ -25,10 +25,11 @@ const maxKeptReview = 2 * archive.MaxManifestSize
 
 // The kinds of a carried item.
 const (
-	carriedCVE    = "cve"
-	carriedJump   = "jump"
-	carriedYanked = "yanked"
-	carriedPeer   = "peer"
+	carriedCVE     = "cve"
+	carriedJump    = "jump"
+	carriedYanked  = "yanked"
+	carriedPeer    = "peer"
+	carriedMissing = "missing"
 )
 
 // Kept is what an import kept of the signed review, at the first attempt
@@ -41,11 +42,12 @@ type Kept struct {
 	Carried []Carried `json:"carried"`
 }
 
-// Carried is one thing the review carries with a reason: the CVEs of one
-// dependency and version, a jump, a yanked release, or a peer conflict an
-// add carries, whose Peer names the peer.
+// Carried is one thing the review carries with a reason: a dependency the
+// archive does not carry, the CVEs of one dependency and version, a jump,
+// a yanked release, or a peer conflict an add carries, whose Peer names
+// the peer.
 type Carried struct {
-	Kind    string       `json:"kind"` // cve, jump, yanked or peer
+	Kind    string       `json:"kind"` // missing, cve, jump, yanked or peer
 	Subject string       `json:"subject"`
 	IDs     []string     `json:"ids,omitempty"`
 	Moves   int          `json:"moves,omitempty"`
@@ -153,13 +155,19 @@ func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 	return &r, nil
 }
 
-// carriedOf lists what r carries with a reason, in the review's order: the
-// CVEs of each dependency and version under one reason, each jump with the
-// number of packages it moves, each yanked release, each peer conflict.
+// carriedOf lists what r carries with a reason: each dependency the
+// archive does not carry, then, in the review's order, the CVEs of each
+// dependency and version under one reason, each jump with the number of
+// packages it moves, each yanked release, each peer conflict.
 func carriedOf(r *archive.Review) []Carried {
 	out := []Carried{}
 	if r == nil {
 		return out
+	}
+	// A dependency the archive lacks comes first: an audit row keeps its
+	// first items only, and a build fails on this one before any other.
+	for _, m := range r.Missing {
+		out = append(out, Carried{Kind: carriedMissing, Subject: m.Dependency + "@" + m.Version, Reason: m.Reason})
 	}
 	type cveKey struct{ subject, reason string }
 	at := map[cveKey]int{}

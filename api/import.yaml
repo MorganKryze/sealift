@@ -1149,6 +1149,15 @@ components:
             sealift 0.8.0 or earlier.
           items:
             $ref: "#/components/schemas/ReviewPeer"
+        missing:
+          type: array
+          description: >
+            The dependencies the archive does not carry, each with the host
+            that did not hold it and the reason given for leaving it out.
+            Absent from a review that leaves none out, and from every archive
+            sealed before sealift recorded it.
+          items:
+            $ref: "#/components/schemas/SignedMissing"
       required:
         - updates
         - kept
@@ -1282,6 +1291,28 @@ components:
       required:
         - name
         - version
+    SignedMissing:
+      type: object
+      description: >
+        A dependency the archive does not carry: its version, the host of the
+        registry or index that did not hold it, and the reason given for
+        leaving it out
+      properties:
+        dependency:
+          type: string
+        version:
+          type: string
+          description: An exact version, at most 256 bytes
+        registry:
+          type: string
+          description: The registry's or index's host, with its port when it has one
+        reason:
+          type: string
+      required:
+        - dependency
+        - version
+        - registry
+        - reason
     ReviewPeer:
       type: object
       description: >
@@ -1408,18 +1439,20 @@ components:
         - state
     CarriedItem:
       type: object
-      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, or a peer conflict
+      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
       properties:
         kind:
           type: string
+          description: missing is absent from every record written before sealift recorded it.
           enum:
             - cve
             - jump
             - yanked
             - peer
+            - missing
         subject:
           type: string
-          description: name@version for a CVE, a yanked release or a peer conflict; a jump's family, else its one dependency
+          description: name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
         ids:
           type: array
           description: The CVE ids, on a cve item only

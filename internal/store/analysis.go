@@ -40,6 +40,7 @@ type AnalysisInfo struct {
 	Result       json.RawMessage
 	PipResult    json.RawMessage
 	Add          json.RawMessage // add.json for an add; nil for an update and for every analysis before adds
+	Without      json.RawMessage // without.json; nil when nothing is left out
 	TrivyVersion string
 	TrivyDBDate  time.Time
 	PnpmVersion  string
@@ -54,6 +55,9 @@ type AnalysisInfo struct {
 type StepFailure struct {
 	Step    string
 	Message string
+	// Missing is status.json's missing as raw JSON, empty before sealift
+	// recorded it. A string keeps the failure comparable.
+	Missing string
 }
 
 // analysisStatus is the subset of status.json this package reads back.
@@ -68,6 +72,7 @@ type analysisStatus struct {
 	UvVersion    string            `json:"uvVersion"`
 	Steps        []analysisStepRow `json:"steps"`
 	NeverStarted bool              `json:"neverStarted"`
+	Missing      json.RawMessage   `json:"missing"`
 }
 
 // analysisStepRow is the subset of internal/jobs' stepRecord this package
@@ -155,8 +160,8 @@ func (s *Store) jobInfos(projectID, kind string) ([]AnalysisInfo, error) {
 	return infos, nil
 }
 
-// readAnalysisInfo reads status.json, ranking.json, pip-result.json and
-// add.json under dir. A missing
+// readAnalysisInfo reads status.json, ranking.json, pip-result.json,
+// add.json and without.json under dir. A missing
 // or unreadable status.json is not fatal: the analysis ID still carries a
 // creation time, and the caller can show state Interrupted for a directory
 // this process cannot otherwise explain.
@@ -181,7 +186,7 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 		info.NeverStarted = status.NeverStarted
 		for _, step := range status.Steps {
 			if step.State == string(Failed) {
-				info.Failure = &StepFailure{Step: step.Name, Message: step.Error}
+				info.Failure = &StepFailure{Step: step.Name, Message: step.Error, Missing: string(status.Missing)}
 				break
 			}
 		}
@@ -195,6 +200,9 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 	}
 	if info.Add, err = readOptional(dir, "add.json"); err != nil {
 		return info, fmt.Errorf("store: read add.json for %s: %w", id, err)
+	}
+	if info.Without, err = readOptional(dir, "without.json"); err != nil {
+		return info, fmt.Errorf("store: read without.json for %s: %w", id, err)
 	}
 	return info, nil
 }

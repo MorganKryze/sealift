@@ -68,6 +68,8 @@ A lab run of this crossing on PyPI's live index, at commit 30a417b, showed the f
 
 A wheel is a package built ahead for one Python version and platform, which pip installs without running any of its code. A source distribution runs code during its build, so none crosses. sealift picks one wheel per package for the target. A package with none fills the red block in Review, which names what the index publishes, such as Publishes wheels for other platforms only. Pin another version that has a wheel, or another package, then press **Replace files**.
 
+A pin the index does not hold, a project it does not know or a version it names in no file, shows in the red block as Not on <host>, the index's host, such as Not on pypi.org. Beside **Replace files**, **Analyse without <name>** starts a new analysis that leaves the pin out of what uv and the index read. The stored files stay as they were. It is offered for 1 to 10 such pins, fewer than half of the pins of the project.
+
 ## Yanked releases
 
 The publisher of a release can yank it from the index, most often for a bug. pip still installs a yanked release when a file pins its exact version. Review lists each one under yanked release, and its **Decide** panel quotes the index's reason, or reads No reason given.

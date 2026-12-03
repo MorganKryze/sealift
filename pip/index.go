@@ -77,7 +77,8 @@ type simplePage struct {
 	Meta struct {
 		APIVersion string `json:"api-version"`
 	} `json:"meta"`
-	Files []pageFile `json:"files"`
+	Files    []pageFile `json:"files"`
+	Versions []string   `json:"versions"` // from api-version 1.1; absent before
 }
 
 type pageFile struct {
@@ -97,29 +98,68 @@ type pageFile struct {
 // Files lists the files the index publishes for one version of a project,
 // source distributions included.
 func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, error) {
+	files, _, err := c.ReleaseFiles(ctx, name, version)
+	return files, err
+}
+
+// ReleaseFiles lists the files of one version of a project, as Files
+// does, and reports whether the index names that version at all: in a
+// file's name or, from api-version 1.1, in the page's versions list.
+func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files []IndexFile, named bool, err error) {
 	if !ValidName(name) {
-		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
+		return nil, false, fmt.Errorf("pip: %q is not a valid project name", name)
 	}
 	if !IsExactVersion(version) {
-		return nil, fmt.Errorf("pip: %q is not a valid version", version)
+		return nil, false, fmt.Errorf("pip: %q is not a valid version", version)
 	}
 	norm := Normalize(name)
 	pageURL, pg, err := c.page(ctx, norm)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var out []IndexFile
 	for _, e := range pg.Files {
 		if !fileIsRelease(e.Filename, norm, version) {
+			named = named || namesRelease(e.Filename, norm, version)
 			continue
 		}
 		f, err := readFile(pageURL, e)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = append(out, f)
+		files = append(files, f)
 	}
-	return out, nil
+	named = named || len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
+	return files, named, nil
+}
+
+// oldDistExtensions are the kinds of file an index may still list beside
+// wheels and sdists: eggs, other tarballs and built installers.
+var oldDistExtensions = []string{".egg", ".tar.bz2", ".tar.xz", ".tgz", ".tbz", ".tar", ".exe", ".msi"}
+
+// namesRelease reports whether file, a kind of distribution no install
+// reads, names version of the project norm: name-version before its
+// extension, or before the tags an egg adds, as in demo-1.0-py2.7.egg.
+func namesRelease(file, norm, version string) bool {
+	if len(file) > maxFileNameBytes || strings.ContainsAny(file, "/\\") {
+		return false
+	}
+	for _, ext := range oldDistExtensions {
+		stem, ok := strings.CutSuffix(file, ext)
+		if !ok {
+			continue
+		}
+		for i := 0; i < len(stem); i++ {
+			if stem[i] != '-' || Normalize(stem[:i]) != norm {
+				continue
+			}
+			rest := stem[i+1:]
+			tagged, _, _ := strings.Cut(rest, "-")
+			if SameVersion(rest, version) || SameVersion(tagged, version) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Releases lists every release of a project the index publishes, newest
