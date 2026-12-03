@@ -320,7 +320,7 @@ func TestReadSignalsSaysNothingWhenThePublisherPublishedAnEarlierVersion(t *test
 func attestedPackument(beforeRepo, thisRepo string) string {
 	a, b := old("1.0.0", "alice"), old("2.0.0", "alice")
 	a.attested, b.attested = beforeRepo, thisRepo
-	return signalPackument("pkg", old("0.1.0", "alice"), a, b, old("3.0.0", "alice"))
+	return signalPackument("pkg", ver{v: "0.1.0", at: "2019-12-31T00:00:00.000Z", by: "alice"}, a, b, old("3.0.0", "alice"))
 }
 
 func TestReadSignalsNamesProvenanceGoneWhenTheVersionBeforeCarriedAnAttestation(t *testing.T) {
@@ -900,6 +900,47 @@ func TestReadSignalsTakesTheHeldVersionAsTheVersionBeforeWithoutItsDate(t *testi
 	s := signalOf(readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"), InstallScript)
 	if s == nil || s.Facts.Previous != "1.0.0" {
 		t.Errorf("signal = %+v, want the postinstall compared with 1.0.0, held though the registry does not date it", s)
+	}
+}
+
+// undatedBefore is quiet 1.0.0 and 2.0.0 by alice with no date, created in
+// 2015, then 3.0.0 published by by on 2026-11-30.
+func undatedBefore(by string) string {
+	pack := signalPackument("quiet", old("1.0.0", "alice"), old("2.0.0", "alice"), ver{v: "3.0.0", at: "2026-11-30T00:00:00.000Z", by: by})
+	pack = withDate(withDate(pack, "1.0.0", ""), "2.0.0", "")
+	return withDate(pack, "created", `"2015-01-01T00:00:00.000Z"`)
+}
+
+func TestReadSignalsComparesThePublisherWithTheHeldVersionWithoutItsDate(t *testing.T) {
+	for _, c := range []struct {
+		by   string
+		want bool
+	}{{"mallory", true}, {"alice", false}} {
+		t.Run(c.by, func(t *testing.T) {
+			r, project := signalRun(newSignalRegistry(t, undatedBefore(c.by)), noOSV(t), "quiet@2.0.0")
+			s := signalOf(readOne(t, r, project, []string{"quiet@3.0.0"}, "quiet"), NewPublisher)
+			if got := s != nil; got != c.want {
+				t.Fatalf("New publisher %v for 3.0.0 by %s over the held 2.0.0 by alice, want %v", got, c.by, c.want)
+			}
+			if s != nil && s.Facts.Publisher != "mallory" {
+				t.Errorf("publisher = %q, want mallory", s.Facts.Publisher)
+			}
+		})
+	}
+}
+
+func TestReadSignalsRecordsUndatedEarlierVersionsAsNotRead(t *testing.T) {
+	for _, c := range []struct{ name, by, held string }{
+		{"held and by the same publisher", "alice", "quiet@2.0.0"},
+		{"not held", "mallory", "other@1.0.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, project := signalRun(newSignalRegistry(t, undatedBefore(c.by)), noOSV(t), c.held)
+			s := readOne(t, r, project, []string{"quiet@3.0.0"}, "quiet")
+			if s == nil || !slices.Contains(s.NotRead, "dates of earlier versions") {
+				t.Errorf("quiet 3.0.0 recorded as %+v, want the undated 1.0.0 and 2.0.0 recorded as not read", s)
+			}
+		})
 	}
 }
 

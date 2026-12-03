@@ -392,10 +392,18 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 	}
 	out := &Signalled{Name: name, Version: version, Published: instant(published)}
 	var earlier []string // versions dated strictly before this one, oldest first
+	undated := false
 	for v := range p.Versions {
-		if at, ok := dateOf(p, v); ok && at.Before(published) {
+		if at, ok := dateOf(p, v); !ok {
+			undated = true
+		} else if at.Before(published) {
 			earlier = append(earlier, v)
 		}
+	}
+	if undated {
+		// An undated version may come before this one, and the runs and the
+		// dates leave it out.
+		out.NotRead = append(out.NotRead, "dates of earlier versions")
 	}
 	slices.SortFunc(earlier, func(a, b string) int {
 		at, _ := dateOf(p, a)
@@ -406,14 +414,22 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 		at, _ := dateOf(p, v)
 		out.Dates = append(out.Dates, at.UTC().Format(time.DateOnly))
 	}
-	before := s.versionBefore(name, earlier, p)
+	heldUndated := s.heldUndated(name, p)
+	before := versionBefore(earlier, s.held[name], heldUndated)
 	add := func(kind SignalKind, src Source, f Facts) {
 		out.Signals = append(out.Signals, PackageSignal{Kind: kind, Seen: s.day, Source: src, Facts: f})
 	}
 
-	if pub := cut(meta.NPMUser.Name, maxAccount); pub != "" && len(earlier) > 0 {
+	if pub := cut(meta.NPMUser.Name, maxAccount); pub != "" {
 		runs := runsOf(earlier, p)
-		if !slices.ContainsFunc(runs, func(r Run) bool { return r.Publisher == pub }) {
+		var publishers []string // of the earlier versions, and of the held ones the registry does not date
+		for _, r := range runs {
+			publishers = append(publishers, r.Publisher)
+		}
+		for _, v := range heldUndated {
+			publishers = append(publishers, cut(p.Versions[v].NPMUser.Name, maxAccount))
+		}
+		if len(publishers) > 0 && !slices.Contains(publishers, pub) {
 			add(NewPublisher, s.registry, Facts{Publisher: pub, Published: out.Published,
 				Earlier: runs[max(len(runs)-maxRuns, 0):], EarlierCount: len(runs)})
 		}
@@ -476,23 +492,31 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 	return out, nil
 }
 
-// versionBefore is the newest version the project held that the registry
-// dates before this one, else the newest it held that the registry lists
-// with no date, else the newest earlier version.
-func (s signalReader) versionBefore(name string, earlier []string, p npm.Packument) string {
-	for i := len(earlier) - 1; i >= 0; i-- {
-		if slices.Contains(s.held[name], earlier[i]) {
-			return earlier[i]
-		}
-	}
-	var undated *semver.Version
+// heldUndated is the versions of name the project held that the registry
+// lists with no date.
+func (s signalReader) heldUndated(name string, p npm.Packument) []string {
+	var out []string
 	for _, v := range s.held[name] {
 		if _, listed := p.Versions[v]; !listed {
 			continue
 		}
-		if _, ok := dateOf(p, v); ok {
-			continue
+		if _, ok := dateOf(p, v); !ok {
+			out = append(out, v)
 		}
+	}
+	return out
+}
+
+// versionBefore is the newest held version among the earlier ones, else
+// the highest held version with no date, else the newest earlier version.
+func versionBefore(earlier, held, heldUndated []string) string {
+	for i := len(earlier) - 1; i >= 0; i-- {
+		if slices.Contains(held, earlier[i]) {
+			return earlier[i]
+		}
+	}
+	var undated *semver.Version
+	for _, v := range heldUndated {
 		if sv, err := semver.NewVersion(v); err == nil && (undated == nil || sv.GreaterThan(undated)) {
 			undated = sv
 		}
