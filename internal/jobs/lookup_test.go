@@ -838,3 +838,21 @@ func TestLookupSaysWhenTheFactsWereChecked(t *testing.T) {
 		t.Errorf("checked at %q, signals %v; want lookupNow and the (possibly empty) signals read", got.CheckedAt, got.Signals)
 	}
 }
+
+func TestLookupInAProjectNamesTheProjectsPackageItLooksLike(t *testing.T) {
+	f := newTreeFixture(t, map[string]string{"reactdom": packumentJSON("reactdom", release{"1.0.0", oldDate, "mallory", nil})}, nil)
+	f.ready(t)
+	p, err := f.st.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"react-dom":"18.3.1"}}`))
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	crossing(t, p, "20260401T100000Z", nil, "react-dom@18.3.1")
+	got := lookup(t, f.svc, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "reactdom"})
+	i := slices.IndexFunc(got.Signals, func(s PackageSignal) bool { return s.Kind == LookAlike })
+	if i < 0 {
+		t.Fatalf("signals = %+v, want a look-alike", got.Signals)
+	}
+	if s := got.Signals[i]; s.Source != (Source{Kind: "project", Project: "shop"}) || s.Facts.Like != "react-dom" || s.Facts.Rule != sameFoldRule {
+		t.Errorf("look-alike = %+v, want react-dom, which the project shop holds, by the same-fold rule", s)
+	}
+}
