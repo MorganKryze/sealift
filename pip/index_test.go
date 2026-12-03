@@ -492,6 +492,22 @@ func TestPublisherRefusesARedirectOffTheIndexHost(t *testing.T) {
 	}
 }
 
+func TestProvenanceAndRolesRefuseARedirectToPlainHTTPOnTheIndexsHost(t *testing.T) {
+	index := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+r.URL.Path, http.StatusFound)
+	}))
+	defer index.Close()
+	c := &Client{Index: index.URL + "/simple", HTTP: index.Client()}
+	repo, attested, err := c.Publisher(context.Background(), IndexFile{Filename: "demo.whl", Provenance: index.URL + "/integrity/p", ProvenanceKey: true})
+	if err == nil || attested || !strings.Contains(err.Error(), "the index's host") {
+		t.Errorf("a provenance redirected to plain http on the index's host = %q, attested %v, err %v; want a refusal naming the index's host", repo, attested, err)
+	}
+	roles, served, err := c.Roles(context.Background(), "requests")
+	if err == nil || served || roles != nil || !strings.Contains(err.Error(), "the index's host") {
+		t.Errorf("roles redirected to plain http on the index's host = %v, served %v, err %v; want a refusal naming the index's host", roles, served, err)
+	}
+}
+
 // spacesBody is a large answer that counts the bytes a reader takes.
 type spacesBody struct {
 	left int64

@@ -376,12 +376,7 @@ func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attes
 	if err != nil {
 		return "", false, fmt.Errorf("pip: index URL: %w", err)
 	}
-	onIndex := func(u *url.URL) string {
-		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
-			return "is not on the index's host"
-		}
-		return ""
-	}
+	onIndex := onHostOf(index)
 	u, err := url.Parse(f.Provenance)
 	if err != nil {
 		return "", false, fmt.Errorf("pip: the provenance of %s has an unreadable url", f.Filename)
@@ -444,12 +439,7 @@ func (c *Client) Roles(ctx context.Context, name string) (roles []Role, served b
 		root += "/"
 	}
 	u := &url.URL{Scheme: index.Scheme, Host: index.Host, Path: root + "pypi/" + norm + "/json"}
-	onIndex := func(u *url.URL) string {
-		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
-			return "is not on the index's host"
-		}
-		return ""
-	}
+	onIndex := onHostOf(index)
 	body, err := c.fetch(ctx, u.String(), "application/json", "", maxPageBytes, onIndex)
 	if err != nil {
 		return nil, false, fmt.Errorf("pip: the roles of %s: %w", norm, err)
@@ -527,6 +517,17 @@ func readYanked(raw json.RawMessage) (bool, string) {
 
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 	return c.fetch(ctx, u, simpleJSON, simpleJSON, maxPageBytes, nil)
+}
+
+// onHostOf is a redirect rule for fetch: a url with user information or
+// another scheme or host than index's is refused.
+func onHostOf(index *url.URL) func(*url.URL) string {
+	return func(u *url.URL) string {
+		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
+			return "is not on the index's host"
+		}
+		return ""
+	}
 }
 
 // fetch reads u within limit bytes and requestTimeout. wantType, when
