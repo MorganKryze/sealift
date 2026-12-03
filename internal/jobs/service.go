@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -115,6 +116,7 @@ type Service struct {
 	mu          sync.Mutex
 	uv          runner.Uv   // nil until SetPip
 	index       *pip.Client // nil until SetPip
+	osv         *osv.Client // nil until SetOSV
 	byQueueID   map[string]*trackedJob
 	byJobKey    map[jobKey]*trackedJob
 	byProjectID map[string]*trackedJob // the one job Service is tracking for a project, queued or running
@@ -175,6 +177,14 @@ func (s *Service) SetPip(uv runner.Uv, index *pip.Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.uv, s.index = uv, index
+}
+
+// SetOSV gives the Service the client that asks OSV which packages its
+// malicious-packages list names.
+func (s *Service) SetOSV(c *osv.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.osv = c
 }
 
 // QueueAnalysis reserves a directory for a new analysis of project and
