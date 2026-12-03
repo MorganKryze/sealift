@@ -123,3 +123,15 @@ describe("FailureBlock", () => {
     expect(order.at(-1)).toBe("Start again")
   })
 })
+
+describe("a cause that lists what stopped it", () => {
+  it("gives the cause the block's full width and puts its actions under it", async () => {
+    logAnswer("09:14:02 validate ok\n")
+    renderBlock({ actions: <><button>Replace package.json</button><button>Analyse without xlsx</button></> })
+    const cause = screen.getByRole("alert")
+    expect(cause.className).not.toMatch(/grid-cols-\[20px_minmax\(0,1fr\)_auto\]/)
+    const actions = screen.getByRole("button", { name: "Analyse without xlsx" }).parentElement as HTMLElement
+    expect(actions.className).not.toMatch(/col-start-3/)
+    expect(actions.className).toMatch(/justify-end/)
+  })
+})
