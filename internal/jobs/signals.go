@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/popular"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
@@ -112,7 +113,7 @@ type Signalled struct {
 	Published string          `json:"published,omitempty"` // RFC 3339, UTC
 	Dates     []string        `json:"dates,omitempty"`     // earlier versions' UTC days, the newest maxDates
 	Signals   []PackageSignal `json:"signals"`
-	NotRead   []string        `json:"notRead,omitempty"` // facts not read that raised nothing
+	NotRead   []string        `json:"notRead,omitempty"` // facts not read for this package
 }
 
 // Malicious is one OSV malicious-packages entry naming an entering version.
@@ -142,6 +143,9 @@ const (
 	maxPath      = 8
 	maxAccount   = 100
 	maxCommand   = 200
+	// maxListedIDs bounds the entries kept for one package: OSV can name
+	// one version in any number, and the first already blocks it.
+	maxListedIDs = 3
 	// maxSignalBytes bounds the kept packages as the store writes them:
 	// 10,000 at every other bound would pass the 64 MiB it reads back.
 	maxSignalBytes = 16 << 20
@@ -222,11 +226,9 @@ func (r *run) stepReadSignals(project []npm.LockPackage, outcomes []candidateOut
 		ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
 			fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
 		defer cancel()
-		err := r.readSignals(ctx, project, outcomes)
-		if ctx.Err() != nil && r.ctx.Err() == nil {
-			return context.Cause(ctx)
-		}
-		return err
+		// Every read returns context.Cause once ctx ends, so a stop past
+		// the bound names it.
+		return r.readSignals(ctx, project, outcomes)
 	})
 }
 
@@ -242,15 +244,15 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	checked := &SignalsChecked{Day: day, Registry: registryHost, OSV: hostOf(osvURL), Lists: []string{list.Version()}}
 
 	var trees [][]npm.LockPackage
-	lockOf := map[string][]byte{}
-	for _, o := range outcomes {
+	lockOf := map[string]int{} // the first outcome whose tree holds the key
+	for i, o := range outcomes {
 		if o.err != nil {
 			continue
 		}
 		trees = append(trees, o.pkgs)
 		for _, p := range o.pkgs {
 			if _, ok := lockOf[p.Key()]; !ok {
-				lockOf[p.Key()] = o.lock
+				lockOf[p.Key()] = i
 			}
 		}
 	}
@@ -294,7 +296,8 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	}
 	r.malicious = map[string][]Malicious{}
 	for _, p := range pkgs {
-		for _, e := range listed[osv.Package{Ecosystem: "npm", Name: p.Name, Version: p.Version}] {
+		entries := listed[osv.Package{Ecosystem: "npm", Name: p.Name, Version: p.Version}]
+		for _, e := range entries[:min(len(entries), maxListedIDs)] {
 			m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary}
 			if !e.Published.IsZero() {
 				m.Published = e.Published.UTC().Format(time.RFC3339)
@@ -304,8 +307,13 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 		}
 	}
 
+	slices.SortFunc(r.result.Malicious, func(a, b Malicious) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Version, b.Version), strings.Compare(a.ID, b.ID))
+	})
+
 	read := signalReader{
-		r: r, day: day, now: now().UTC(), list: list, held: held,
+		reg: r.a.Registry, rule: r.a.Review.NewPackage, project: r.a.Project.Name,
+		day: day, now: now().UTC(), list: list, held: held,
 		registry: Source{Kind: "registry", Host: registryHost},
 	}
 	found := make([]*Signalled, len(pkgs))
@@ -317,11 +325,22 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 		return err
 	}
 	var all []Signalled
+	paths := map[int]map[string][]string{}
 	for _, s := range found {
 		if s == nil {
 			continue
 		}
-		s.Direct, s.Path = pathOf(lockOf[s.Name+"@"+s.Version], s.Name, s.Version)
+		i := lockOf[s.Name+"@"+s.Version]
+		if _, ok := paths[i]; !ok {
+			if paths[i], err = lockPaths(ctx, outcomes[i].lock); err != nil {
+				return err
+			}
+		}
+		path, ok := paths[i][s.Name+"@"+s.Version]
+		s.Direct = ok && len(path) == 0
+		if len(path) > 0 {
+			s.Path = path
+		}
 		all = append(all, *s)
 	}
 	orderSignalled(all)
@@ -369,7 +388,9 @@ func limited(ctx context.Context, n, parallel int, fn func(context.Context, int)
 }
 
 type signalReader struct {
-	r        *run
+	reg      *npm.Client
+	rule     policy.NewPackage
+	project  string // the project's name, for a look-alike of a name it holds
 	day      string
 	now      time.Time
 	list     *popular.List
@@ -426,8 +447,12 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 		for _, r := range runs {
 			publishers = append(publishers, r.Publisher)
 		}
+		// A held version the registry does not date is a run of its own
+		// with no dates, last, so the record says who published before.
 		for _, v := range heldUndated {
-			publishers = append(publishers, cut(p.Versions[v].NPMUser.Name, maxAccount))
+			by := cut(p.Versions[v].NPMUser.Name, maxAccount)
+			publishers = append(publishers, by)
+			runs = append(runs, Run{From: v, To: v, Count: 1, Publisher: by})
 		}
 		if len(publishers) > 0 && !slices.Contains(publishers, pub) {
 			add(NewPublisher, s.registry, Facts{Publisher: pub, Published: out.Published,
@@ -453,7 +478,7 @@ func (s signalReader) one(ctx context.Context, name, version string, p npm.Packu
 		slices.Sort(others)
 		switch {
 		case len(others) > 0:
-			add(LookAlike, Source{Kind: "project", Project: s.r.a.Project.Name}, Facts{Like: others[0], Rule: sameFoldRule})
+			add(LookAlike, Source{Kind: "project", Project: s.project}, Facts{Like: others[0], Rule: sameFoldRule})
 		default:
 			if like, ok := s.list.SameFold(name); ok {
 				add(LookAlike, s.listSource(), s.standing(Facts{Like: like.Name, Rule: sameFoldRule}, like))
@@ -542,7 +567,7 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 	if at, ok := dateOf(p, before); ok {
 		b.Published = instant(at)
 	}
-	prevAtt, prevErr := s.r.a.Registry.Attestation(ctx, name, before)
+	prevAtt, prevErr := s.reg.Attestation(ctx, name, before)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -558,7 +583,7 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 		add(ProvenanceGone, s.registry, f)
 		return nil
 	}
-	att, err := s.r.a.Registry.Attestation(ctx, name, version)
+	att, err := s.reg.Attestation(ctx, name, version)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -578,7 +603,7 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 
 // isNew applies the policy's new-package rule, 0 turning a half off.
 func (s signalReader) isNew(p npm.Packument) (bool, time.Time) {
-	rule := s.r.a.Review.NewPackage
+	rule := s.rule
 	created, ok := p.Created()
 	young := rule.Days > 0 && ok && created.After(s.now.Add(-time.Duration(rule.Days)*24*time.Hour))
 	few := rule.Versions > 0 && len(p.Versions) < rule.Versions
@@ -620,10 +645,14 @@ func runsOf(earlier []string, p npm.Packument) []Run {
 	return runs
 }
 
-// pathOf reads lock, a pnpm 9.0 lockfile, and returns whether name@version
-// is a direct dependency, else the shortest path of names from a direct
-// dependency to its parent, the first in name order on a tie.
-func pathOf(lock []byte, name, version string) (bool, []string) {
+// lockPaths reads lock, a pnpm 9.0 lockfile, and returns for each key it
+// reaches from a direct dependency, within maxPath names, the shortest
+// path of names to its parent, the first in name order on a tie: empty
+// for a direct dependency. A lock it cannot read reaches nothing.
+func lockPaths(ctx context.Context, lock []byte) (map[string][]string, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
 	var raw struct {
 		Importers map[string]struct {
 			Dependencies         map[string]struct{ Version string } `yaml:"dependencies"`
@@ -634,8 +663,9 @@ func pathOf(lock []byte, name, version string) (bool, []string) {
 			OptionalDependencies map[string]string `yaml:"optionalDependencies"`
 		} `yaml:"snapshots"`
 	}
+	paths := map[string][]string{}
 	if len(lock) == 0 || yaml.Unmarshal(lock, &raw) != nil {
-		return false, nil
+		return paths, nil
 	}
 	bare := func(v string) string { v, _, _ = strings.Cut(v, "("); return v }
 	children := map[string][]string{}
@@ -655,23 +685,21 @@ func pathOf(lock []byte, name, version string) (bool, []string) {
 	for _, imp := range raw.Importers {
 		for _, deps := range []map[string]struct{ Version string }{imp.Dependencies, imp.OptionalDependencies} {
 			for n, v := range deps {
-				queue = append(queue, node{key: n + "@" + bare(v.Version)})
+				queue = append(queue, node{key: n + "@" + bare(v.Version), path: []string{}})
 			}
 		}
 	}
-	want := name + "@" + version
 	slices.SortFunc(queue, func(a, b node) int { return strings.Compare(a.key, b.key) })
-	seen := map[string]bool{}
-	for len(queue) > 0 {
+	for steps := 0; len(queue) > 0; steps++ {
+		if steps%1024 == 0 && ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
 		n := queue[0]
 		queue = queue[1:]
-		if n.key == want {
-			return len(n.path) == 0, n.path
-		}
-		if seen[n.key] {
+		if _, seen := paths[n.key]; seen {
 			continue
 		}
-		seen[n.key] = true
+		paths[n.key] = n.path
 		next := slices.Clone(children[n.key])
 		slices.Sort(next)
 		at := strings.LastIndex(n.key, "@")
@@ -683,7 +711,7 @@ func pathOf(lock []byte, name, version string) (bool, []string) {
 			queue = append(queue, node{key: c, path: path})
 		}
 	}
-	return false, nil
+	return paths, nil
 }
 
 // dateOf is when the registry dates version. A null date decodes to the

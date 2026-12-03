@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -142,7 +143,7 @@ func (f *signalRegistry) asked() []string {
 }
 
 // fakeMalware answers OSV's querybatch with the MAL- ids listed by
-// name@version, and each entry, withdrawn when its id is in withdrawn.
+// name@version, comma-separated, and each entry, withdrawn when its id is in withdrawn.
 func fakeMalware(t *testing.T, listed map[string]string, withdrawn map[string]bool, asked *[]string) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
@@ -171,8 +172,12 @@ func fakeMalware(t *testing.T, listed map[string]string, withdrawn map[string]bo
 				*asked = append(*asked, key)
 			}
 			mu.Unlock()
-			if id, ok := listed[key]; ok {
-				results = append(results, fmt.Sprintf(`{"vulns":[{"id":%q}]}`, id))
+			if ids, ok := listed[key]; ok {
+				var vulns []string
+				for _, id := range strings.Split(ids, ",") {
+					vulns = append(vulns, fmt.Sprintf(`{"id":%q}`, id))
+				}
+				results = append(results, `{"vulns":[`+strings.Join(vulns, ",")+`]}`)
 			} else {
 				results = append(results, `{}`)
 			}
@@ -974,4 +979,109 @@ func TestReadSignalsKeepsWhatTheStoreReadsBackAt10000PackagesAtEveryBound(t *tes
 	if err := st.ReadJSON(path, &back); err != nil || len(back.Signals) != len(kept) {
 		t.Errorf("read back %d of %d kept: %v", len(back.Signals), len(kept), err)
 	}
+}
+
+func TestReadSignalsStopsTheReadAfterItsTimeWhenOSVStalls(t *testing.T) {
+	defer func(d time.Duration) { signalReadTimeout = d }(signalReadTimeout)
+	signalReadTimeout = 100 * time.Millisecond
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice")))
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server sees the client leave only once the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer stalled.Close()
+	r, project := signalRun(reg, stalled.URL)
+	err := r.stepReadSignals(project, tree("pkg@1.0.0"))
+	if err == nil || !strings.Contains(err.Error(), "stopped after 100ms") {
+		t.Errorf("err = %v, want the read stopped after its time, naming it", err)
+	}
+}
+
+func TestReadSignalsComparesTheProvenanceWithTheVersionTheProjectHeld(t *testing.T) {
+	reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", ""))
+	reg.attestationRepos["pkg@1.0.0"] = "https://github.com/a/pkg"
+	r, project := signalRun(reg, noOSV(t), "pkg@0.1.0")
+	if s := signalOf(readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"), ProvenanceGone); s != nil {
+		t.Errorf("signal = %+v, want none: the project held 0.1.0, which carried no attestation", s)
+	}
+}
+
+func TestReadSignalsRecordsTheUnreadStatementOfTheVersionBeforeWhenProvenanceIsGone(t *testing.T) {
+	reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", ""))
+	reg.fail["/-/npm/v1/attestations/pkg@1.0.0"] = http.StatusInternalServerError
+	r, project := signalRun(reg, noOSV(t))
+	s := signalOf(readOne(t, r, project, []string{"pkg@2.0.0"}, "pkg"), ProvenanceGone)
+	if s == nil || !slices.Equal(s.Facts.NotRead, []string{"attestation of 1.0.0"}) || s.Facts.Before.Repository != "" {
+		t.Errorf("signal = %+v, want Provenance gone with the statement of 1.0.0 recorded as not read", s)
+	}
+}
+
+func TestReadSignalsNamesNoNewPublisherOnAPackagesOnlyVersion(t *testing.T) {
+	r, project := signalRun(newSignalRegistry(t, signalPackument("solo", old("1.0.0", "alice"))), noOSV(t))
+	if s := readOne(t, r, project, []string{"solo@1.0.0"}, "solo"); slices.Contains(kinds(s), NewPublisher) {
+		t.Errorf("signals = %v, want no New publisher with no earlier version to compare", kinds(s))
+	}
+}
+
+func TestReadSignalsIgnoresAHeldVersionTheDocumentNoLongerLists(t *testing.T) {
+	r, project := signalRun(newSignalRegistry(t, signalPackument("solo", old("1.0.0", "alice"))), noOSV(t), "solo@0.5.0")
+	if s := readOne(t, r, project, []string{"solo@1.0.0"}, "solo"); slices.Contains(kinds(s), NewPublisher) {
+		t.Errorf("signals = %v, want no New publisher from a held version the registry no longer lists", kinds(s))
+	}
+}
+
+func TestReadSignalsNamesWhoPublishedTheHeldVersionWithoutItsDate(t *testing.T) {
+	r, project := signalRun(newSignalRegistry(t, undatedBefore("mallory")), noOSV(t), "quiet@2.0.0")
+	s := signalOf(readOne(t, r, project, []string{"quiet@3.0.0"}, "quiet"), NewPublisher)
+	want := []Run{{From: "2.0.0", To: "2.0.0", Count: 1, Publisher: "alice"}}
+	if s == nil || !slices.Equal(s.Facts.Earlier, want) || s.Facts.EarlierCount != 1 {
+		t.Errorf("signal = %+v, want the held 2.0.0 by alice as the run before, with no dates", s)
+	}
+}
+
+func TestReadSignalsSortsTheListedEntriesByNameVersionAndID(t *testing.T) {
+	reg := newSignalRegistry(t,
+		signalPackument("a", old("1.0.0", "alice")),
+		signalPackument("a-b", old("1.0.0", "alice")))
+	r, project := signalRun(reg, fakeMalware(t, map[string]string{"a-b@1.0.0": "MAL-2026-1", "a@1.0.0": "MAL-2026-3,MAL-2026-2"}, nil, nil).URL)
+	if err := r.stepReadSignals(project, tree("a-b@1.0.0", "a@1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range r.result.Malicious {
+		got = append(got, m.Name+"@"+m.Version+" "+m.ID)
+	}
+	if want := []string{"a@1.0.0 MAL-2026-2", "a@1.0.0 MAL-2026-3", "a-b@1.0.0 MAL-2026-1"}; !slices.Equal(got, want) {
+		t.Errorf("malicious = %q, want %q", got, want)
+	}
+}
+
+func TestReadSignalsKeepsAtMost3ListedEntriesOfAPackage(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice")))
+	r, project := signalRun(reg, fakeMalware(t, map[string]string{"pkg@1.0.0": "MAL-2026-1,MAL-2026-2,MAL-2026-3,MAL-2026-4,MAL-2026-5"}, nil, nil).URL)
+	if err := r.stepReadSignals(project, tree("pkg@1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.result.Malicious) != 3 || r.result.Malicious[0].ID != "MAL-2026-1" || len(r.malicious["pkg@1.0.0"]) == 0 {
+		t.Errorf("malicious = %+v, want the first 3 of 5 entries, pkg still blocked", r.result.Malicious)
+	}
+}
+
+func TestLockPathsStopsWhenTheReadEnds(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(fmt.Errorf("the signals read stopped"))
+	if _, err := lockPaths(ctx, []byte("lockfileVersion: '9.0'\n")); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Errorf("err = %v, want the cause of the ended read", err)
+	}
+}
+
+// pathOf is what the read records of name@version in lock.
+func pathOf(lock []byte, name, version string) (bool, []string) {
+	paths, _ := lockPaths(context.Background(), lock)
+	path, ok := paths[name+"@"+version]
+	if len(path) == 0 {
+		return ok, nil
+	}
+	return false, path
 }
