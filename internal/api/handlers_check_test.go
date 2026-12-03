@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,10 +11,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/tools"
 )
 
 // checkAddAnalysis stores a done npm add of a and b, which share a hidden
@@ -125,6 +129,38 @@ func TestReviewCheckWordsAConflictOfTheExportAsItsCause(t *testing.T) {
 	}
 }
 
+// notSetUpForPip is the export's cause on a server with no package index.
+const notSetUpForPip = "this server is not set up to export pip projects"
+
+func TestQueueExportAnswers409WithoutTheIndex(t *testing.T) {
+	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	markYanked(t, h, project, analysis.ID)
+	h.Service.SetPip(nil, nil)
+
+	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)
+	if p := decodeProblem(t, body); status != http.StatusConflict || deref(p.Detail) != notSetUpForPip {
+		t.Errorf("an export with no index answered %d %s, want 409 saying %q", status, body, notSetUpForPip)
+	}
+	if exports, err := h.Store.Exports(project.ID); err != nil || len(exports) != 0 {
+		t.Errorf("Exports = %v, %v, want none", exports, err)
+	}
+}
+
+func TestReviewCheckGivesTheMissingIndexAsItsOneRefusal(t *testing.T) {
+	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	markYanked(t, h, project, analysis.ID)
+	h.Service.SetPip(nil, nil)
+
+	var check ReviewCheck
+	url := fmt.Sprintf("%s/api/projects/%s/analyses/%s/review-check", srv.URL, project.ID, analysis.ID)
+	if status := postJSON(t, url, ExportRequest{Selection: map[string][]string{}}, &check); status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+	if check.Ready || !slices.Equal(check.Refusals, []string{notSetUpForPip}) || len(check.Needs) != 0 || len(check.ReasonProblems) != 0 {
+		t.Errorf("check = %+v, want %q as its one refusal", check, notSetUpForPip)
+	}
+}
+
 func TestReviewCheckFlagsTheSignedMovesThatJumpAMajor(t *testing.T) {
 	check := jobs.ReviewCheck{Review: archive.Review{
 		Jumps:   []archive.ReviewJump{{Packages: []archive.ReviewMove{{Name: "react", From: "18.3.1", To: "19.0.0"}}}},
@@ -134,5 +170,153 @@ func TestReviewCheckFlagsTheSignedMovesThatJumpAMajor(t *testing.T) {
 	want := []SignedMove{{Name: "react", From: "18.3.1", To: "19.0.0", Jump: true}, {Name: "qs", From: "6.0.0", To: "6.0.1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("moves = %+v, want %+v", got, want)
+	}
+}
+
+// TestReviewCheckAnswersToolsMissingLikeTheExport asks the check of an
+// analysis that does not exist while Trivy is still being prepared: the
+// service would answer 404, so a 409 tools-missing proves the check refused
+// before it asked the service, as the export does.
+func TestReviewCheckAnswersToolsMissingLikeTheExport(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	h.Ready = fixedReadiness{Items: []tools.Item{
+		{Name: "trivy", Version: "0.70.0", State: tools.ItemPreparing},
+		{Name: "trivy-db", State: tools.ItemReady},
+		{Name: "pnpm", Version: "10.34.5", State: tools.ItemReady},
+	}}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20990101T000000Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"a": {"1.0.0"}}}
+
+	var check, export Problem
+	if status := postJSON(t, base+"review-check", req, &check); status != http.StatusConflict {
+		t.Fatalf("check status = %d, want 409", status)
+	}
+	if status := postJSON(t, base+"exports", req, &export); status != http.StatusConflict {
+		t.Fatalf("export status = %d, want 409", status)
+	}
+	if check.Type == nil || *check.Type != "tools-missing" {
+		t.Errorf("check type = %v, want tools-missing", check.Type)
+	}
+	if check.Missing == nil || !slices.Equal(*check.Missing, []string{"trivy"}) {
+		t.Errorf("check missing = %v, want [trivy]", check.Missing)
+	}
+	if got, want := refusalOf(check), refusalOf(export); !reflect.DeepEqual(got, want) {
+		t.Errorf("check refused %+v, the export %+v", got, want)
+	}
+}
+
+// refusal is what a client reads of a refused request.
+type refusal struct {
+	Status       int
+	Type, Detail string
+	Missing      []string
+}
+
+func refusalOf(p Problem) refusal {
+	r := refusal{Status: p.Status}
+	if p.Type != nil {
+		r.Type = *p.Type
+	}
+	if p.Detail != nil {
+		r.Detail = *p.Detail
+	}
+	if p.Missing != nil {
+		r.Missing = *p.Missing
+	}
+	return r
+}
+
+// answered writes a handler's answer as the server would and reads it back.
+func answered(t *testing.T, visit func(http.ResponseWriter) error) refusal {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	if err := visit(rec); err != nil {
+		t.Fatal(err)
+	}
+	var p Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	if p.Status != rec.Code {
+		t.Errorf("problem status %d, answer status %d", p.Status, rec.Code)
+	}
+	return refusalOf(p)
+}
+
+func TestExportAndCheckRefuseTheSameEarlyCasesInOrder(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	ready := h.Ready
+	preparing := fixedReadiness{Items: []tools.Item{{Name: "trivy", State: tools.ItemPreparing}}}
+	fits := &ExportRequest{Selection: map[string][]string{"a": {"1.0.0"}}}
+	tooLong := &ExportRequest{Selection: map[string][]string{strings.Repeat("a", maxNameBytes+1): {"1.0.0"}}}
+	toolsMissing := refusal{Status: http.StatusConflict, Type: "tools-missing", Detail: "the start has not prepared every tool yet; missing lists what it waits for", Missing: []string{"trivy"}}
+	noBody := refusal{Status: http.StatusBadRequest, Type: "about:blank", Detail: "an export request body is required"}
+
+	for _, tc := range []struct {
+		name  string
+		ready Readiness
+		body  *ExportRequest
+		want  refusal
+	}{
+		{"no body", ready, nil, noBody},
+		{"no body while the tools are prepared", preparing, nil, noBody},
+		{"tools not ready", preparing, fits, toolsMissing},
+		{"a body past its bounds", ready, tooLong, refusal{Status: http.StatusBadRequest, Type: "about:blank", Detail: "a dependency name in the export selection is longer than 214 bytes"}},
+		{"tools not ready with a body past its bounds", preparing, tooLong, toolsMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.Ready = tc.ready
+			ctx := context.Background()
+			export, err := h.QueueExport(ctx, QueueExportRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z", Body: tc.body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check, err := h.CheckReview(ctx, CheckReviewRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z", Body: tc.body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotExport := answered(t, export.VisitQueueExportResponse)
+			gotCheck := answered(t, check.VisitCheckReviewResponse)
+			if !reflect.DeepEqual(gotExport, tc.want) {
+				t.Errorf("export refused %+v, want %+v", gotExport, tc.want)
+			}
+			if !reflect.DeepEqual(gotCheck, tc.want) {
+				t.Errorf("check refused %+v, want %+v", gotCheck, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoBodyRefusalKeepsEachRoutesTitle(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkAddAnalysis(t, srv, h)
+	ctx := context.Background()
+	titleOf := func(visit func(http.ResponseWriter) error) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if err := visit(rec); err != nil {
+			t.Fatal(err)
+		}
+		var p Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		return p.Title
+	}
+	export, err := h.QueueExport(ctx, QueueExportRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := h.CheckReview(ctx, CheckReviewRequestObject{ProjectId: id, AnalysisId: "20260917T101502Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titleOf(export.VisitQueueExportResponse); got != "queue export" {
+		t.Errorf("export title %q, want %q", got, "queue export")
+	}
+	if got := titleOf(check.VisitCheckReviewResponse); got != "check review" {
+		t.Errorf("check title %q, want %q", got, "check review")
 	}
 }

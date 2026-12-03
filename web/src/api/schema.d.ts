@@ -243,7 +243,7 @@ export interface paths {
         put?: never;
         /**
          * Check an export request against the export's own rules
-         * @description Answers what queueExport would say of the same request, through the same checks, and the review the seal would sign. It writes nothing and queues nothing. A request the export refuses before reading its reasons answers 200 with that refusal as its one cause; an unknown project or analysis answers 404.
+         * @description Answers what queueExport would say of the same request, through the same checks, and the review the seal would sign. It writes nothing and queues nothing. A request the export refuses before reading its reasons answers 200 with that refusal as its one cause; an unknown project or analysis answers 404, except for a pip project on a server with no package index, which answers that refusal first. While the instance prepares its tools it answers 409 tools-missing, as queueExport does.
          */
         post: operations["checkReview"];
         delete?: never;
@@ -823,6 +823,8 @@ export interface components {
             /** @description uv version a pip analysis used, absent when it did not record one */
             uvVersion?: string;
             failure?: components["schemas"]["Failure"];
+            /** @description True when a restart found the analysis waiting in the queue, so no step ran. Absent otherwise, and from every analysis recorded before this field existed. */
+            neverStarted?: boolean;
         };
         /** @description Which step failed and why */
         Failure: {

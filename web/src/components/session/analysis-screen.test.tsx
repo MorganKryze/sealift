@@ -325,6 +325,48 @@ describe("a stopped analysis", () => {
     expect(screen.getByRole("button", { name: "Start again" })).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
+
+  it("says the server restarted before it started", () => {
+    renderScreen(analysisIn("interrupted", { neverStarted: true }))
+
+    expect(screen.getByRole("heading", { level: 1, name: "Analysis interrupted" })).toBeInTheDocument()
+    expect(screen.getByText("The server restarted before it started. Your package.json is kept.")).toBeInTheDocument()
+    expect(screen.queryByText(/while it ran/)).not.toBeInTheDocument()
+  })
+
+  it("keeps the running wording for an analysis interrupted while it ran", () => {
+    renderScreen(analysisIn("interrupted", { neverStarted: false }))
+
+    expect(screen.getByText("The server restarted while it ran. Your package.json is kept.")).toBeInTheDocument()
+    expect(screen.queryByText(/before it started/)).not.toBeInTheDocument()
+  })
+
+  it("offers Start again and Replace for an analysis that never started", async () => {
+    const { container } = renderScreen(analysisIn("interrupted", { neverStarted: true, add: { alone: false, packages: [{ name: "zod", version: "3.23.8" }] } }))
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    const actions = [...container.querySelectorAll("a, button")].slice(-2).map((element) => element.textContent)
+    expect(actions).toEqual(["Back to Check", "Start again"])
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }))
+    await vi.waitFor(() => expect(queueAnalysis).toHaveBeenCalledWith("web-portal", ID))
+  })
+
+  it("moves the focus to the new state's heading after Start again", async () => {
+    const { show, onChanged } = renderScreen(analysisIn("interrupted", { neverStarted: true }))
+    const start = screen.getByRole("button", { name: "Start again" })
+    start.focus()
+    fireEvent.click(start)
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
+    show(analysisIn("queued", { id: "20261126T150000Z" }))
+    await vi.waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus())
+  })
+
+  it("offers no Log when the log is empty", async () => {
+    renderScreen(analysisIn("interrupted", { neverStarted: true }))
+    await vi.waitFor(() => expect(getAnalysisLog).toHaveBeenCalled())
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /^Log/ })).not.toBeInTheDocument())
+    expect(screen.queryByRole("region", { name: "Log" })).not.toBeInTheDocument()
+  })
 })
 
 describe("a dependency the registry lacks", () => {

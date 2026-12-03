@@ -36,6 +36,8 @@ export default defineConfig({
   // local build.
   build: {
     outDir: "dist/app",
+    // The policy allows no data: URI, so nothing is inlined.
+    assetsInlineLimit: 0,
   },
   test: {
     environment: "jsdom",

@@ -4,14 +4,16 @@ import { ArrowLeft, ArrowRight, Ban, ChevronDown, CircleAlert, EyeOff, LoaderCir
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReviewCheck } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
+import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
+import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -21,6 +23,7 @@ const COLUMNS = ["critical", "high", "medium", "low"] as const
 const SHOWN = 15
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
+/** How often the page asks the check again while the instance prepares its tools. */
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
@@ -68,9 +71,9 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const noBefore = alone || pip
 
   // The last answer stays until the next one comes, so the needs it lists shape the next request.
-  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
+  const [lastAnswer, setLastAnswer] = useState<ReviewCheck>()
   // The reasons sent are those recorded for the needs the last answer listed, so none covers nothing.
-  const request: ExportRequest = { selection: addSelection(result, removed), includeProject: false, reasons: reasonsFor(lastNeeds, reasons.reasons) }
+  const request: ExportRequest = { selection: addSelection(result, removed), includeProject: false, reasons: reasonsFor(lastAnswer?.needs ?? [], reasons.reasons) }
   const asked = JSON.stringify(request)
   const settled = useSettled(asked, SETTLE_MS)
   const check = useQuery({
@@ -78,11 +81,16 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
     placeholderData: keepPreviousData,
     staleTime: Infinity,
+    // The tools turn ready on their own, so the page asks again until the answer changes.
+    refetchInterval: askWhileToolsMissing,
   })
-  const answer = check.data
-  if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
+  if (check.data && check.data !== lastAnswer) setLastAnswer(check.data)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const waiting = useToolsWait(check, heading)
+  // A new request that meets the wait has no answer of its own, so the needs and lists stay those of the last one.
+  const answer = waiting ? lastAnswer : check.data
   // Seal reads only the answer to the request as it stands.
-  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? answer : undefined
+  const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === asked ? check.data : undefined
 
   const signed = answer?.signed ?? { added: [], moves: [], peers: [] }
   const added = namedOf(result, signed)
@@ -91,9 +99,9 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const groups = needGroups(answer?.needs ?? [])
   const refusals = answer?.refusals ?? []
   const named = added.map((p) => p.name)
-  const cause = check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
+  const cause = waiting ? "Opens once its tools are ready." : check.isError ? "Opens once the check answers." : current ? sealWaitsFor(current, named, pip) : "Checking the add."
   const count = refusals.length + groups.filter((g) => !g.covered).length
-  const title = !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
+  const title = waiting ? "This instance is still preparing its tools" : !answer ? "Checking the add" : added.length === 0 ? "Nothing to seal" : count === 0 ? "Ready to seal" : count === 1 ? "One thing needs you" : `${plural(count, "thing", "things")} need you`
 
   const go = (step: StepId) => {
     if (onNavigateStep) onNavigateStep(step)
@@ -106,6 +114,10 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
     onSuccess: (created) => {
       queryClient.setQueryData(["project", project.id], (prev: Project | undefined) => (prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev))
       go("export")
+    },
+    // The check answered before the tools went missing: drop it so the page waits with them.
+    onError: (error) => {
+      if (toolsMissing(error)) void queryClient.invalidateQueries({ queryKey: ["review-check", project.id, analysis.id] })
     },
   })
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
@@ -147,7 +159,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   return (
     <div className="animate-enter mx-auto flex w-full max-w-240 flex-1 flex-col px-5 py-9">
       <StepBar steps={steps} />
-      <h1 className="text-[28px] font-bold tracking-tight text-ink">{title}</h1>
+      <h1 ref={heading} tabIndex={-1} className="text-[28px] font-bold tracking-tight text-ink outline-none">{title}</h1>
       <p className="mt-1 mb-5 text-[15px] text-muted">
         {`Analysed ${analysedWhen(analysis.createdAt)}`}
         {analysis.trivyDbDate ? (
@@ -157,6 +169,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           </>
         ) : null}
       </p>
+      {waiting ? <ToolsWaitNotice problem={waiting.problem} className="mb-5" /> : null}
 
       {refusals.length + groups.length + (answer?.reasonProblems.length ?? 0) > 0 ? (
         <div data-add-needs className="mb-5 flex flex-col gap-4">
@@ -345,6 +358,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
           ))}
         </div>
 
+        {answer ? (
         <table className="w-full min-w-[44rem] border-collapse text-[13px]">
           <colgroup>
             <col />
@@ -395,6 +409,9 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
             </tbody>
           )}
         </table>
+        ) : (
+          <p className="px-4 py-3 text-[13px] text-muted">Loading the packages added.</p>
+        )}
       </div>
 
       <div className="mt-7 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">

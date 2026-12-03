@@ -1,8 +1,14 @@
-import { render, screen } from "@testing-library/react"
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
-import { describe, expect, it } from "vitest"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { fireEvent, render, screen } from "@testing-library/react"
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router"
+import { describe, expect, it, vi } from "vitest"
+
+import { getInstance, type Instance } from "@/api/settings"
+import { WhenReady } from "@/components/preparing-screen"
 
 import { ProblemNotice } from "./problem-notice"
+
+vi.mock("@/api/settings", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/settings")>()), getInstance: vi.fn() }))
 
 describe("problem notice", () => {
   it("names the status and the log when the response carried no problem", () => {
@@ -18,13 +24,32 @@ describe("problem notice", () => {
   })
 
   it("leads to Home, where the tools show their progress, when they are not ready", async () => {
+    // The page opened on a ready answer; the instance prepares its tools again since then.
+    const trivy = (state: "ready" | "preparing") => ({ ready: state === "ready", preparing: [{ name: "trivy", version: "0.76.2", state }] }) as Instance
+    vi.mocked(getInstance).mockResolvedValueOnce(trivy("ready")).mockResolvedValue(trivy("preparing"))
     const problem = { type: "tools-missing", title: "tools not ready", status: 409 }
-    const root = createRootRoute()
-    const page = createRoute({ getParentRoute: () => root, path: "/", component: () => <ProblemNotice status={409} problem={problem} /> })
-    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ["/"] }) })
-    render(<RouterProvider router={router} />)
+    const root = createRootRoute({
+      component: () => (
+        <WhenReady>
+          <Outlet />
+        </WhenReady>
+      ),
+    })
+    const home = createRoute({ getParentRoute: () => root, path: "/", component: () => <p>Home</p> })
+    const page = createRoute({ getParentRoute: () => root, path: "/review", component: () => <ProblemNotice status={409} problem={problem} /> })
+    const router = createRouter({ routeTree: root.addChildren([home, page]), history: createMemoryHistory({ initialEntries: ["/review"] }) })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
     await screen.findByText("tools not ready")
     expect(screen.queryByText("Open setup")).not.toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Follow their preparation on Home" })).toHaveAttribute("href", "/")
+    const link = screen.getByRole("link", { name: "Follow their preparation on Home" })
+    expect(link).toHaveAttribute("href", "/")
+
+    fireEvent.click(link)
+    expect(await screen.findByRole("heading", { name: "Preparing this instance" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Trivy" })).toBeInTheDocument()
   })
 })

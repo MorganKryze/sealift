@@ -462,6 +462,8 @@ export function RefusedDetails({ archive, imp, trusted, name }: RefusedDetailsPr
         </span>
       </p>
       {facts.cause === "key" ? <Keys signer={facts.signer} trusted={trusted} /> : <Files facts={facts} trusted={trusted} />}
+      {/* An import that offers its own action holds the one next step, so the generic one would contradict it. */}
+      {imp?.again ? null : (
       <section className="mt-7">
         <h4 className="mb-1.5 text-[15px] font-semibold text-ink">What to do</h4>
         <WhatToDo facts={facts} />
@@ -470,6 +472,7 @@ export function RefusedDetails({ archive, imp, trusted, name }: RefusedDetailsPr
         </div>
         <ContactCard caption={facts.cause === "key" ? "To trust another key" : "If the new copy is refused too"} />
       </section>
+      )}
     </div>
   )
 }

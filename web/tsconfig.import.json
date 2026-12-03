@@ -27,6 +27,7 @@
     "src/components/report",
     "src/components/audit",
     "src/components/ui",
+    "src/lib/nonce.ts",
     "src/components/brand",
     "src/components/frame/frame.tsx",
     "src/components/home/blocks.tsx",

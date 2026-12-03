@@ -11,10 +11,22 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - An analysis that stops on a dependency the registry or the index does not hold names it, its version and the host, such as xlsx 0.20.3 not on registry.npmjs.org. **Analyse without** starts a new analysis that leaves those dependencies out, for 1 to 10 of them and fewer than half of the project's. The stored manifest does not change. [Troubleshooting](docs/troubleshooting.md#a-dependency-is-not-on-registrynpmjsorg) describes it.
 - Review asks a reason for each dependency left out, and the export signs each one with the host that did not hold it and its reason.
 - The import report lists the dependencies an archive does not carry under `Not in this archive`, with the host and the reason, and the audit and its CSV show each one. [Importing](docs/importing.md#an-imports-report) describes it.
+- A refused import's page offers the one action its cause allows. **Retry** shows when this side now trusts another key than the one the attempt checked with, or when the cause was on this side; **Start again** when only the typed sha256 differed; **Import the new archive** when new files wait in the folder. Any other refusal says to carry a new archive into the folder. A refused archive's row on Archives offers `Open import` in place of `Start`. `again` on the import service's imports says which, if any. [Importing](docs/importing.md#what-a-refused-import-offers) lists them.
 
 ### Changed
 
 - A pip pin the index does not hold reads `Not on <host>`, such as `Not on pypi.org`.
+
+### Fixed
+
+- Review no longer reads Ready to seal while the instance prepares its tools, for an add, an update or a pip project. It reads This instance is still preparing its tools, names the tools it waits for, keeps **Seal** disabled, and opens it once the tools are ready, with no reload. [Adding packages](docs/adding.md#seal) describes the wait.
+- **Follow their preparation on Home**, on a notice that the tools are not ready, now opens Preparing this instance. It used to land on Home with nothing to follow.
+- A pip export on a server with no package index is refused before its reasons are asked. API callers, and an add's Review through `review-check`, now see `this server is not set up to export pip projects` first. They used to be asked every reason, then refused.
+- An analysis still waiting in the queue when the server restarts is kept. Its Analyse step reads Analysis interrupted, then The server restarted before it started. **Start again** queues it with its request, an add's packages and moves included. It used to vanish from the session. `neverStarted` marks it in the API. [Troubleshooting](docs/troubleshooting.md#an-analysis-shows-analysis-interrupted-after-a-restart) describes it.
+
+### Security
+
+- The collection server sends the import service's `Content-Security-Policy`, `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` on every answer, so its pages load scripts, styles, images and fonts from their own origin only and no other site can frame them. The page carries one style nonce per response, and no cache may keep it. [Deployment](docs/deployment.md#reverse-proxy) says what a proxy in front must leave alone.
 
 ## [0.10.0] - 2026-12-02
 

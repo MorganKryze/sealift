@@ -929,6 +929,22 @@ func TestQueueExportRefusesASelectionForPip(t *testing.T) {
 	}
 }
 
+// The missing index comes before the selection rule: a server with no
+// index answers that it cannot export pip whatever the body selects.
+func TestPipExportRefusesWithoutTheIndexBeforeTheSelection(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	f.svc.SetPip(nil, nil)
+	req := ExportRequest{Selection: map[string][]string{"requests": {"2.32.3"}}, IncludeProject: true}
+
+	if _, err := f.svc.QueueExport(f.project.ID, f.ref.ID, req); !errors.Is(err, ErrPipNotSetUp) || errors.Is(err, ErrPipSelection) {
+		t.Errorf("QueueExport = %v, want ErrPipNotSetUp", err)
+	}
+	if _, err := f.svc.CheckExport(f.project.ID, f.ref.ID, req); !errors.Is(err, ErrPipNotSetUp) || errors.Is(err, ErrPipSelection) {
+		t.Errorf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, f.project)
+}
+
 // A cancel that lands after the scan step leaves a complete pip-result.json
 // in an analysis that is not done, so the state alone must refuse it.
 func TestQueueExportRefusesAPipAnalysisNotDone(t *testing.T) {
@@ -1021,6 +1037,74 @@ func TestQueueExportRefusesPipWithoutTheIndex(t *testing.T) {
 		t.Fatalf("QueueExport = %v, want a refusal saying the server cannot export pip", err)
 	}
 	noExportReserved(t, f.project)
+}
+
+// A server that cannot export pip at all says so first: asking the reasons
+// before would have the user write them for an export that cannot run.
+func TestQueueExportRefusesPipWithoutTheIndexBeforeTheReasons(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	path := filepath.Join(f.ref.Dir, "pip-result.json")
+	var res PipResult
+	if err := f.st.ReadJSON(path, &res); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(res.Packages, func(p PipPackage) bool { return p.Name == "requests" })
+	if i < 0 {
+		t.Fatal("the analysis lists no requests")
+	}
+	res.Packages[i].Yanked = &PipYanked{Reason: "Broken release"}
+	if err := f.st.WriteJSON(path, res); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetPip(nil, nil)
+
+	_, err := f.svc.QueueExport(f.project.ID, f.ref.ID, ExportRequest{Selection: map[string][]string{}})
+	var reasons *ErrInvalidReasons
+	if !errors.Is(err, ErrPipNotSetUp) || errors.As(err, &reasons) {
+		t.Fatalf("QueueExport = %v, want ErrPipNotSetUp and no reason asked", err)
+	}
+	noExportReserved(t, f.project)
+}
+
+// The check refuses as the export does, before it decodes the analysis's
+// result: an unreadable result still answers that the server cannot export
+// pip.
+func TestCheckExportRefusesPipWithoutTheIndex(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	if err := os.WriteFile(filepath.Join(f.ref.Dir, "pip-result.json"), []byte("{"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetPip(nil, nil)
+
+	if _, err := f.svc.CheckExport(f.project.ID, f.ref.ID, ExportRequest{Selection: map[string][]string{}}); !errors.Is(err, ErrPipNotSetUp) {
+		t.Fatalf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, f.project)
+}
+
+// The missing index comes before the analysis is even looked up: an id
+// that names no analysis still answers that the server cannot export pip.
+func TestPipExportRefusesWithoutTheIndexBeforeReadingTheAnalysis(t *testing.T) {
+	svc, st := newTestService(t)
+	project, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", "requests==2.32.3\n")}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatalf("CreatePipProject: %v", err)
+	}
+	const unknown = "20260917T101502Z"
+	req := ExportRequest{Selection: map[string][]string{}}
+
+	if _, err := svc.QueueExport(project.ID, unknown, req); !errors.Is(err, ErrPipNotSetUp) {
+		t.Errorf("QueueExport = %v, want ErrPipNotSetUp", err)
+	}
+	if _, err := svc.CheckExport(project.ID, unknown, req); !errors.Is(err, ErrPipNotSetUp) {
+		t.Errorf("CheckExport = %v, want ErrPipNotSetUp", err)
+	}
+	noExportReserved(t, project)
+
+	svc.SetPip(nil, &pip.Client{})
+	if _, err := svc.QueueExport(project.ID, unknown, req); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("with an index, QueueExport = %v, want store.ErrNotFound", err)
+	}
 }
 
 // The import refuses a manifest that lists no package, so an archive of an

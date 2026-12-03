@@ -55,6 +55,8 @@ export function FailureBlock({ projectId, analysisId, heading, sub, cause, tone,
     enabled: log === undefined,
   })
   const failure = tone === "failure"
+  // A cause that lists what stopped it needs the block's width: beside the actions it wraps into a narrow column.
+  const stacked = Boolean(cause?.items?.length)
 
   return (
     <div>
@@ -64,7 +66,8 @@ export function FailureBlock({ projectId, analysisId, heading, sub, cause, tone,
         <div
           role={failure ? "alert" : undefined}
           className={cn(
-            "animate-enter mt-5 grid grid-cols-[20px_minmax(0,1fr)] items-start gap-x-3 gap-y-3 px-4 py-3.5 sm:grid-cols-[20px_minmax(0,1fr)_auto]",
+            "animate-enter mt-5 grid grid-cols-[20px_minmax(0,1fr)] items-start gap-x-3 gap-y-3 px-4 py-3.5",
+            !stacked && "sm:grid-cols-[20px_minmax(0,1fr)_auto]",
             failure ? "tinted-bad" : "rounded-lg border border-rule-2",
           )}
         >
@@ -85,16 +88,19 @@ export function FailureBlock({ projectId, analysisId, heading, sub, cause, tone,
             ) : null}
             <p className="mt-1.5 max-w-[62ch] text-[13px] text-ink-2">{cause.diagnosis}</p>
           </div>
-          <div className="col-start-2 flex flex-wrap gap-3 self-end sm:col-start-3">{actions}</div>
+          <div className={cn("col-start-2 flex flex-wrap gap-3", stacked ? "justify-end" : "self-end sm:col-start-3")}>{actions}</div>
         </div>
       ) : null}
       {log === undefined ? (
+        // An empty log answers nothing, so it offers no control.
+        logQuery.data !== undefined && fileLines(logQuery.data).length === 0 ? null : (
         <LogBlock
           className="mt-3"
           lines={logQuery.data === undefined ? [] : fileLines(logQuery.data)}
           status={logQuery.isError ? "The log did not load." : logQuery.data === undefined ? "Loading" : undefined}
           copyText={logQuery.data || undefined}
         />
+        )
       ) : log.length > 0 ? (
         <LogBlock className="mt-3" lines={log} copyText={log.map((line) => line.text).join("\n")} />
       ) : null}

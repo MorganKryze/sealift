@@ -138,6 +138,8 @@ location / {
 
 A buffering proxy shows as progress that stalls, then jumps to the end.
 
+sealift sends a `Content-Security-Policy` on every answer. It allows scripts, styles, images, fonts and connections from the page's own origin only, with `frame-ancestors 'none'`, beside `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The page adds one style nonce to the policy for each response and is sent with `Cache-Control: no-store`. A proxy in front must not override these headers or add a second policy, inject a script or a stylesheet into the page, frame it, or cache the page. At commit 88c6bdc, the UI gate loaded every collection screen it covers, and every font face, straight from the server with no proxy in front, and recorded no policy violation. No proxy was tested.
+
 ## Outbound access
 
 sealift needs HTTPS to these hosts, at start and for each analysis and export. A host the start cannot reach keeps the instance not ready, and `GET /api/instance` gives the cause.

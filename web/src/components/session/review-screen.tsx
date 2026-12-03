@@ -1,10 +1,11 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowRight, ArrowUpRight, ChevronDown, Info, LoaderCircle, Lock, Minus, Pause } from "lucide-react"
-import { useEffect, useId, useState, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { ProblemError } from "@/api/client"
 import { checkReview, getProjectManifest, queueExport, type Analysis, type DependencyResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
+import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { ReadySummary } from "@/components/session/ready-summary"
 import { MissingRows, ReasonsBlock } from "@/components/session/reasons-block"
@@ -14,6 +15,7 @@ import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons, useSelection } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
+import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needKey, reasonsFor } from "@/lib/addReview"
 import { exportSelection } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
@@ -110,7 +112,11 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     placeholderData: keepPreviousData,
     staleTime: Infinity,
     enabled: Boolean(result),
+    // The tools turn ready on their own, so the page asks again until the answer changes.
+    refetchInterval: askWhileToolsMissing,
   })
+  const heading = useRef<HTMLHeadingElement>(null)
+  const toolsWait = useToolsWait(check, heading)
   const answer = check.data
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
   // Seal reads only the answer to the request as it stands.
@@ -123,6 +129,10 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
         prev ? { ...prev, exports: [...(prev.exports ?? []), created] } : prev,
       )
       onNavigateStep("export")
+    },
+    // The check answered before the tools went missing: drop it so the page waits with them.
+    onError: (error) => {
+      if (toolsMissing(error)) void queryClient.invalidateQueries({ queryKey: ["review-check", project.id, analysis.id] })
     },
   })
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
@@ -171,7 +181,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
         .find(({ key, d }) => total(rowVectors(key, d, picked(d)).flat()) > 0)
 
   // The server refuses an export that selects no version, so a recorded reason alone leaves nothing to seal.
-  const title =
+  const title = toolsWait ? "This instance is still preparing its tools" :
     !answer && (result.without?.length ?? 0) > 0
       ? "Checking the review"
       : ready
@@ -182,7 +192,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
           ? "One thing needs you"
           : `${plural(things, "thing", "things")} need you`
   const names = [...missingWaiting, ...waiting.map((n) => n.label)]
-  const cause =
+  const cause = toolsWait ? "Opens once its tools are ready." :
     names.length > 0
       ? `Opens once ${andList(names)} ${names.length === 1 ? "has" : "have"} a reason.`
       : changed === 0
@@ -229,7 +239,8 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
       <StepBar steps={steps} />
 
       <div className={ready ? "mb-1" : "mb-5"}>
-        <h1 className="text-[28px] font-bold tracking-tight text-ink">{title}</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-[28px] font-bold tracking-tight text-ink outline-none">{title}</h1>
+        {toolsWait ? <ToolsWaitNotice problem={toolsWait.problem} className="mt-3" /> : null}
         {ready ? null : (
           <p data-known-cves className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[15px] text-muted">
             <span>Known CVEs</span>{" "}

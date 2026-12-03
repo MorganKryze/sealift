@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { ProblemError } from "@/api/client"
 import { checkReview, getProjectManifest, queueExport, type Analysis, type Candidate, type DependencyResult, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { ReviewScreen } from "@/components/session/review-screen"
 
@@ -462,5 +463,56 @@ describe("the Review step bar on an earlier crossing", () => {
       </QueryClientProvider>,
     )
     expect(within(screen.getByRole("navigation", { name: "Session steps" })).queryByText(", cancelled")).toBeNull()
+  })
+})
+
+describe("the update Review while the instance prepares its tools", () => {
+  const WAIT = "This instance is still preparing its tools"
+  // The body the export's own check writes while the start still prepares Trivy.
+  const preparing = () => new ProblemError(409, { type: "tools-missing", title: "tools not ready", status: 409, detail: "the start has not prepared every tool yet; missing lists what it waits for", missing: ["trivy"] })
+  const plain = () => analysisOf("20261202T111500Z", [update("lodash", "4.17.20", "4.17.21", [cve("CVE-2021-23337", "HIGH", "lodash@4.17.20", "4.17.21")])])
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("titles the wait, names what it waits for and keeps Seal disabled", async () => {
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    renderReview(plain())
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(screen.queryByText("Ready to seal")).not.toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent("Waiting for Trivy.")
+    expect(screen.queryByText(/tools not ready|missing lists/)).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Follow their preparation on Home" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once its tools are ready.")
+  })
+
+  it("asks again every 5 seconds and opens on the next answer", async () => {
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    renderReview(plain())
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked)
+    vi.mocked(checkReview).mockResolvedValue(checked())
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await screen.findByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
+  it("enters the wait when Seal meets the tools being prepared", async () => {
+    renderReview(plain())
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    vi.mocked(queueExport).mockRejectedValue(preparing())
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    fireEvent.click(seal())
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 })

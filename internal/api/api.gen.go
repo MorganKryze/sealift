@@ -361,6 +361,9 @@ type Analysis struct {
 	Failure *Failure `json:"failure,omitempty"`
 	Id      string   `json:"id"`
 
+	// NeverStarted True when a restart found the analysis waiting in the queue, so no step ran. Absent otherwise, and from every analysis recorded before this field existed.
+	NeverStarted *bool `json:"neverStarted,omitempty"`
+
 	// PipResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 	PipResult *PipAnalysisResult `json:"pipResult,omitempty"`
 

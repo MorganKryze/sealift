@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 
@@ -46,14 +47,20 @@ export function ProblemNotice({ status, problem, className, children }: ProblemN
           {!problem && status > 0 ? (
             <p className="text-muted">The server answered, but no detail reached the browser, which a proxy in front of sealift can cause. The sealift container's log names the cause.</p>
           ) : null}
-          {problem?.type === "tools-missing" ? (
-            <Link to="/" className="mt-2 inline-block font-medium text-accent underline underline-offset-2">
-              Follow their preparation on Home
-            </Link>
-          ) : null}
+          {problem?.type === "tools-missing" ? <PreparationLink /> : null}
           {children}
         </>
       )}
     </div>
+  )
+}
+
+// A ready answer stays cached and Home shows the preparation only on a not-ready one, so the click asks the instance again.
+export function PreparationLink() {
+  const queryClient = useQueryClient()
+  return (
+    <Link to="/" onClick={() => void queryClient.invalidateQueries({ queryKey: ["instance"] })} className="mt-1 inline-flex min-h-8 items-center font-medium text-accent underline underline-offset-2">
+      Follow their preparation on Home
+    </Link>
   )
 }

@@ -14,7 +14,7 @@ import { createRoot } from "react-dom/client"
 import { applyTheme, readStoredTheme } from "@/components/theme-toggle"
 
 import { retryOnlyTransient } from "./api/queries"
-import { adoptStyleNonce } from "./lib/nonce"
+import { adoptStyleNonce } from "@/lib/nonce"
 import { routeTree } from "./routeTree.gen"
 
 const router = createRouter({ routeTree })

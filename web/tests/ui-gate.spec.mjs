@@ -535,6 +535,13 @@ const termsWhole = () => {
 async function inspect(page, { where, capture, url, width, theme, prepare, ready, extra }) {
   const failures = []
   await page.setViewportSize({ width, height: 800 })
+  // Both servers send a content security policy; anything a screen loads or injects against it fails the test.
+  await page.addInitScript(() => {
+    window.__violations = []
+    document.addEventListener("securitypolicyviolation", (e) => {
+      window.__violations.push(`${e.violatedDirective} blocked ${e.blockedURI || "inline"}`)
+    })
+  })
   await prepare?.(page)
   if (theme === "dark") {
     await page.emulateMedia({ colorScheme: "light" })
@@ -567,6 +574,7 @@ async function inspect(page, { where, capture, url, width, theme, prepare, ready
     await page.screenshot({ path: join(CAPTURES, `${capture}-${width}-${theme}.png`), fullPage: true, animations: "disabled" })
   }
   failures.push(...(await extra?.(page) ?? []))
+  for (const v of await page.evaluate(() => window.__violations ?? [])) failures.push(`${where} · content security policy: ${v}`)
   return failures
 }
 
@@ -703,12 +711,6 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
           prepare: async (p) => {
             // The gateway forwards the token the realm issued; the page never sees it.
             await p.setExtraHTTPHeaders({ "X-Access-Token": fixtures.token(route.user) })
-            await p.addInitScript(() => {
-              window.__violations = []
-              document.addEventListener("securitypolicyviolation", (e) => {
-                window.__violations.push(`${e.violatedDirective} blocked ${e.blockedURI || "inline"}`)
-              })
-            })
             p.on("request", (req) => {
               const { pathname } = new URL(req.url())
               if (COLLECTION_API.test(pathname)) stray.push(`${where} · ${pathname}: a collection route was called`)
@@ -750,7 +752,6 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
             if (route.scroll) await p.evaluate((part) => window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * part), route.scroll)
           },
           extra: async (p) => {
-            const violations = await p.evaluate(() => window.__violations)
             // A table whose head and foot must stay in view while its rows scroll under the 52 px top bar.
             const unstuck = route.sticky
               ? await p.evaluate(() => {
@@ -796,7 +797,6 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
               ...stray,
               ...unstuck.map((u) => `${where} · ${u}`),
               ...crossed.map((c) => `${where} · ${c}`),
-              ...violations.map((v) => `${where} · content security policy: ${v}`),
               ...shown.map((t) => `${where} · button "${t}": the hidden label is visible, so the stylesheet lacks .sr-only`),
             ]
           },
@@ -869,6 +869,31 @@ for (const route of [...PHONE.collection.map((r) => ({ ...r, role: "collection" 
       expect(failures, failures.join("\n")).toEqual([])
     })
   }
+}
+
+// A screen loads a font face only for the characters it shows, so the gate's text alone reaches few of them: this
+// loads every face each side declares, against its policy, which allows no data: URI.
+for (const side of [{ role: "collection", url: UI.baseURL, ready: "Start a crossing" }, { role: "import", url: `${IMPORT.baseURL}/import`, user: "alice", ready: "Not imported yet" }]) {
+  test(`every font face the ${side.role} declares loads under its policy`, async ({ page }) => {
+    const failures = await inspect(page, {
+      where: `${side.role} every font face`,
+      capture: `${side.role}-fonts`,
+      url: side.url,
+      width: 1280,
+      theme: "light",
+      prepare: side.user ? (p) => p.setExtraHTTPHeaders({ "X-Access-Token": fixtures.token(side.user) }) : undefined,
+      ready: async (p) => {
+        await p.getByText(side.ready, { exact: true }).first().waitFor({ timeout: 15_000 })
+        const faces = await p.evaluate(async () => {
+          const all = [...document.fonts]
+          await Promise.allSettled(all.map((f) => f.load()))
+          return all.length
+        })
+        if (faces === 0) throw new Error("the page declares no font face")
+      },
+    })
+    expect(failures, failures.join("\n")).toEqual([])
+  })
 }
 
 test("the collection server turned ready on the seeded tools and asked its stand-in nothing", async () => {

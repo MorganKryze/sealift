@@ -34,6 +34,10 @@ import (
 // ErrPipSelection reports a selection sent for a pip export.
 var ErrPipSelection = errors.New("jobs: a pip export carries the analysis's whole set and takes no selection")
 
+// ErrPipNotSetUp reports a pip export or check on a server with no package
+// index, which can export no pip project at all.
+var ErrPipNotSetUp = errors.New("jobs: this server is not set up to export pip projects")
+
 // ErrPipNotExportable reports a pip analysis whose result is unreadable,
 // lists no package, or lists a package with no wheel.
 var ErrPipNotExportable = errors.New("jobs: the pip analysis has no wheel for every package")

@@ -131,4 +131,14 @@ export const states = [
   },
   { path: `${PATH}?analysis=20261118T101500Z`, name: "cancelled", ready: "Analysis cancelled" },
   { path: PATH, name: "interrupted", before: (page) => withAnalysis(page, { state: "interrupted" }), ready: "Analysis interrupted" },
+  // As the start's sweep keeps an analysis it found queued: no step ran, so no steps, no tool versions and an empty log.
+  {
+    path: PATH,
+    name: "interrupted before it started",
+    before: async (page) => {
+      await withAnalysis(page, { state: "interrupted", neverStarted: true })
+      await logOf(page, "")
+    },
+    ready: "The server restarted before it started. Your package.json is kept.",
+  },
 ]

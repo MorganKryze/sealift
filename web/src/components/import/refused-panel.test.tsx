@@ -199,3 +199,16 @@ describe("the refused panel", () => {
     }
   })
 })
+
+describe("a refused import that offers its own action", () => {
+  it.each(["key", "service", "expected-sha256"] as const)("shows no generic What to do when again is %s", (again) => {
+    render(<RefusedDetails imp={refusedImport("signed with a key this side does not trust", { again })} trusted={TRUSTED} />)
+    expect(screen.queryByRole("heading", { name: "What to do" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument()
+  })
+
+  it("keeps What to do when no action is offered", () => {
+    render(<RefusedDetails imp={refusedImport("signed with a key this side does not trust")} trusted={TRUSTED} />)
+    expect(screen.getByRole("heading", { name: "What to do" })).toBeInTheDocument()
+  })
+})

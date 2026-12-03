@@ -211,12 +211,51 @@ func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (G
 	return GetImport200JSONResponse(out), nil
 }
 
+// serviceReason begins the reason of a refusal no check made: the
+// service's own failure, never the archive's.
+const serviceReason = "could not check the archive: "
+
+// otherKeyReason begins archive.CheckSignature's refusal of a manifest
+// signed by a key this side does not trust.
+const otherKeyReason = "the manifest is signed by another key"
+
+// expectedRefusal is archive.Verify's whole refusal of an archive that
+// matched its manifest and differs only from the typed sha256.
+var expectedRefusal = regexp.MustCompile(`^archive sha256 [0-9a-f]{64} differs from the expected sha256 [0-9a-f]{64}$`)
+
+// againOf is why the refused attempt a may run again on the same files,
+// from its record and the key sha256 the service trusts now; "" when a did
+// not end refused or the archive, its manifest or its signature caused it.
+func againOf(a imports.Attempt, trusted string) ImportAgain {
+	if a.Outcome != importer.OutcomeRefused {
+		return ""
+	}
+	reason, recorded := a.Report.Reason, a.Report.PublicKeySHA256
+	switch {
+	case strings.HasPrefix(reason, otherKeyReason):
+		// Only a key on record may read as changed: sealift 0.7.0 recorded none.
+		if lowerHex64.MatchString(recorded) && lowerHex64.MatchString(trusted) && recorded != trusted {
+			return Key
+		}
+	case strings.HasPrefix(reason, serviceReason):
+		return Service
+	case expectedRefusal.MatchString(reason):
+		return ExpectedSha256
+	}
+	return ""
+}
+
 // answer is the contract's shape of imp, with its rank in the queue while its
-// latest attempt waits there.
+// latest attempt waits there, and why it may run again once refused.
 func (h *Handlers) answer(imp imports.Import) (Import, error) {
 	out, err := toImport(imp)
 	if err != nil {
 		return Import{}, err
+	}
+	if n := len(imp.Attempts); n > 0 {
+		if again := againOf(imp.Attempts[n-1], h.settings.PublicKeySHA256); again != "" {
+			out.Again = &again
+		}
 	}
 	if imp.Outcome() == string(imports.StatusQueued) {
 		if n, ok := h.store.Ahead(imp.User, imp.ID); ok {
@@ -464,7 +503,7 @@ func (h *Handlers) RunAttempt(ctx context.Context, imp imports.Import, dir strin
 	work, err := os.MkdirTemp(dir, "run-")
 	if err != nil {
 		h.log.Error("could not make a working directory", "user", imp.User, "id", imp.ID, "error", cleanText(err.Error()))
-		return h.stopped(imp, importer.OutcomeRefused, "could not check the archive: no working directory"), nil
+		return h.stopped(imp, importer.OutcomeRefused, serviceReason+"no working directory"), nil
 	}
 	defer os.RemoveAll(work)
 	// Every recorded key passed ArchiveKey, so it sits under one of the two folders.

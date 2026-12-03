@@ -223,11 +223,21 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
         </Section>
       ) : null}
       {signed ? (
-        <Section title="Changes" aside={<span className="text-[13px] text-muted">{`${COUNT.format(signed.updates.length + signed.kept.length + signed.unchanged + signed.jumps.reduce((n, j) => n + j.packages.length, 0))} direct dependencies`}</span>}>
+        <Section title="Changes" aside={<span className="text-[13px] text-muted">{directLine(signed)}</span>}>
           <Changes review={signed} />
         </Section>
       ) : null}
       <Integrity report={report} />
     </article>
   )
+}
+
+/**
+ * The direct dependencies the review covers, counted as the Review counts them: a dependency updated on its
+ * line and kept from its next major, or jumping to more than one version, is one dependency.
+ */
+function directLine(signed: NonNullable<ImportReport["review"]["signed"]>): string {
+  const names = new Set([...signed.updates.map((u) => u.name), ...signed.kept.map((k) => k.name), ...signed.jumps.flatMap((j) => j.packages.map((p) => p.name))])
+  const n = names.size + signed.unchanged
+  return `${COUNT.format(n)} ${n === 1 ? "direct dependency" : "direct dependencies"}`
 }

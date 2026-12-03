@@ -86,7 +86,7 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, jobs.ErrNothingToExport), errors.Is(err, jobs.ErrPipSelection), errors.Is(err, jobs.ErrAddProjectTree), errors.Is(err, store.ErrInvalidTarget), errors.Is(err, store.ErrInvalidRequirements), errors.Is(err, store.ErrInvalidLimits), errors.Is(err, jobs.ErrWithout):
 		return http.StatusBadRequest
-	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut):
+	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, jobs.ErrPipNotSetUp), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut):
 		return http.StatusConflict
 	case errors.Is(err, tools.ErrReleaseSourceUnavailable):
 		return http.StatusBadGateway
@@ -328,6 +328,9 @@ func analysisToAPI(info store.AnalysisInfo) Analysis {
 		if len(info.Failure.Missing) > 0 && json.Unmarshal([]byte(info.Failure.Missing), &missing) == nil && missing.Dependencies != nil {
 			a.Failure.Missing = &missing
 		}
+	}
+	if info.NeverStarted {
+		a.NeverStarted = &info.NeverStarted
 	}
 	return a
 }

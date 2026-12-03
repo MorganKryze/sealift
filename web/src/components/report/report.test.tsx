@@ -253,6 +253,13 @@ describe("Report", () => {
     expect(last()).toHaveClass("text-info")
   })
 
+  it("counts a dependency updated on its major and kept from the next once, as the Review does", () => {
+    const kept = { name: "package-00", version: "1.0.1", jump: "2.0.0" }
+    const jumps = [{ family: "", packages: [{ name: "next", from: "13.5.6", to: "14.2.3" }, { name: "next", from: "13.5.6", to: "15.0.0" }], reason: REASON }]
+    render(<Report report={report({ review: { ...report().review, signed: signed({ kept: [kept], jumps, unchanged: 0 }) } })} />)
+    expect(text(block("Changes"))).toContain("3 direct dependencies")
+  })
+
   it("groups the changes with their counts and no Left column", () => {
     render(<Report report={report()} />)
     const changes = block("Changes")

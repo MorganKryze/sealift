@@ -4,6 +4,8 @@ This page lists every route of the HTTP API, what it is for, and how it fails, t
 
 Every route lives under `/api`, except `/healthz` and `/livez`. Request and response bodies are JSON unless stated.
 
+Every answer of the server, its screens, files and health routes included, carries `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, the import service's policy, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The page, at `/` and at every address of the interface, adds `'nonce-<n>'` to `style-src`: 16 random bytes in base64, drawn for each answer and named in the page's `csp-nonce` meta. The page is sent with `Cache-Control: no-store`. The logo route sends its own policy ([Instance](#instance)).
+
 ## Errors
 
 A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)):
@@ -17,7 +19,7 @@ A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc
 | Status | When |
 | --- | --- |
 | 400 | An invalid body: a manifest or a requirements file sealift refuses, a selection it did not resolve, an empty export, an export whose reasons fall short, a target or limit out of range |
-| 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404) |
+| 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404). On a server with no package index, a pip project's export answers its 409 first and `review-check` its refusal, even for an unknown analysis. |
 | 405 | A method the route does not serve; the `Allow` header lists the methods it serves |
 | 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running |
 | 410 | A route a past release served; [Removed routes](#removed-routes) names what replaces it |
@@ -110,6 +112,8 @@ The states are `queued`, `running`, `done`, `failed`, `cancelled` and `interrupt
 {"message":"resolve project: pnpm install: ERR_PNPM_NO_MATCHING_VERSION No matching version found for left-pad@99.0.0: exit status 1","step":"resolve-project"}
 ```
 
+An `interrupted` analysis carries `neverStarted: true` when a restart found it still waiting in the queue, so no step ran. It keeps its request, and `POST /api/projects/{projectId}/analyses?retry=<analysisId>` queues it again from it, an add's packages and moves included. The field is absent otherwise, and from every analysis recorded by sealift 0.10.0 or earlier.
+
 ### A dependency the registry does not hold
 
 When pnpm stops at `resolve-project` on a version or a package the registry does not hold, sealift asks the deployment's registry about every dependency the project's set names. `failure.missing` then lists each one the registry's own answer confirms missing:
@@ -179,8 +183,8 @@ A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
 
 | Route | Purpose |
 | --- | --- |
-| `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, or when a tool the export needs is not ready (`tools-missing`). |
-| `POST /api/projects/{projectId}/analyses/{analysisId}/review-check` | What the export would say of the same body, without queueing or writing anything, below. |
+| `POST /api/projects/{projectId}/analyses/{analysisId}/exports` | Queue an export. The body maps each dependency to the versions to include: `{"selection":{"express":["4.20.0"]}}`. `includeProject: true` also packs the current project's own packages; the interface leaves it false. `reasons` carries the reasons the selection needs, below. 400 for a version the analysis did not resolve, an export that packs nothing, `includeProject: true` on an npm add's export, or reasons that fall short; 409 when the analysis is not done, when `includeProject` is true and the analysis has no readable scan of the project's lockfile (`project.trivy.json`) or its lockfile is too large to walk, when a tool the export needs is not ready (`tools-missing`), or for a pip export on a server with no package index. |
+| `POST /api/projects/{projectId}/analyses/{analysisId}/review-check` | What the export would say of the same body, without queueing or writing anything, below. 409 `tools-missing` while a tool the export needs is not ready, as the export answers. |
 | `GET /api/projects/{projectId}/exports/{exportId}` | The export: state, steps, failure, and once done its files. |
 | `DELETE /api/projects/{projectId}/exports/{exportId}` | Delete the export and its files. |
 | `POST /api/projects/{projectId}/exports/{exportId}/cancel` | Cancel the export, running or queued. |
@@ -237,17 +241,18 @@ A done export signs the reasons into the `review` of `manifest.json`. [Archive f
 
 ### Checking a request before the export
 
-`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404. The add's Review sends exactly the reasons `needs` lists.
+`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404, except for a pip project on a server with no package index, which answers the refusal `this server is not set up to export pip projects` first. While the instance prepares its tools, it answers 409 `tools-missing` with `missing`, as the export does, and reads no analysis. The add's Review sends exactly the reasons `needs` lists.
 
 ### pip exports
 
 A pip export carries every package of the analysis, each with the wheel the analysis recorded. Its body holds an empty selection and the reasons the set needs: `{"selection":{},"reasons":[...]}`. The server checks the request against the stored analysis and the policy of its start, in this order, and a refused request creates no export:
 
-1. 400 when the selection names a package, since the set is the analysis's.
-2. 409 when the analysis is not done or lists no package.
-3. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `jobs: 1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
-4. 409 when a refuse rule applies, whatever the reasons.
-5. 400 when the reasons fall short, as [Reasons of a pip export](#reasons-of-a-pip-export) lists.
+1. 409 when the server has no package index, with the detail `this server is not set up to export pip projects`. The server reads neither the analysis nor the reasons first.
+2. 400 when the selection names a package, since the set is the analysis's.
+3. 409 when the analysis is not done or lists no package.
+4. 409 when a package has no recorded wheel, or `blocking` names it. The detail counts and names them, such as `1 package has no wheel for the target, so the set cannot cross: <name> <version>`.
+5. 409 when a refuse rule applies, whatever the reasons.
+6. 400 when the reasons fall short, as [Reasons of a pip export](#reasons-of-a-pip-export) lists.
 
 A queued pip export runs these steps:
 
@@ -483,6 +488,16 @@ An import gives `id`, `createdAt`, the `archive`, `manifest` and `signature` obj
 | `refused` | A check failed, or the archive, its manifest or its signature changed in MinIO since the import was created (`the archive changed in MinIO; start a new import`, reading `the manifest` or `the signature` for `the archive` when that object moved). This attempt published nothing. |
 | `interrupted` | The service stopped, or restarted, before the attempt ended. |
 | `cancelled` | The user cancelled the attempt (see [Cancelling an import](#cancelling-an-import)). |
+
+An import whose latest attempt ended `refused` may carry `again`, why that attempt may pass on the same files. The service decides it from the attempt's record and the key it trusts now, and never stores it:
+
+| `again` | When |
+| --- | --- |
+| `key` | The signature check refused the manifest as signed by another key, and the key the service trusts now differs from the `publicKeySha256` the attempt recorded. An attempt with no recorded key never reads as `key`. |
+| `service` | The reason is the service's own and begins `could not check the archive: `. |
+| `expected-sha256` | The archive matched its manifest and only the sha256 typed at the start differed. |
+
+`again` is absent for any other refusal, and from every answer of sealift 0.10.0 or earlier. It drives the screens only: `POST /api/imports` and the retry accept the same files either way.
 
 An attempt reads the manifest, the signature and the archive from MinIO once each, on condition that each still has the ETag recorded at the start. Its working files sit in a private directory below the import's own and are removed when the attempt ends, whatever the outcome. A read waits at most 60 seconds for the next bytes, and a list or a description at most 30 seconds. The token is checked when a request arrives and not again: an attempt that started goes on after the token's expiry.
 

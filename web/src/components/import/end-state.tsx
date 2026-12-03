@@ -33,7 +33,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { reportAddress } from "@/components/report/report"
 import { Term } from "@/components/ui/term"
 import { ImportApiError } from "@/import/api/client"
-import { useMe, useRetryImport } from "@/import/api/queries"
+import { useMe, useRetryImport, type Archive as ListedArchive } from "@/import/api/queries"
 import { CAUSES, causeOf, causeWords, copyRequest, nexusPath, type Cause } from "@/import/lib/kinds"
 import { archiveName, counts, ecosystemOf, importCounts, latestAttempt, publishedFiles, type Import, type ReportPackage } from "@/import/lib/outcome"
 import { cn, formatBytes, formatWhen } from "@/lib/utils"
@@ -558,3 +558,65 @@ function DoneEnd({ imp }: { imp: Import }) {
   )
 }
 
+
+const AGAIN_WHY: Record<NonNullable<Import["again"]>, string> = {
+  key: "This side now trusts another key than the one this attempt checked with.",
+  service: "The cause was on this side, not in the archive.",
+  "expected-sha256": "",
+}
+
+const nextAction = cn(buttonVariants({ size: "page" }), "max-sm:h-11")
+
+/**
+ * The one action a refused import allows, under its details: new files in the folder open their own confirmation;
+ * else Retry when the key or the service changed since, or Start again for a typed sha256; else where to carry a new archive.
+ */
+export function RefusedNext({ imp, listed }: { imp: Import; listed?: ListedArchive }) {
+  const retry = useRetryImport(imp.id)
+  const key = imp.archive.key
+  const folder = key.slice(0, key.length - archiveName(key).file.length)
+  // The listing names an import only for the files it read: an archive at this key with none holds new files.
+  const fresh = listed?.key === key && !listed.latestImport
+  const failure = retry.isError ? retry.error : null
+  const refused = failure instanceof ImportApiError && failure.status >= 400 && failure.status < 500
+  const why = (failure instanceof ImportApiError ? (failure.problem?.detail ?? failure.problem?.title ?? failure.message) : (failure?.message ?? "")).replace(/\.$/, "")
+
+  let sentence = ""
+  let action: ReactNode = null
+  if (fresh) {
+    action = (
+      <Link to="/import" search={{ start: key }} className={nextAction}>
+        <FolderInput aria-hidden="true" />
+        Import the new archive
+      </Link>
+    )
+  } else if (imp.again === "key" || imp.again === "service") {
+    sentence = AGAIN_WHY[imp.again]
+    action = (
+      <Button size="page" className="max-sm:h-11" disabled={retry.isPending} onClick={() => retry.mutate()}>
+        <RotateCcw aria-hidden="true" />
+        {retry.isPending ? "Starting" : "Retry"}
+      </Button>
+    )
+  } else if (imp.again === "expected-sha256") {
+    action = (
+      <Link to="/import" search={{ start: key }} className={nextAction}>
+        <RotateCcw aria-hidden="true" />
+        Start again
+      </Link>
+    )
+  } else {
+    sentence = `Carry a new archive into ${folder} to import again.`
+  }
+  return (
+    <div className="mt-6 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-rule pt-4">
+      {sentence ? <p className="min-w-0 flex-1 basis-60 text-sm text-ink-2 [overflow-wrap:anywhere]">{sentence}</p> : null}
+      {action}
+      {failure ? (
+        <p role="alert" className="basis-full text-right text-[13px] text-bad [overflow-wrap:anywhere]">
+          {`${refused ? "The retry was refused" : "The retry could not be started"}: ${why}. Nothing was changed.`}
+        </p>
+      ) : null}
+    </div>
+  )
+}

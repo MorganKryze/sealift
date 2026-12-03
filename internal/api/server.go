@@ -11,6 +11,10 @@ import (
 	"github.com/MorganKryze/sealift/internal/tools"
 )
 
+// screensPolicy limits every load of a page to its own origin and forbids
+// framing, as the import service's ScreensPolicy does.
+const screensPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
 // NewHandlers builds the Handlers every operation of the contract runs
 // against, under the default policy.
 func NewHandlers(st *store.Store, svc *jobs.Service, tm *tools.Manager) *Handlers {
@@ -64,7 +68,7 @@ func Routes(h *Handlers, static fs.FS) http.Handler {
 	mux.HandleFunc("PUT /api/settings", gone("the settings write is gone: the deployment sets them in its policy file, and GET /api/instance reports them"))
 	mux.HandleFunc("/api/signing-key/regenerate", gone("the regenerate route is gone: run sealift signing-key regenerate in the container or pod; GET /api/signing-key reports the key"))
 	mux.Handle("/", SPA(static))
-	routes := boundBodies(mux)
+	routes := secure(boundBodies(mux))
 	if h.Ephemeral > 0 {
 		return noStore(routes)
 	}
@@ -117,6 +121,19 @@ func noStore(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// secure sets the headers every answer carries, screens, files, API and
+// health routes alike. A handler that sets its own policy, as the logo's
+// and the shell's do, replaces this one on its answer.
+func secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", screensPolicy)
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
 }

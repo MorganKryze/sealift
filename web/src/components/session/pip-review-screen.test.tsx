@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ComponentType, ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
 import { checkReview, getProject, queueAnalysis, queueExport, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
@@ -599,5 +599,52 @@ describe("sortVersions", () => {
   it("orders fixed-in versions by version, not by string", () => {
     expect(sortVersions(["1.26.5", "2.0.6", "1.26.17", "2.6.0", "2.0.7", "1.26.18"])).toEqual(["1.26.5", "1.26.17", "1.26.18", "2.0.6", "2.0.7", "2.6.0"])
     expect(sortVersions(["2.0.0", "2.0.0rc1", "10.1", "9.0"])).toEqual(["2.0.0rc1", "2.0.0", "9.0", "10.1"])
+  })
+})
+
+describe("the pip Review while the instance prepares its tools", () => {
+  const WAIT = "This instance is still preparing its tools"
+  const preparing = () => new ProblemError(409, { type: "tools-missing", title: "tools not ready", status: 409, detail: "the start has not prepared every tool yet; missing lists what it waits for", missing: ["uv"] })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("titles the wait, names what it waits for and keeps Seal disabled", async () => {
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    renderReview(READY, WRITTEN)
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(screen.queryByText("Ready to seal")).not.toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent("Waiting for uv.")
+    expect(screen.queryByText(/tools not ready|missing lists/)).not.toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once its tools are ready.")
+  })
+
+  it("asks again every 5 seconds and opens on the next answer", async () => {
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    renderReview(READY, WRITTEN)
+    await screen.findByRole("heading", { level: 1, name: WAIT })
+    const asked = vi.mocked(checkReview).mock.calls.length
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(checkReview).toHaveBeenCalledTimes(asked)
+    vi.mocked(checkReview).mockResolvedValue(checked())
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await screen.findByRole("heading", { level: 1, name: "Ready to seal" })).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+  })
+
+  it("enters the wait when Seal meets the tools being prepared", async () => {
+    renderReview(READY, WRITTEN)
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    vi.mocked(queueExport).mockRejectedValue(preparing())
+    vi.mocked(checkReview).mockRejectedValue(preparing())
+    fireEvent.click(seal())
+    expect(await screen.findByRole("heading", { level: 1, name: WAIT })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 })

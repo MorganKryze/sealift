@@ -32,6 +32,7 @@ export function ArchiveRow({ archive, latest, ownActive, confirmOpen = false }: 
   const { folder, file } = archiveName(archive.key)
   const known = archive.latestImport
   const outcome = known ? (latest?.outcome ?? known.outcome) : undefined
+  const refused = outcome === "refused"
   const start = (
     <Button size="sm" aria-label={`Start import of ${folder}${file}`} aria-expanded={confirming} onClick={() => setConfirming(true)}>
       Start
@@ -43,8 +44,8 @@ export function ArchiveRow({ archive, latest, ownActive, confirmOpen = false }: 
         <p title={file} className={`font-mono text-[13px] font-medium ${clamp}`}>
           {file}
         </p>
-        <p className="mt-1 flex min-w-0 gap-2 text-xs text-muted">
-          <span title={folder} className={`min-w-0 font-mono text-[11.5px] ${clamp}`}>
+        <p className={`mt-1 flex min-w-0 gap-2 text-xs text-muted ${refused ? "flex-wrap" : ""}`}>
+          <span title={folder} className={`min-w-0 font-mono text-[11.5px] ${refused ? "[overflow-wrap:anywhere]" : clamp}`}>
             {folder}
           </span>
           <span className="flex-none whitespace-nowrap before:mr-2 before:content-['·']">{formatBytes(archive.size)}</span>
@@ -56,7 +57,7 @@ export function ArchiveRow({ archive, latest, ownActive, confirmOpen = false }: 
       {archive.importable ? (
         <>
           <div className="min-w-0">
-            <p className="mb-1 text-xs text-muted">Can be imported</p>
+            {refused ? null : <p className="mb-1 text-xs text-muted">Can be imported</p>}
             {known && outcome ? <Latest outcome={outcome} latest={latest} /> : <p className="text-[13px]">Not imported yet</p>}
           </div>
           <div ref={actions} className="md:justify-self-end">
@@ -93,8 +94,10 @@ function Next({ id, outcome, label, start }: { id: string; outcome: string; labe
           Follow
         </Link>
       )
+    // A refused import's page holds the one action its cause allows; Start on the same files would only refuse again.
     case "incomplete":
     case "interrupted":
+    case "refused":
       return (
         <Link to="/imports/$importId" params={{ importId: id }} aria-label={`Open import of ${label}`} className={action}>
           Open import
@@ -117,7 +120,8 @@ function Latest({ outcome, latest }: { outcome: string; latest?: Import }) {
         ) : outcome === "queued" ? (
           <p className="mt-1.5 text-xs text-muted">Waiting its turn</p>
         ) : outcome === "refused" ? (
-          <p className={`mt-1.5 text-xs text-muted ${clamp}`}>{attempt.report.reason || "Reason not recorded"}</p>
+          // A refusal's reason is what the row is for, so it shows whole.
+          <p className="mt-1.5 text-xs text-muted [overflow-wrap:anywhere]">{attempt.report.reason || "Reason not recorded"}</p>
         ) : (
           <div className="mt-1.5">
             <Figures attempt={attempt} />

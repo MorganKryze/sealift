@@ -46,6 +46,7 @@ type AnalysisInfo struct {
 	PnpmVersion  string
 	UvVersion    string
 	Failure      *StepFailure // the first step status.json recorded as failed, nil otherwise
+	NeverStarted bool         // true when a restart found it queued; false before this field existed
 }
 
 // StepFailure names the step an analysis or export failed on and why,
@@ -70,6 +71,7 @@ type analysisStatus struct {
 	PnpmVersion  string            `json:"pnpmVersion"`
 	UvVersion    string            `json:"uvVersion"`
 	Steps        []analysisStepRow `json:"steps"`
+	NeverStarted bool              `json:"neverStarted"`
 	Missing      json.RawMessage   `json:"missing"`
 }
 
@@ -181,6 +183,7 @@ func readAnalysisInfo(projectID, id, dir string) (AnalysisInfo, error) {
 		info.TrivyDBDate = status.TrivyDBDate
 		info.PnpmVersion = status.PnpmVersion
 		info.UvVersion = status.UvVersion
+		info.NeverStarted = status.NeverStarted
 		for _, step := range status.Steps {
 			if step.State == string(Failed) {
 				info.Failure = &StepFailure{Step: step.Name, Message: step.Error, Missing: string(status.Missing)}

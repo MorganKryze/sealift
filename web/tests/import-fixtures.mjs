@@ -52,7 +52,16 @@ export const IDS = {
   doneOne: "20261026T100000Z-a1000011",
   failedWorstNpm: "20261025T150000Z-a1000012",
   failedWorstPip: "20261025T100000Z-a1000013",
+  refusedKeySince: "20261019T150000Z-a1000014",
+  refusedService: "20261019T140000Z-a1000015",
+  refusedTyped: "20261019T130000Z-a1000016",
+  refusedNewFiles: "20261019T120000Z-a1000017",
+  refusedArchiveWorst: "20261019T110000Z-a1000018",
 }
+
+// A 200-character folder, so the refused page names a 214-byte path in full.
+const WORST_FOLDER = `2026-10-19-${"archive-checks-".repeat(12)}${"z".repeat(200 - 11 - 15 * 12)}/`
+if (`${FOLDER}${WORST_FOLDER}`.length !== 214) throw new Error(`the worst folder path holds ${`${FOLDER}${WORST_FOLDER}`.length} bytes, not 214`)
 
 // The live states: the server ends every queued or running attempt it finds at its start, so the page's
 // read of a seeded record is answered with the server's own answer, changed as the store writes that state.
@@ -161,6 +170,13 @@ export const IMPORT = {
     { path: `/imports/${IDS.refusedDigests}`, user: "alice", ready: "Nothing reached Nexus." },
     { path: `/imports/${IDS.refusedLong}`, user: "alice", ready: "Nothing reached Nexus." },
     { path: `/imports/${IDS.refusedSignature}`, user: "alice", ready: "Nothing reached Nexus." },
+    // The one action a refusal allows: Retry for a key trusted since or the service's own cause, Start again for a typed
+    // sha256, the new files the folder holds, and none for the archive's own cause at its worst.
+    { path: `/imports/${IDS.refusedKeySince}`, user: "alice", ready: "This side now trusts another key than the one this attempt checked with." },
+    { path: `/imports/${IDS.refusedService}`, user: "alice", ready: "The cause was on this side, not in the archive." },
+    { path: `/imports/${IDS.refusedTyped}`, user: "alice", ready: "Start again" },
+    { path: `/imports/${IDS.refusedNewFiles}`, user: "alice", ready: "Import the new archive" },
+    { path: `/imports/${IDS.refusedArchiveWorst}`, user: "alice", ready: `Carry a new archive into ${FOLDER}${WORST_FOLDER} to import again.` },
     { path: `/imports/${IDS.interrupted}`, user: "alice", ready: "The service stopped or restarted before this attempt ended." },
     // Queued, checking, publishing and its cancel confirm, then cancelled.
     { path: `/imports/${IDS.queued}`, user: "alice", ready: "Waiting its turn" },
@@ -334,6 +350,43 @@ function worstFailed(id, eco) {
   return record(id, `2026-10-25-analytics-${eco}/`, [ended(1, iso(id), "incomplete", list, { ...over, reason: "40 packages failed", crossing: crossing(`analytics-${eco}`, list.length, REVIEW) })], pip ? { root: PIP_FOLDER, archive: PIP_ARCHIVE } : {})
 }
 
+// The record of files still in the folder: its manifest and signature carry the ETags the listing gives them once sealed,
+// so the listing names this import as the latest of the same files.
+function sameFiles(rec) {
+  const modified = `${iso(rec.id).slice(0, -1)}.000Z`
+  const [, manifest, signature] = seal([rec.archive, rec.manifest, rec.signature].map((o) => ({ ...o, modified })))
+  rec.manifest.etag = manifest.etag
+  rec.signature.etag = signature.etag
+  return rec
+}
+
+// The refusals that offer an action, or none, each as the importer ends the attempt: the reason, the key it checked with,
+// the sha256 it read when the archive check refused, and archiveChecked false.
+function refusedRecords() {
+  const refused = (id, over) => ended(1, iso(id), "refused", [], { archiveChecked: false, ...over })
+  const read = sha("the archive the import read")
+  const oldKey = sha("the key this side trusted before")
+  const entry = `entry package/${"node_modules/".repeat(80)}`
+  return [
+    sameFiles(record(IDS.refusedKeySince, "2026-10-19-kiosk-shell/", [
+      refused(IDS.refusedKeySince, {
+        publicKeySha256: oldKey,
+        reason: `the manifest is signed by another key, public key sha256 ${trustedKeySha}; this import trusts ${oldKey}. If the connected side regenerated its key, carry its new public key here; otherwise export the archive again`,
+      }),
+    ])),
+    sameFiles(record(IDS.refusedService, "2026-10-19-print-queue/", [refused(IDS.refusedService, { reason: "could not check the archive: no working directory" })])),
+    sameFiles(record(IDS.refusedTyped, "2026-10-19-ticket-desk/", [
+      refused(IDS.refusedTyped, { reason: `archive sha256 ${read} differs from the expected sha256 ${sha("typed")}`, receivedSha256: read }),
+    ], { expectedSha256: sha("typed") })),
+    record(IDS.refusedNewFiles, "2026-10-19-label-maker/", [
+      refused(IDS.refusedNewFiles, { reason: `archive sha256 ${read} differs from the manifest's ${sha("declared")}`, receivedSha256: read }),
+    ]),
+    sameFiles(record(IDS.refusedArchiveWorst, WORST_FOLDER, [
+      refused(IDS.refusedArchiveWorst, { reason: `${entry}${"x".repeat(1000)}`.slice(0, 1000), receivedSha256: read }),
+    ])),
+  ]
+}
+
 const longReason = (lead) => `${lead} ${"nexus said no ".repeat(40)}${"x".repeat(1000)}`.slice(0, 1000)
 
 // Alice's records, newest first. Each state the mockups draw has one.
@@ -403,6 +456,7 @@ function aliceRecords() {
     ], { root: PIP_FOLDER, archive: PIP_ARCHIVE }),
     worstFailed(IDS.failedWorstNpm, "npm"),
     worstFailed(IDS.failedWorstPip, "pip"),
+    ...refusedRecords(),
     record(IDS.cancelled, "2026-11-07-search-indexer/", [
       { ...ended(1, iso(IDS.cancelled), "cancelled", packages(101, 40, 20, Array.from({ length: 41 }, () => ({ kind: "interrupted", reason: "cancelled before it was published" })))), outcome: "cancelled" },
     ]),
