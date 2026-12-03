@@ -1171,3 +1171,75 @@ func TestRefusesToLeaveOutAPipVersionTheSetNoLongerPins(t *testing.T) {
 		t.Errorf("analyses %v after the refusal, want %v: nothing queued", after, before)
 	}
 }
+
+func TestQueueAnalysisWritesWithoutJSONBeforeTheQueuedStatus(t *testing.T) {
+	f := newMissingFixture(t)
+	seeded := false
+	f.svc.beforeSeed = func(dir string) {
+		seeded = true
+		if _, err := os.Stat(filepath.Join(dir, "without.json")); err != nil {
+			t.Errorf("without.json before the queued status: %v, want it written", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "status.json")); !os.IsNotExist(err) {
+			t.Errorf("status.json before without.json: %v, want it absent", err)
+		}
+	}
+	info, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if !seeded {
+		t.Fatal("the analysis never seeded its status")
+	}
+}
+
+func TestARestartKeepsAQueuedLeaveOutAndStartAgainLeavesTheSameOut(t *testing.T) {
+	f := newMissingFixture(t)
+	// The queued directory as a crash at submit would leave it, under an id of its own.
+	const dropped = "20261201T120000Z"
+	snapshot := filepath.Join(t.TempDir(), "queued")
+	submitted := false
+	f.svc.beforeSubmit = func(dir string) {
+		submitted = true
+		if err := os.CopyFS(snapshot, os.DirFS(dir)); err != nil {
+			t.Errorf("copy the queued directory: %v", err)
+		}
+	}
+	info, err := f.svc.AnalyseWithout(f.project.ID, f.failed, []string{"xlsx"})
+	if err != nil {
+		t.Fatalf("AnalyseWithout: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", info.ID)
+	if !submitted {
+		t.Fatal("the analysis was never submitted")
+	}
+	if err := os.CopyFS(filepath.Join(f.project.Dir, "analyses", dropped+".tmp"), os.DirFS(snapshot)); err != nil {
+		t.Fatalf("plant the queued directory: %v", err)
+	}
+
+	if _, err := f.st.RemoveOrphanDirs(); err != nil {
+		t.Fatalf("RemoveOrphanDirs: %v", err)
+	}
+	kept, err := f.st.AnalysisInfo(f.project.ID, dropped)
+	if err != nil {
+		t.Fatalf("the sweep dropped the queued analysis: %v", err)
+	}
+	if kept.State != store.Interrupted || !kept.NeverStarted {
+		t.Errorf("kept analysis = %s, neverStarted %v, want interrupted and never started", kept.State, kept.NeverStarted)
+	}
+	var list []MissingDependency
+	if err := json.Unmarshal(kept.Without, &list); err != nil || !slices.Equal(list, xlsxLeftOut) {
+		t.Fatalf("kept without.json = %s (%v), want xlsx", kept.Without, err)
+	}
+
+	got := f.submitted(t)
+	again, err := f.svc.RetryAnalysis(f.project.ID, dropped)
+	if err != nil {
+		t.Fatalf("RetryAnalysis: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.project.ID, "analysis", again.ID)
+	if len(*got) != 1 || !slices.Equal((*got)[0], xlsxLeftOut) {
+		t.Errorf("Start again submitted without.json %+v, want %+v", *got, xlsxLeftOut)
+	}
+}

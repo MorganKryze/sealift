@@ -132,7 +132,7 @@ type Service struct {
 	// beforeSubmit, when set by a test, runs as QueueAdd or queueAnalysis
 	// submits its job, with the pending directory.
 	beforeSubmit func(dir string)
-	// beforeSeed, when set by a test, runs as QueueAdd writes the queued
+	// beforeSeed, when set by a test, runs as a queue writes the queued
 	// status.json, with the pending directory.
 	beforeSeed func(dir string)
 	// afterFinalize, when set by a test, runs once a job's directory is
@@ -247,18 +247,18 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 	// discard it and the analysis vanish; a queued status.json and an empty
 	// log.txt make it a record the reconciler turns into "cancelled". A
 	// running job overwrites status.json and appends to log.txt itself.
-	createdAt, _ := store.JobCreatedAt(pending.ID())
-	if err := s.seedPending(pending, createdAt, project); err != nil {
-		_ = pending.Discard()
-		return store.AnalysisInfo{}, err
-	}
-	// Written whole before the job can start, so a retry or a restart
-	// finds the same list.
+	// Written whole before the queued status, so a restart that keeps the
+	// queued analysis, and Start again on it, find the same list.
 	if len(without) > 0 {
 		if err := s.store.WriteJSON(filepath.Join(pending.Path(), "without.json"), without); err != nil {
 			_ = pending.Discard()
 			return store.AnalysisInfo{}, fmt.Errorf("jobs: write without.json: %w", err)
 		}
+	}
+	createdAt, _ := store.JobCreatedAt(pending.ID())
+	if err := s.seedPending(pending, createdAt, project); err != nil {
+		_ = pending.Discard()
+		return store.AnalysisInfo{}, err
 	}
 
 	var job Job = &Analysis{
@@ -308,6 +308,9 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 // seedPending writes the queued status.json and an empty log.txt into a
 // pending analysis directory.
 func (s *Service) seedPending(pending *store.Pending, createdAt time.Time, project store.Project) error {
+	if s.beforeSeed != nil {
+		s.beforeSeed(pending.Path())
+	}
 	status := statusFile{State: store.Queued, CreatedAt: createdAt, Target: project.Target}
 	if project.Ecosystem == store.Pip {
 		target := project.PipTarget

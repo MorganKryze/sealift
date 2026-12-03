@@ -1024,9 +1024,6 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 		_ = pending.Discard()
 		return store.AnalysisInfo{}, fmt.Errorf("jobs: write add.json: %w", err)
 	}
-	if s.beforeSeed != nil {
-		s.beforeSeed(pending.Path())
-	}
 	if err := s.seedPending(pending, createdAt, project); err != nil {
 		_ = pending.Discard()
 		return store.AnalysisInfo{}, err
