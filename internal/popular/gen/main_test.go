@@ -24,6 +24,7 @@ const rankingJS = `export const topDownload = [
   'Bad Name',
   '@types/node',
   'left-pad',
+  'debug',
   '../escape'
 ]
 `
@@ -35,7 +36,8 @@ const pypiRows = `{"last_update":"2026-12-01 06:58:41","source":"ClickHouse","ro
 {"download_count":1960895939,"project":"packaging"},
 {"download_count":1960895939,"project":"Typing_Extensions"},
 {"download_count":5,"project":"not a name!"},
-{"download_count":4,"project":"-dash-first"}]}`
+{"download_count":4,"project":"-dash-first"},
+{"download_count":7,"project":"typing.extensions"}]}`
 
 // fakeSources serves the two sources and counts the requests it answers.
 func fakeSources(t *testing.T, requests *atomic.Int32) sources {
@@ -161,5 +163,22 @@ func TestDropsANameItsEcosystemRefuses(t *testing.T) {
 	}
 	if len(n.Names) != 4 || len(p.Names) != 3 {
 		t.Errorf("lists hold %d and %d names, want 4 and 3", len(n.Names), len(p.Names))
+	}
+}
+
+func TestRefusesAnAnswerLargerThan16MiB(t *testing.T) {
+	for size, refused := range map[int]bool{maxAnswer: false, maxAnswer + 1: true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(make([]byte, size))
+		}))
+		g := generator{client: http.DefaultClient}
+		body, err := g.get(context.Background(), srv.URL)
+		srv.Close()
+		if refused && (err == nil || !strings.Contains(err.Error(), "answer larger than")) {
+			t.Errorf("%d bytes: get = %d bytes, %v, want a refusal", size, len(body), err)
+		}
+		if !refused && (err != nil || len(body) != size) {
+			t.Errorf("%d bytes: get = %d bytes, %v, want the whole answer", size, len(body), err)
+		}
 	}
 }
