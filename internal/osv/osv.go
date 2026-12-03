@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,8 @@ const (
 
 var malID = regexp.MustCompile(`^MAL-[0-9]{4}-[0-9]{1,10}$`)
 
+var errOffHost = errors.New("refused a redirect to another scheme or host")
+
 // Package is one version of a package: Ecosystem is "npm" or "PyPI".
 type Package struct{ Ecosystem, Name, Version string }
 
@@ -47,7 +50,8 @@ type Entry struct {
 	Published, Modified time.Time
 }
 
-// Client reads OSV at URL, DefaultURL when empty.
+// Client reads OSV at URL, DefaultURL when empty, and refuses a redirect
+// to another scheme or host.
 type Client struct {
 	URL  string
 	HTTP *http.Client // defaults to http.DefaultClient
@@ -297,10 +301,13 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, limit
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	resp, err := hc.Do(req)
+	resp, err := onHost(hc, req.URL).Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return nil, fmt.Errorf("OSV: %w", context.Cause(ctx))
+		case errors.Is(err, errOffHost):
+			return nil, fmt.Errorf("OSV: %w", errOffHost)
 		}
 		return nil, fmt.Errorf("OSV: no answer: %w", err)
 	}
@@ -316,6 +323,22 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, limit
 		return nil, fmt.Errorf("OSV: an answer over the %d MiB bound", limit>>20)
 	}
 	return raw, nil
+}
+
+// onHost is hc refusing a redirect whose scheme or host is not first's,
+// so a redirect cannot take a call off the address the deployment set.
+func onHost(hc *http.Client, first *url.URL) *http.Client {
+	checked := *hc
+	checked.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("more than 10 redirects")
+		}
+		if req.URL.User != nil || req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+			return errOffHost
+		}
+		return nil
+	}
+	return &checked
 }
 
 // printable is s without control, format or invalid characters, cut to

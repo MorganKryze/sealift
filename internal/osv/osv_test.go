@@ -301,6 +301,39 @@ func TestMaliciousFailsOnABatchItCannotReadWhole(t *testing.T) {
 	}
 }
 
+func TestMaliciousRefusesARedirectOffOSVsHost(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method == http.MethodPost {
+			fmt.Fprint(w, `{"results":[{}]}`)
+			return
+		}
+		fmt.Fprint(w, mal2024)
+	}))
+	defer other.Close()
+	for _, path := range []string{"/v1/querybatch", "/v1/vulns/MAL-2024-1"} {
+		t.Run(path, func(t *testing.T) {
+			hits.Store(0)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+					return
+				}
+				fmt.Fprint(w, `{"results":[{"vulns":[{"id":"MAL-2024-1"}]}]}`)
+			}))
+			defer srv.Close()
+			got, err := (&Client{URL: srv.URL, HTTP: srv.Client()}).Malicious(context.Background(), []Package{squaredev}, 1)
+			if err == nil || got != nil || !strings.Contains(err.Error(), "redirect") {
+				t.Errorf("Malicious redirected from https to http on another host = %v, %v; want a refusal naming the redirect", got, err)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("the other host got %d requests, want 0", n)
+			}
+		})
+	}
+}
+
 func TestMaliciousRefusesAPackageItCannotName(t *testing.T) {
 	var asked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
