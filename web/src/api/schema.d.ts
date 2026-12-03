@@ -1179,7 +1179,7 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
-            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. Absent for a package the last sealed crossing held at this version, when the index served none or did not answer, and from an analysis written before sealift read them. */
+            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve or answer, keeps the roles that crossing recorded. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
         };
         /** @description A line of a requirements file that pins a package */

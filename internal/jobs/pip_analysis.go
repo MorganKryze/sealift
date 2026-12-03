@@ -87,7 +87,7 @@ type PipPackage struct {
 	CVEs     []PipFinding `json:"cves"`               // sorted by severity, then id
 	Yanked   *PipYanked   `json:"yanked,omitempty"`   // absent when the index keeps the release
 	Previous *PipPrevious `json:"previous,omitempty"` // absent for a new package and with no previous crossing
-	Roles    []PipRole    `json:"roles,omitempty"`    // as the index served them at this analysis; absent when not read
+	Roles    []PipRole    `json:"roles,omitempty"`    // as the index served them at this analysis, else as the last sealed crossing recorded them
 }
 
 // PipPrevious is a package as the previous crossing held it.

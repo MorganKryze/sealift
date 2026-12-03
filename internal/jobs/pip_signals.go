@@ -118,10 +118,14 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 	}
 	var all []Signalled
 	for i, p := range entering {
-		if roles[i] != nil {
-			at := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name })
-			res.Packages[at].Roles = roles[i]
+		kept := roles[i]
+		if kept == nil {
+			// Roles not read keep those the last sealed crossing recorded,
+			// so the next crossing still has them to compare with.
+			kept = read.recorded[pip.Normalize(p.Name)]
 		}
+		at := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name })
+		res.Packages[at].Roles = kept
 		if found[i] != nil {
 			all = append(all, *found[i])
 		}

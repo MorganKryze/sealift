@@ -255,12 +255,12 @@ func TestPipReadSignalsNamesNoNewPublisherOnAFirstCrossing(t *testing.T) {
 	}
 }
 
-func TestPipReadSignalsRecordsRolesNotReadWhenTheIndexServesNone(t *testing.T) {
+func TestPipReadSignalsRecordsRolesNotReadAndKeepsTheLastSealedOnesWhenTheIndexServesNone(t *testing.T) {
 	st, project := pipSignalStore(t)
 	sealed := sealedPkg("demo", "1.0")
 	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
 	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
-	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0", "3.0")})
 	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
 	if err := r.stepReadSignals(); err != nil {
 		t.Fatal(err)
@@ -269,8 +269,19 @@ func TestPipReadSignalsRecordsRolesNotReadWhenTheIndexServesNone(t *testing.T) {
 	if s == nil || len(s.Signals) != 0 || !slices.Equal(s.NotRead, []string{"roles"}) {
 		t.Errorf("demo = %+v, want its roles not read and no signal", s)
 	}
-	if r.result.Packages[0].Roles != nil {
-		t.Errorf("roles kept = %+v, want none", r.result.Packages[0].Roles)
+	if got := r.result.Packages[0].Roles; !slices.Equal(got, sealed.Roles) {
+		t.Fatalf("roles kept = %+v, want alice carried from the last sealed crossing", got)
+	}
+	// Once this crossing is sealed, the next one still compares with alice.
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-24*time.Hour), store.Done, r.result.Packages...)
+	index.roles["demo"] = ownership("Owner alice", "Maintainer mallory")
+	r = pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "3.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	p := signalOf(pipSignalled(r, "demo"), NewPublisher)
+	if p == nil || !slices.Equal(p.Facts.Roles, []PipRole{{Role: "Maintainer", User: "mallory"}}) || !slices.Equal(p.Facts.Recorded, sealed.Roles) {
+		t.Errorf("signal = %+v, want New publisher mallory against alice", p)
 	}
 }
 

@@ -2337,9 +2337,10 @@ components:
           description: >-
             The accounts with a role on the project, as the index served them
             when this analysis read the package's signals, sorted by account,
-            then role. Absent for a package the last sealed crossing held at
-            this version, when the index served none or did not answer, and
-            from an analysis written before sealift read them.
+            then role. A package the last sealed crossing held at this
+            version, or whose roles the index did not serve or answer, keeps
+            the roles that crossing recorded. Absent when that leaves none,
+            and from an analysis written before sealift read them.
           items:
             $ref: "#/components/schemas/PipRole"
       required:
