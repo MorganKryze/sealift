@@ -641,3 +641,23 @@ func TestPipReadSignalsRecordsNoEarlierRolesForAVersionChangeTheLastSealedCrossi
 		t.Errorf("roles kept = %+v, want mallory, for the next crossing", got)
 	}
 }
+
+func TestPipReadSignalsMarksDirectOnlyThePackagesARequirementsFileNames(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{
+		"demo": {{version: "0.9"}, {version: "1.0"}, {version: "2.0"}},
+		"dep":  {{version: "0.9"}, {version: "1.0"}, {version: "2.0"}},
+	})
+	dep := enteringPkg("dep", "2.0")
+	dep.Files = nil
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"), dep)
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if s := pipSignalled(r, "demo"); s == nil || !s.Direct {
+		t.Errorf("demo = %+v, want it direct: requirements.txt names it", s)
+	}
+	if s := pipSignalled(r, "dep"); s == nil || s.Direct {
+		t.Errorf("dep = %+v, want it not direct: no requirements file names it", s)
+	}
+}
