@@ -278,10 +278,7 @@ func (r *pipRun) resolveAndScan() error {
 	if err := r.stepScan(); err != nil {
 		return err
 	}
-	if err := r.stepReadSignals(); err != nil {
-		return err
-	}
-	return r.a.Store.WriteJSON(r.resultPath(), r.result)
+	return r.stepReadSignals()
 }
 
 // stepValidate parses the stored files and copies them under

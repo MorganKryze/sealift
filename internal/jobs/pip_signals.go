@@ -26,7 +26,8 @@ type PipRole struct {
 // not hold, the index's facts, its roles and OSV's malicious entries, into
 // the result scan built. A page or OSV that does not answer stops the step
 // with the cause; roles or a provenance that do not answer are recorded as
-// not read and raise nothing. With no OSV client the step fails.
+// not read and raise nothing. With no OSV client the step fails. The step
+// then writes the result, so a failed write shows its cause.
 func (r *pipRun) stepReadSignals() error {
 	return r.runStep("read-signals", func() error {
 		if r.a.OSV == nil {
@@ -35,7 +36,13 @@ func (r *pipRun) stepReadSignals() error {
 		ctx, cancel := context.WithTimeoutCause(r.ctx, signalReadTimeout,
 			fmt.Errorf("the signals read stopped after %s", signalReadTimeout))
 		defer cancel()
-		return r.readSignals(ctx)
+		if err := r.readSignals(ctx); err != nil {
+			return err
+		}
+		if err := r.a.Store.WriteJSON(r.resultPath(), r.result); err != nil {
+			return fmt.Errorf("write the analysis result: %w", err)
+		}
+		return nil
 	})
 }
 

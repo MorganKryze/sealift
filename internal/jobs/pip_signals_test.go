@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -139,7 +141,7 @@ func pipSignalRun(t *testing.T, st *store.Store, project store.Project, index *f
 		}
 	}
 	a := &PipAnalysis{
-		Store: st, Index: &pip.Client{Index: index.URL + "/simple"}, OSV: &osv.Client{URL: osvURL},
+		Store: st, Dir: t.TempDir(), Index: &pip.Client{Index: index.URL + "/simple"}, OSV: &osv.Client{URL: osvURL},
 		Project: project, Settings: store.Settings{ResolveParallelism: 2}, Review: policy.DefaultReview(),
 		now: func() time.Time { return signalsNow },
 	}
@@ -659,5 +661,23 @@ func TestPipReadSignalsMarksDirectOnlyThePackagesARequirementsFileNames(t *testi
 	}
 	if s := pipSignalled(r, "dep"); s == nil || s.Direct {
 		t.Errorf("dep = %+v, want it not direct: no requirements file names it", s)
+	}
+}
+
+func TestPipReadSignalsFailsItsStepWithTheCauseWhenTheResultCannotBeWritten(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.a.Dir = filepath.Join(blocker, "analysis")
+	if err := r.stepReadSignals(); err == nil {
+		t.Fatal("stepReadSignals = nil, want the failed write")
+	}
+	last := r.steps[len(r.steps)-1]
+	if last.Name != "read-signals" || last.State != string(store.Failed) || !strings.Contains(last.Error, "write the analysis result") {
+		t.Errorf("step = %+v, want read-signals failed naming the result's write", last)
 	}
 }
