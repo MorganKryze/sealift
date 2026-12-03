@@ -27,7 +27,7 @@ The exporter holds the sealift binary, the web interface and Node 22. The rest l
 ```yaml
 services:
   sealift:
-    image: ghcr.io/morgankryze/sealift:0.10.0
+    image: ghcr.io/morgankryze/sealift:0.11.0
     restart: unless-stopped
     ports:
       - 127.0.0.1:8080:8080
