@@ -593,3 +593,51 @@ func TestPipReadSignalsComparesProvenanceWithTheVersionTheLastSealedCrossingHeld
 		})
 	}
 }
+
+func TestPipReadSignalsTreatsAnEmptyRolesListAsNotReadAndKeepsTheLastSealedOnes(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealed := sealedPkg("demo", "1.0")
+	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0", "3.0")})
+	index.roles["demo"] = `{"roles":[]}`
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := pipSignalled(r, "demo")
+	if s == nil || len(s.Signals) != 0 || !slices.Equal(s.NotRead, []string{"roles"}) {
+		t.Errorf("demo = %+v, want its roles not read and no signal", s)
+	}
+	if got := r.result.Packages[0].Roles; !slices.Equal(got, sealed.Roles) {
+		t.Fatalf("roles kept = %+v, want alice carried from the last sealed crossing", got)
+	}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-24*time.Hour), store.Done, r.result.Packages...)
+	index.roles["demo"] = ownership("Owner alice", "Maintainer mallory")
+	r = pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "3.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if p := signalOf(pipSignalled(r, "demo"), NewPublisher); p == nil || !slices.Equal(p.Facts.Roles, []PipRole{{Role: "Maintainer", User: "mallory"}}) {
+		t.Errorf("signal = %+v, want New publisher mallory against alice", p)
+	}
+}
+
+func TestPipReadSignalsRecordsNoEarlierRolesForAVersionChangeTheLastSealedCrossingRecordedNoneFor(t *testing.T) {
+	st, project := pipSignalStore(t)
+	// A crossing sealed before roles were recorded.
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("demo", "1.0"))
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index.roles["demo"] = ownership("Owner mallory")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := pipSignalled(r, "demo")
+	if s == nil || len(s.Signals) != 0 || !slices.Equal(s.NotRead, []string{"roles: no earlier record"}) {
+		t.Errorf("demo = %+v, want no earlier roles recorded as not read and no signal", s)
+	}
+	if got := r.result.Packages[0].Roles; !slices.Equal(got, []PipRole{{Role: "Owner", User: "mallory"}}) {
+		t.Errorf("roles kept = %+v, want mallory, for the next crossing", got)
+	}
+}

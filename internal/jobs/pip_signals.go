@@ -206,14 +206,22 @@ func (s pipSignalReader) one(ctx context.Context, p PipPackage) (*Signalled, []P
 		return nil, nil, context.Cause(ctx)
 	}
 	var kept []PipRole
-	if err != nil || !served {
+	// An empty list names no account, so it reads as roles not read: the
+	// last sealed ones carry forward.
+	if err != nil || !served || len(roles) == 0 {
 		out.NotRead = append(out.NotRead, "roles")
 	} else {
 		kept = make([]PipRole, len(roles))
 		for i, r := range roles {
 			kept[i] = PipRole{Role: r.Role, User: r.User}
 		}
-		if before := s.recorded[pip.Normalize(p.Name)]; len(before) > 0 {
+		before := s.recorded[pip.Normalize(p.Name)]
+		if len(before) == 0 && p.Previous != nil {
+			// A crossing sealed before roles were recorded leaves nothing
+			// to compare a version change with.
+			out.NotRead = append(out.NotRead, "roles: no earlier record")
+		}
+		if len(before) > 0 {
 			var fresh []PipRole
 			for _, r := range kept {
 				if !slices.ContainsFunc(before, func(b PipRole) bool { return b.User == r.User }) {

@@ -1026,7 +1026,7 @@ type PipPackage struct {
 	// Previous The package as the previous crossing held it. Absent for a package new since then, and when the analysis records no previous crossing.
 	Previous *PipPrevious `json:"previous,omitempty"`
 
-	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve or answer, keeps the roles that crossing recorded. Absent when that leaves none, and from an analysis written before sealift read them.
+	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. Carried roles are the ones of a package whose `previous.version` is its version, or whose entry in `signals` lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them.
 	Roles   *[]PipRole `json:"roles,omitempty"`
 	Version string     `json:"version"`
 
