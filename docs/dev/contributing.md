@@ -36,6 +36,7 @@ The Go packages under `internal/`:
 | `internal/tools` | Installing Trivy and pnpm, with hash checks |
 | `internal/runner` | Running pnpm and Trivy as subprocesses, as the tools user, in their own process group |
 | `internal/report` | `manifest.json`, `summary.md` and `findings.csv` |
+| `internal/popular` | The most downloaded names of npm and PyPI, embedded in the binary, and the rules that compare a package's name with them; `gen/` rebuilds the lists |
 | `internal/nexus` | The client for a Nexus 3 hosted npm repository |
 | `internal/importer` | The import run: checks an archive, publishes each package through a `Publisher`, builds the report; also loads the import settings file |
 | `internal/importer/service` | The import service's handlers for the strict server generated from `api/import.yaml`, the token middleware, the screens |
@@ -292,6 +293,16 @@ A pull request body is plain paragraphs: what changed, why, and how you tested i
 | `web/src/import/api/schema.d.ts` | `api/import.yaml` |
 
 Never edit them by hand. The server code comes from the `strict-server` generator, so a new operation adds a method to `StrictServerInterface` and the build fails until `Handlers` implements it. The two `routeTree.gen.ts` files, `web/src/routeTree.gen.ts` and `web/src/import/routeTree.gen.ts`, are tracked too. The TanStack Router plugin rewrites them when Vite runs, so commit them with a new or renamed route file.
+
+### The popular-name lists
+
+`internal/popular/npm.json` and `internal/popular/pypi.json` hold the 10,000 most downloaded names of each registry, the day the generator read them, and the address and licence of each source. The binary embeds both. A list's version is its date and the sha256 of its file. Rebuild them before each release:
+
+```sh
+go run ./internal/popular/gen -out internal/popular
+```
+
+The generator reads the network, so CI and the tests never run it. It stops before its first request when a source's licence is not one of MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, CC0-1.0, CC-BY-4.0 and Unlicense. The npm list comes from the ranking of [npm-high-impact](https://github.com/wooorm/npm-high-impact) (MIT): the first 10,000 names npm accepts, in the ranking's order, with no download counts, because npm's downloads API refuses a read of that size. A name's rank is its place in the file. The PyPI list comes from [top-pypi-packages](https://hugovk.dev/top-pypi-packages/) (CC-BY-4.0) and keeps each name's download count over the last month, most downloaded first. `-ecosystem npm` or `-ecosystem pip` rebuilds one list. Review the diff before you commit it: each line is one name, with its count on the PyPI list.
 
 ### Web style
 
