@@ -45,15 +45,16 @@ func (p Packument) Published(version string) (time.Time, bool) {
 }
 
 // Created returns when the package was created: time.created, else the
-// earliest publication time of a version the packument lists.
+// earliest publication time of a version the packument lists. A null date
+// decodes to the zero time without error, so a zero date counts as unread.
 func (p Packument) Created() (time.Time, bool) {
 	var created time.Time
-	if raw, ok := p.Time["created"]; ok && json.Unmarshal(raw, &created) == nil {
+	if raw, ok := p.Time["created"]; ok && json.Unmarshal(raw, &created) == nil && !created.IsZero() {
 		return created, true
 	}
 	found := false
 	for version := range p.Versions {
-		if at, ok := p.Published(version); ok && (!found || at.Before(created)) {
+		if at, ok := p.Published(version); ok && !at.IsZero() && (!found || at.Before(created)) {
 			created, found = at, true
 		}
 	}

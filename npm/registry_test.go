@@ -462,6 +462,13 @@ func TestPackumentCreatedDatesAPackageFromTimeCreatedElseItsFirstVersion(t *test
 		{"an unreadable created", `{"created":{"at":1},"3.6.0":"2024-02-06T22:57:34.159Z"}`,
 			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
 		{"no date at all", `{"modified":"2026-11-05T00:20:43.166Z"}`, time.Time{}, false},
+		{"a null created", `{"created":null,"3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+		{"a null version date", `{"0.1.0":null,"3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+		{"null dates only", `{"created":null,"0.1.0":null}`, time.Time{}, false},
+		{"a zero created", `{"created":"0001-01-01T00:00:00Z","3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := Packument{Versions: versions}
