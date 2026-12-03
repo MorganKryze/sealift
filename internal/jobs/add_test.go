@@ -2465,3 +2465,49 @@ func TestAddCannotBeSealedWhenOSVListsAPackageOnlyItsAnalysisReads(t *testing.T)
 		t.Errorf("analysis = %s %+v, want failed naming zod@3.23.8 and MAL-2026-9", info.State, info.Failure)
 	}
 }
+
+func TestPipAddNeverAsksOSVAboutItsPackagesAsNpm(t *testing.T) {
+	index := &fakeIndex{pages: map[string][]pipFile{"httpx": {{name: "httpx-0.28.1-py3-none-any.whl", upload: oldDate}}}}
+	f := newTreeFixture(t, nil, index)
+	f.ready(t)
+	// The fake names every npm query as listed, and records each query's
+	// ecosystem and name.
+	var mu sync.Mutex
+	var asked []string
+	listing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"id":%q,"modified":"2025-01-03T00:00:00Z"}`, strings.TrimPrefix(r.URL.Path, "/v1/vulns/"))
+			return
+		}
+		var body struct {
+			Queries []struct {
+				Package struct{ Name, Ecosystem string } `json:"package"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		var results []string
+		mu.Lock()
+		for _, q := range body.Queries {
+			asked = append(asked, q.Package.Ecosystem+" "+q.Package.Name)
+			if q.Package.Ecosystem == "npm" {
+				results = append(results, `{"vulns":[{"id":"MAL-2026-9"}]}`)
+			} else {
+				results = append(results, `{}`)
+			}
+		}
+		mu.Unlock()
+		fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(results, ","))
+	}))
+	t.Cleanup(listing.Close)
+	f.svc.SetOSV(&osv.Client{URL: listing.URL})
+	f.uv.set = []runner.Resolved{{Name: "httpx", Version: "0.28.1"}}
+	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"httpx", "0.28.1"}}})
+	if info.State != store.Done {
+		t.Errorf("state = %s (%+v), want done", info.State, info.Failure)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.ContainsFunc(asked, func(q string) bool { return strings.HasPrefix(q, "npm ") }) {
+		t.Errorf("OSV asked %q, want no npm query for a pip add", asked)
+	}
+}
