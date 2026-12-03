@@ -551,3 +551,34 @@ func TestLookupInAPipProjectNamesThePackageItLooksLike(t *testing.T) {
 		})
 	}
 }
+
+func TestPipReadSignalsComparesProvenanceWithTheVersionTheLastSealedCrossingHeld(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		held, later string // the provenance of 1.0, held, and of 1.5, the release just before 2.0
+		gone        bool
+	}{
+		{"the held version attested", "pypa/demo", "", true},
+		{"the release just before attested", "", "pypa/demo", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st, project := pipSignalStore(t)
+			sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("demo", "1.0"))
+			rels := oldRels("0.9", "1.0", "1.5", "2.0")
+			rels[1].provenance, rels[2].provenance, rels[3].provenance = tt.held, tt.later, "null"
+			index := newFakeSignalIndex(t, map[string][]pipRel{"demo": rels})
+			index.roles["demo"] = ownership("Owner alice")
+			r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+			if err := r.stepReadSignals(); err != nil {
+				t.Fatal(err)
+			}
+			s := signalOf(pipSignalled(r, "demo"), ProvenanceGone)
+			switch {
+			case !tt.gone && s != nil:
+				t.Errorf("signal = %+v, want none: 1.0, which the crossing held, had no provenance", s)
+			case tt.gone && (s == nil || s.Facts.Before == nil || s.Facts.Before.Version != "1.0" || s.Facts.Before.Repository != "pypa/demo"):
+				t.Errorf("signal = %+v, want Provenance gone against 1.0, which the crossing held", s)
+			}
+		})
+	}
+}
