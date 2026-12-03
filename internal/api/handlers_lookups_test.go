@@ -62,8 +62,16 @@ func listingOSV(t *testing.T) *osv.Client {
 // quietOSV answers that OSV's malicious-packages list names nothing.
 func quietOSV(t *testing.T) *osv.Client {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"results":[{}]}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch struct {
+			Queries []json.RawMessage `json:"queries"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		results := strings.Repeat(`{},`, len(batch.Queries))
+		_, _ = io.WriteString(w, `{"results":[`+strings.TrimSuffix(results, ",")+`]}`)
 	}))
 	t.Cleanup(srv.Close)
 	return &osv.Client{URL: srv.URL}

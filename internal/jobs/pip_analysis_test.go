@@ -123,6 +123,7 @@ func newPipAnalysis(t *testing.T, index string, target store.PipTarget, files ..
 		Uv:       &fakeUv{},
 		Trivy:    &fakeTrivy{},
 		Index:    &pip.Client{Index: index},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -234,7 +235,7 @@ func TestPipAnalysisWritesTheLock(t *testing.T) {
 	if status.State != store.Done {
 		t.Errorf("state = %q, want done", status.State)
 	}
-	if want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done"}; !slices.Equal(stepNames(status.Steps), want) {
+	if want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}; !slices.Equal(stepNames(status.Steps), want) {
 		t.Errorf("steps = %v, want %v", stepNames(status.Steps), want)
 	}
 	if status.UvVersion != "0.13.7" {
@@ -790,7 +791,7 @@ func TestPipResultHoldsExactlyTheResolvedSet(t *testing.T) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		t.Fatal(err)
 	}
-	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "target", "warnings"}) {
+	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "signals", "signalsChecked", "target", "warnings"}) {
 		t.Errorf("pip-result.json keys = %v", keys)
 	}
 	if string(top["blocking"]) != "[]" {
@@ -1332,7 +1333,7 @@ func notOnIndexRun(t *testing.T, requirements string, without []MissingDependenc
 func TestGoesOnToReviewWithAPinNotOnTheIndex(t *testing.T) {
 	a, st, uv, ix := notOnIndexRun(t, "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", nil, "numpy", "requests")
 	status, _ := readStatus(t, st, a)
-	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done"}
+	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}
 	if status.State != store.Done || !slices.Equal(stepNames(status.Steps), want) {
 		t.Fatalf("state %q, steps %v, want done with %v", status.State, stepNames(status.Steps), want)
 	}
@@ -1436,5 +1437,45 @@ func TestKeepsThePipAddsBackToCheckAndMakesNoOffer(t *testing.T) {
 	res, _ := readPipResult(t, st, a)
 	if res.Missing == nil || res.Missing.Count != 1 || res.Missing.Offered {
 		t.Errorf("missing = %+v, want ghost named and no offer for an add", res.Missing)
+	}
+}
+
+func TestPipAnalysisKeepsTheRolesItReadForTheNextCrossing(t *testing.T) {
+	a, _ := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", "requests==2.32.3\n"))
+	uv := &fakeUv{lock: "idna==3.10\nrequests==2.32.3\n", set: resolved("idna", "3.10", "requests", "2.32.3")}
+	a.Uv = uv
+	ix := serveWheels(t, a, uv.set)
+	// The JSON API answers ownership for requests alone, in the shape
+	// pypi.org served for requests on 2026-12-03, other fields dropped.
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pypi/requests/json" {
+			fmt.Fprint(w, `{"info":{"name":"requests"},"ownership":{"roles":[{"role":"Owner","user":"nateprewitt"},{"role":"Maintainer","user":"graffatcolmingov"}]}}`)
+			return
+		}
+		ix.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	a.Index = &pip.Client{Index: front.URL + "/simple/"}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "pip-result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result PipResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string][]PipRole{}
+	for _, p := range result.Packages {
+		roles[p.Name] = p.Roles
+	}
+	want := []PipRole{{Role: "Maintainer", User: "graffatcolmingov"}, {Role: "Owner", User: "nateprewitt"}}
+	if !slices.Equal(roles["requests"], want) || roles["idna"] != nil {
+		t.Errorf("roles = %+v, want requests' two accounts kept and none for idna, whose roles were not served", roles)
+	}
+	if result.SignalsChecked == nil {
+		t.Errorf("signalsChecked absent, want the read recorded")
 	}
 }

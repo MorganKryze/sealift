@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -99,11 +100,14 @@ type fakeIndex struct {
 	holdProvenance   bool
 	// provenanceReached, when set, runs as a held provenance arrives.
 	provenanceReached func()
+	roles             string // the JSON API's ownership of demo, none when ""
 }
 
 func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.hits.Add(1)
 	switch {
+	case r.URL.Path == "/pypi/demo/json" && f.roles != "":
+		fmt.Fprintf(w, `{"info":{"name":"demo"},"ownership":%s}`, f.roles)
 	case r.URL.Path == "/simple/demo/" || f.pages[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")] != nil:
 		files := f.files
 		if r.URL.Path != "/simple/demo/" {
@@ -910,5 +914,45 @@ func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationStallsPastTheLookupsTi
 	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "pkg", Version: "2.0.0"})
 	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
 		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+	}
+}
+
+func TestLookupRefusesAPipPackageWithNoWheelForTheTarget(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"},
+		{name: "demo-1.0-cp311-cp311-win_amd64.whl", upload: "2026-01-01T00:00:00Z"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+	want := Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64"}
+	if got.State != LookupRefused || got.Refused == nil || !reflect.DeepEqual(*got.Refused, want) || got.Tree != nil {
+		t.Errorf("lookup = %+v, refused %+v; want refused with no wheel for Python 3.11.2 on linux x86_64", got, got.Refused)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.State != LookupRefused || got.Version != "1.0" {
+		t.Errorf("a name alone = %+v, want 1.0 taken and refused", got)
+	}
+}
+
+func TestLookupOffersTheBinaryPackageWhenTheIndexHoldsItWithAWheel(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files []pipFile
+		want  string
+	}{
+		{"a wheel for the target", []pipFile{{name: "demo_binary-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", upload: "2026-01-01T00:00:00Z"}}, "demo-binary"},
+		{"a source distribution only", []pipFile{{name: "demo_binary-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}}, ""},
+		{"another version", []pipFile{{name: "demo_binary-1.1-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			index := &fakeIndex{
+				files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}},
+				pages: map[string][]pipFile{"demo-binary": tt.files},
+			}
+			svc, _ := newLookupService(t, nil, index)
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+			if got.Refused == nil || got.Refused.Alternative != tt.want {
+				t.Errorf("refused = %+v, want the alternative %q", got.Refused, tt.want)
+			}
+		})
 	}
 }

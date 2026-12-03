@@ -108,29 +108,51 @@ func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, 
 // does, and reports whether the index names that version at all: in a
 // file's name or, from api-version 1.1, in the page's versions list.
 func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files []IndexFile, named bool, err error) {
-	if !ValidName(name) {
-		return nil, false, fmt.Errorf("pip: %q is not a valid project name", name)
-	}
 	if !IsExactVersion(version) {
 		return nil, false, fmt.Errorf("pip: %q is not a valid version", version)
+	}
+	pg, err := c.Page(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
+	return pg.ReleaseFiles(version)
+}
+
+// Page is a project's simple page, read once and asked many times.
+type Page struct {
+	url  *url.URL
+	norm string
+	pg   simplePage
+}
+
+// Page reads the simple page of a project.
+func (c *Client) Page(ctx context.Context, name string) (*Page, error) {
+	if !ValidName(name) {
+		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
 	}
 	norm := Normalize(name)
 	pageURL, pg, err := c.page(ctx, norm)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	for _, e := range pg.Files {
-		if !fileIsRelease(e.Filename, norm, version) {
-			named = named || namesRelease(e.Filename, norm, version)
+	return &Page{url: pageURL, norm: norm, pg: pg}, nil
+}
+
+// ReleaseFiles lists the page's files of one version and reports whether
+// the page names that version at all, as Client.ReleaseFiles does.
+func (p *Page) ReleaseFiles(version string) (files []IndexFile, named bool, err error) {
+	for _, e := range p.pg.Files {
+		if !fileIsRelease(e.Filename, p.norm, version) {
+			named = named || namesRelease(e.Filename, p.norm, version)
 			continue
 		}
-		f, err := readFile(pageURL, e)
+		f, err := readFile(p.url, e)
 		if err != nil {
 			return nil, false, err
 		}
 		files = append(files, f)
 	}
-	named = named || len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
+	named = named || len(files) > 0 || slices.ContainsFunc(p.pg.Versions, func(v string) bool { return SameVersion(v, version) })
 	return files, named, nil
 }
 
@@ -170,14 +192,17 @@ func namesRelease(file, norm, version string) bool {
 // sdist with an md5 hash only, is logged and left out: its release stays
 // listed, with no files when none other is usable.
 func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
-	if !ValidName(name) {
-		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
-	}
-	norm := Normalize(name)
-	pageURL, pg, err := c.page(ctx, norm)
+	pg, err := c.Page(ctx, name)
 	if err != nil {
 		return nil, err
 	}
+	return pg.Releases(), nil
+}
+
+// Releases lists the page's releases, newest first, as Client.Releases
+// does.
+func (p *Page) Releases() []Release {
+	norm, pageURL, pg := p.norm, p.url, p.pg
 	byVersion := map[string]int{}
 	var out []Release
 	for _, e := range pg.Files {
@@ -200,7 +225,7 @@ func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
 		out[i].Files = append(out[i].Files, f)
 	}
 	slices.SortStableFunc(out, func(a, b Release) int { return CompareVersions(b.Version, a.Version) })
-	return out, nil
+	return out
 }
 
 // page reads and decodes the simple page of a normalized project name.

@@ -2363,6 +2363,7 @@ func donePipServer(t *testing.T, review policy.Review) (*Handlers, *httptest.Ser
 	h.Tools.PipIndex = ix.URL
 	h.Tools.Arch = "amd64"
 	h.Service.SetPip(fakeUv{}, &pip.Client{Index: ix.URL})
+	h.Service.SetOSV(quietOSV(t))
 	project, err := h.Store.CreatePipProject("Data tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("certifi==2024.8.30\nrequests==2.32.3\n")}}, store.DefaultPipTarget)
 	if err != nil {
 		t.Fatal(err)

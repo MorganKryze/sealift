@@ -94,7 +94,9 @@ type Facts struct {
 	Script       string    `json:"script,omitempty"`
 	Command      string    `json:"command,omitempty"`
 	Previous     string    `json:"previous,omitempty"`
-	NotRead      []string  `json:"notRead,omitempty"` // facts not read, by name
+	NotRead      []string  `json:"notRead,omitempty"`  // facts not read, by name
+	Roles        []PipRole `json:"roles,omitempty"`    // pip: the accounts the last sealed crossing did not record
+	Recorded     []PipRole `json:"recorded,omitempty"` // pip: the accounts that crossing recorded
 }
 
 // PackageSignal is one signal on an entering package.

@@ -2015,6 +2015,37 @@ components:
           type: array
           items:
             type: string
+        roles:
+          type: array
+          maxItems: 100
+          description: >-
+            pip's New publisher: each account with a role on the project that
+            the last sealed crossing did not record, sorted by account, then
+            role.
+          items:
+            $ref: "#/components/schemas/PipRole"
+        recorded:
+          type: array
+          maxItems: 100
+          description: >-
+            pip's New publisher: the accounts the last sealed crossing
+            recorded, sorted by account, then role.
+          items:
+            $ref: "#/components/schemas/PipRole"
+    PipRole:
+      type: object
+      description: An account with a role on a pip project, as the index lists it.
+      properties:
+        role:
+          type: string
+          maxLength: 100
+          example: Owner
+        user:
+          type: string
+          maxLength: 100
+      required:
+        - role
+        - user
     PublisherRun:
       type: object
       description: >-
@@ -2211,6 +2242,30 @@ components:
             $ref: "#/components/schemas/MissingDependency"
         missing:
           $ref: "#/components/schemas/Missing"
+        signals:
+          type: array
+          maxItems: 10000
+          description: >-
+            Each package the last sealed crossing did not hold at its version
+            (every package with none) that carries a signal or a fact not
+            read, worst first: most signals, then the first kind in the order
+            new-publisher, provenance-gone, look-alike, new-package, then the
+            newest, then name and version. Absent when none was found or the
+            signals were not read, and from an analysis written before
+            sealift read them.
+          items:
+            $ref: "#/components/schemas/Signalled"
+        malicious:
+          type: array
+          description: >-
+            The entries of OSV's malicious-packages list that name a version
+            the last sealed crossing did not hold, withdrawn entries left
+            out, at most 3 a version, sorted by name, version and id. Absent
+            when none, and from an analysis written before sealift read them.
+          items:
+            $ref: "#/components/schemas/MaliciousEntry"
+        signalsChecked:
+          $ref: "#/components/schemas/SignalsChecked"
         advisories:
           type: object
           description: >-
@@ -2276,6 +2331,17 @@ components:
           $ref: "#/components/schemas/PipYanked"
         previous:
           $ref: "#/components/schemas/PipPrevious"
+        roles:
+          type: array
+          maxItems: 100
+          description: >-
+            The accounts with a role on the project, as the index served them
+            when this analysis read the package's signals, sorted by account,
+            then role. Absent for a package the last sealed crossing held at
+            this version, when the index served none or did not answer, and
+            from an analysis written before sealift read them.
+          items:
+            $ref: "#/components/schemas/PipRole"
       required:
         - name
         - version

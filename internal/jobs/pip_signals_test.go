@@ -1,0 +1,455 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/runner"
+	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/pip"
+)
+
+// pipRel is one release of a fake index: provenance "" leaves the page's
+// key out, "null" sets it to null, anything else is the repository its
+// PEP 740 provenance names.
+type pipRel struct{ version, upload, provenance string }
+
+// fakeSignalIndex serves the JSON simple page, the PEP 740 provenance
+// and the JSON API's ownership of each project, in the shapes pypi.org
+// served them for sampleproject on 2026-12-03, other fields dropped.
+// roles holds each project's ownership as raw JSON; a project with none
+// answers a document with no ownership, as a mirror of the files does.
+type fakeSignalIndex struct {
+	*httptest.Server
+	projects   map[string][]pipRel
+	roles      map[string]string
+	pageStatus int
+	mu         sync.Mutex
+	paths      []string
+}
+
+func newFakeSignalIndex(t *testing.T, projects map[string][]pipRel) *fakeSignalIndex {
+	t.Helper()
+	f := &fakeSignalIndex{projects: projects, roles: map[string]string{}}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.paths = append(f.paths, r.URL.Path)
+		f.mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/simple/"):
+			if f.pageStatus != 0 {
+				w.WriteHeader(f.pageStatus)
+				return
+			}
+			rels, ok := f.projects[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			var files []string
+			for _, rel := range rels {
+				file := wheelOf(strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/"), rel.version)
+				e := fmt.Sprintf(`{"filename":%q,"url":"/files/%s","hashes":{"sha256":"%s"},"upload-time":%q`, file, file, strings.Repeat("a", 64), rel.upload)
+				switch rel.provenance {
+				case "":
+				case "null":
+					e += `,"provenance":null`
+				default:
+					e += fmt.Sprintf(`,"provenance":"/provenance/%s?repo=%s"`, file, rel.provenance)
+				}
+				files = append(files, e+"}")
+			}
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			fmt.Fprintf(w, `{"meta":{"api-version":"1.1"},"files":[%s]}`, strings.Join(files, ","))
+		case strings.HasPrefix(r.URL.Path, "/provenance/"):
+			fmt.Fprintf(w, `{"version":1,"attestation_bundles":[{"publisher":{"kind":"GitHub","repository":%q},"attestations":[]}]}`, r.URL.Query().Get("repo"))
+		case strings.HasPrefix(r.URL.Path, "/pypi/"):
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/pypi/"), "/json")
+			if own, ok := f.roles[name]; ok {
+				fmt.Fprintf(w, `{"info":{"name":%q},"ownership":%s}`, name, own)
+				return
+			}
+			fmt.Fprintf(w, `{"info":{"name":%q}}`, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *fakeSignalIndex) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths)
+}
+
+func wheelOf(name, version string) string {
+	return strings.ReplaceAll(name, "-", "_") + "-" + version + "-py3-none-any.whl"
+}
+
+// oldRels is three releases of 2020 with no provenance key: not new, and
+// nothing to compare.
+func oldRels(versions ...string) []pipRel {
+	var out []pipRel
+	for i, v := range versions {
+		out = append(out, pipRel{version: v, upload: fmt.Sprintf("2020-0%d-01T00:00:00Z", i+1)})
+	}
+	return out
+}
+
+func ownership(roles ...string) string {
+	var out []string
+	for _, r := range roles {
+		role, user, _ := strings.Cut(r, " ")
+		out = append(out, fmt.Sprintf(`{"role":%q,"user":%q}`, role, user))
+	}
+	return `{"roles":[` + strings.Join(out, ",") + `]}`
+}
+
+// enteringPkg is a package of the set, its chosen wheel as the fake index
+// names it.
+func enteringPkg(name, version string) PipPackage {
+	return PipPackage{Name: name, Version: version, Files: []string{"requirements.txt"}, CVEs: []PipFinding{},
+		Wheel: &PipWheel{File: wheelOf(name, version)}}
+}
+
+// pipSignalRun is a pip run of the project "Data tools" in st, its result
+// holding pkgs compared with the previous crossing, as scan builds it.
+func pipSignalRun(t *testing.T, st *store.Store, project store.Project, index *fakeSignalIndex, osvURL string, pkgs ...PipPackage) *pipRun {
+	t.Helper()
+	previous, earlier, err := previousCrossing(st, project, signalsNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := &PipResult{Packages: pkgs, Previous: previous}
+	for i, p := range result.Packages {
+		if j := slices.IndexFunc(earlier, func(e runner.Resolved) bool { return e.Name == p.Name }); j >= 0 {
+			result.Packages[i].Previous = &PipPrevious{Version: earlier[j].Version, CVEs: []PipFinding{}}
+		}
+	}
+	a := &PipAnalysis{
+		Store: st, Index: &pip.Client{Index: index.URL + "/simple"}, OSV: &osv.Client{URL: osvURL},
+		Project: project, Settings: store.Settings{ResolveParallelism: 2}, Review: policy.DefaultReview(),
+		now: func() time.Time { return signalsNow },
+	}
+	r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}}, a: a, result: result}
+	// choose-wheels reads the page of each package with a wheel; the read
+	// of signals reuses those pages.
+	var chosen []runner.Resolved
+	for _, p := range pkgs {
+		if p.Wheel != nil {
+			chosen = append(chosen, runner.Resolved{Name: p.Name, Version: p.Version})
+		}
+	}
+	pages, err := fetchIndexFiles(context.Background(), a.Index, chosen, 2, func(int) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.indexFiles = map[string]indexPage{}
+	for i, p := range chosen {
+		r.indexFiles[p.Name+"@"+p.Version] = pages[i]
+	}
+	index.mu.Lock()
+	index.paths = nil
+	index.mu.Unlock()
+	return r
+}
+
+func pipSignalStore(t *testing.T) (*store.Store, store.Project) {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, newPipProject(t, st, "Data tools")
+}
+
+func pipSignalled(r *pipRun, name string) *Signalled {
+	for i := range r.result.Signals {
+		if r.result.Signals[i].Name == name {
+			return &r.result.Signals[i]
+		}
+	}
+	return nil
+}
+
+func TestPipReadSignalsReadsOnlyWhatThePreviousSealedCrossingDidNotHold(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("requests", "2.32.3"), sealedPkg("idna", "3.9"))
+	index := newFakeSignalIndex(t, map[string][]pipRel{
+		"requests": oldRels("2.32.1", "2.32.2", "2.32.3"), "idna": oldRels("3.8", "3.9", "3.10"), "certifi": oldRels("2024.1.1", "2024.2.2", "2024.8.30"),
+	})
+	var asked []string
+	r := pipSignalRun(t, st, project, index, fakeMalware(t, nil, nil, &asked).URL,
+		enteringPkg("certifi", "2024.8.30"), enteringPkg("idna", "3.10"), enteringPkg("requests", "2.32.3"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"certifi@2024.8.30", "idna@3.10"}) {
+		t.Errorf("OSV asked about %q, want certifi and idna's new version, never requests held at 2.32.3", asked)
+	}
+	for _, p := range index.asked() {
+		if strings.Contains(p, "requests") {
+			t.Errorf("the index was asked %s, want nothing read for a package the crossing held", p)
+		}
+	}
+	if r.result.SignalsChecked == nil || r.result.SignalsChecked.Day != "2026-12-03" || r.result.SignalsChecked.Registry != strings.TrimPrefix(index.URL, "http://") {
+		t.Errorf("checked = %+v, want the day and the index's host", r.result.SignalsChecked)
+	}
+}
+
+func TestPipReadSignalsNamesAnAccountWithARoleTheLastSealedCrossingDidNotRecord(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealed := sealedPkg("demo", "1.0")
+	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
+	// A later crossing whose export failed recorded mallory: it was never
+	// sealed, so it is no baseline.
+	unsealed := sealedPkg("demo", "1.0")
+	unsealed.Roles = []PipRole{{Role: "Owner", User: "alice"}, {Role: "Maintainer", User: "mallory"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-24*time.Hour), store.Failed, unsealed)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index.roles["demo"] = ownership("Owner alice", "Maintainer mallory")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := signalOf(pipSignalled(r, "demo"), NewPublisher)
+	if s == nil {
+		t.Fatalf("signals = %+v, want New publisher on demo", r.result.Signals)
+	}
+	want := Facts{Roles: []PipRole{{Role: "Maintainer", User: "mallory"}}, Recorded: []PipRole{{Role: "Owner", User: "alice"}}}
+	if !slices.Equal(s.Facts.Roles, want.Roles) || !slices.Equal(s.Facts.Recorded, want.Recorded) {
+		t.Errorf("facts = %+v, want mallory new against alice as the last sealed crossing recorded", s.Facts)
+	}
+	if s.Source != (Source{Kind: "project", Project: "Data tools", Crossing: "2026-12-01"}) {
+		t.Errorf("source = %+v, want the project and the day of its last sealed crossing", s.Source)
+	}
+}
+
+func TestPipReadSignalsNamesNoNewPublisherOnAFirstCrossing(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index.roles["demo"] = ownership("Owner mallory")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if s := pipSignalled(r, "demo"); s != nil {
+		t.Errorf("demo = %+v, want no signal on a first crossing", s)
+	}
+	if got := r.result.Packages[0].Roles; !slices.Equal(got, []PipRole{{Role: "Owner", User: "mallory"}}) {
+		t.Errorf("roles kept = %+v, want mallory, for the next crossing", got)
+	}
+}
+
+func TestPipReadSignalsRecordsRolesNotReadWhenTheIndexServesNone(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealed := sealedPkg("demo", "1.0")
+	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := pipSignalled(r, "demo")
+	if s == nil || len(s.Signals) != 0 || !slices.Equal(s.NotRead, []string{"roles"}) {
+		t.Errorf("demo = %+v, want its roles not read and no signal", s)
+	}
+	if r.result.Packages[0].Roles != nil {
+		t.Errorf("roles kept = %+v, want none", r.result.Packages[0].Roles)
+	}
+}
+
+func TestPipReadSignalsNamesProvenanceGoneWhenTheReleaseBeforeHadAPEP740Provenance(t *testing.T) {
+	st, project := pipSignalStore(t)
+	rels := oldRels("0.9", "1.0", "2.0")
+	rels[1].provenance, rels[2].provenance = "pypa/demo", "null"
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": rels})
+	index.roles["demo"] = ownership("Owner alice")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := signalOf(pipSignalled(r, "demo"), ProvenanceGone)
+	if s == nil || s.Facts.Attested == nil || *s.Facts.Attested || s.Facts.Before == nil {
+		t.Fatalf("signals = %+v, want Provenance gone with no provenance on 2.0", r.result.Signals)
+	}
+	if b := *s.Facts.Before; b.Version != "1.0" || b.Repository != "pypa/demo" || b.Published != "2020-02-01T00:00:00Z" {
+		t.Errorf("before = %+v, want 1.0 of 2020-02-01 attested by pypa/demo", b)
+	}
+	// Both attested by other repositories.
+	rels[2].provenance = "evil/demo"
+	index.projects["demo"] = rels
+	r = pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if s := signalOf(pipSignalled(r, "demo"), ProvenanceGone); s == nil || s.Facts.Repository != "evil/demo" || s.Facts.Before.Repository != "pypa/demo" {
+		t.Errorf("signal = %+v, want evil/demo against pypa/demo", s)
+	}
+}
+
+func TestPipReadSignalsNamesANewPackageFromItsFirstUploadAndItsReleaseCount(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"fresh": {
+		{version: "0.1", upload: "2026-11-20T08:00:00Z"}, {version: "0.2", upload: "2026-11-25T08:00:00Z"},
+	}})
+	index.roles["fresh"] = ownership("Owner bob")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("fresh", "0.2"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := signalOf(pipSignalled(r, "fresh"), NewPackage)
+	if s == nil || s.Facts.Created != "2026-11-20T08:00:00Z" || s.Facts.Versions != 2 {
+		t.Errorf("signal = %+v, want New package first uploaded 2026-11-20 with 2 releases", s)
+	}
+	if got := pipSignalled(r, "fresh"); got.Published != "2026-11-25T08:00:00Z" || !slices.Equal(got.Dates, []string{"2026-11-20"}) || !got.Direct {
+		t.Errorf("fresh = %+v, want published 2026-11-25, one earlier day, direct", got)
+	}
+}
+
+func TestPipReadSignalsNamesALookAlikeOnceDotsDashesAndUnderscoresAreIgnoredAfterPEP503(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{
+		"pythondateutil": oldRels("1.0", "1.1", "1.2"), "python-dateutil": oldRels("2.8.0", "2.8.2", "2.9.0"),
+		"typingextensions": oldRels("1.0", "1.1", "1.2"),
+	})
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("python-dateutil", "2.9.0"))
+	held := enteringPkg("python-dateutil", "2.9.0")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("pythondateutil", "1.2"), held)
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if s := signalOf(pipSignalled(r, "pythondateutil"), LookAlike); s == nil || s.Facts.Like != "python-dateutil" || s.Facts.Rule != sameFoldRule || s.Source.Kind != "project" {
+		t.Errorf("pythondateutil = %+v, want like python-dateutil, which the set holds", s)
+	}
+	other, _ := pipSignalStore(t)
+	r = pipSignalRun(t, other, project, index, noOSV(t), enteringPkg("Python.DateUtil", "2.9.0"), enteringPkg("typingextensions", "1.2"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if s := signalOf(pipSignalled(r, "typingextensions"), LookAlike); s == nil || s.Facts.Like != "typing-extensions" || s.Source.Kind != "popular" || s.Facts.Rank == 0 {
+		t.Errorf("typingextensions = %+v, want like typing-extensions on the popular list, with its rank", s)
+	}
+	if s := signalOf(pipSignalled(r, "Python.DateUtil"), LookAlike); s != nil {
+		t.Errorf("Python.DateUtil = %+v, want none: PEP 503 makes it python-dateutil itself", s)
+	}
+}
+
+func TestPipReadSignalsStopsTheAnalysisWithItsCauseWhenOSVDoesNotAnswer(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(down.Close)
+	r := pipSignalRun(t, st, project, index, down.URL, enteringPkg("demo", "2.0"))
+	err := r.stepReadSignals()
+	if err == nil || r.result.SignalsChecked != nil {
+		t.Fatalf("err = %v, checked %+v; want the step stopped", err, r.result.SignalsChecked)
+	}
+	if last := r.steps[len(r.steps)-1]; last.Name != "read-signals" || last.State != string(store.Failed) || !strings.Contains(last.Error, "503") {
+		t.Errorf("step = %+v, want read-signals failed with OSV's answer", last)
+	}
+}
+
+func TestPipReadSignalsReadsNoPageChooseWheelsAlreadyRead(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range index.asked() {
+		if strings.HasPrefix(p, "/simple/") {
+			t.Errorf("the index was asked %s again, want the page choose-wheels read", p)
+		}
+	}
+}
+
+func TestPipReadSignalsKeepsTheRolesOfAPackageHeldAtTheSameVersion(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealed := sealedPkg("demo", "2.0")
+	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index.roles["demo"] = ownership("Owner mallory")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.result.Packages[0].Roles; !slices.Equal(got, sealed.Roles) {
+		t.Errorf("roles = %+v, want alice carried from the last sealed crossing", got)
+	}
+	if asked := index.asked(); len(asked) != 0 {
+		t.Errorf("the index was asked %q, want nothing read for a held package", asked)
+	}
+}
+
+func TestPipReadSignalsRecordsWhatOSVLists(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, fakeMalware(t, map[string]string{"demo@2.0": "MAL-2026-3"}, nil, nil).URL, enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.result.Malicious) != 1 || r.result.Malicious[0].ID != "MAL-2026-3" || r.result.Malicious[0].Version != "2.0" {
+		t.Errorf("malicious = %+v, want demo 2.0 listed as MAL-2026-3", r.result.Malicious)
+	}
+}
+
+func TestQueueAddRefusesAPipAddWithNoWheelForTheTarget(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}}}
+	svc, st := newLookupService(t, nil, index)
+	svc.SetPip(&fakeUv{}, svc.index)
+	svc.SetOSV(quietOSV(t))
+	_, _, err := svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
+	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "demo==1.0") || !strings.Contains(err.Error(), "Only a source distribution for Python 3.11.2 on linux x86_64") {
+		t.Errorf("QueueAdd = %v, want refused naming demo==1.0 and its cause", err)
+	}
+	if projects, err := st.Projects(); err != nil || len(projects) != 0 {
+		t.Errorf("projects = %d (%v), want none made", len(projects), err)
+	}
+}
+
+func TestLookupReadsTheSignalsOfThePipVersionALookupTakes(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}, roles: ownership("Owner alice")}
+	svc, _ := newLookupService(t, nil, index)
+	svc.Review = policy.DefaultReview()
+	var asked []string
+	svc.SetOSV(&osv.Client{URL: fakeMalware(t, nil, nil, &asked).URL})
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupFound || got.Version != "1.0" {
+		t.Fatalf("lookup = %+v, want found 1.0", got)
+	}
+	if !slices.Equal(asked, []string{"demo@1.0"}) {
+		t.Errorf("OSV asked about %q, want demo 1.0", asked)
+	}
+	if got.CheckedAt == "" || slices.IndexFunc(got.Signals, func(s PackageSignal) bool { return s.Kind == NewPackage }) < 0 {
+		t.Errorf("signals = %+v, checked %q; want New package, a project of one release, and the read time", got.Signals, got.CheckedAt)
+	}
+}
+
+func TestLookupRefusesAPipVersionOSVListsAsMalicious(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}}
+	svc, _ := newLookupService(t, nil, index)
+	svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"demo@1.0": "MAL-2026-4"}, nil, nil).URL})
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"})
+	if got.State != LookupRefused || got.Refused == nil || got.Refused.Kind != "malicious" || len(got.Refused.Entries) != 1 || got.Refused.Entries[0].ID != "MAL-2026-4" {
+		t.Errorf("lookup = %+v, refused %+v; want refused as MAL-2026-4", got, got.Refused)
+	}
+}

@@ -1052,6 +1052,16 @@ export interface components {
             command?: string;
             previous?: string;
             notRead?: string[];
+            /** @description pip's New publisher: each account with a role on the project that the last sealed crossing did not record, sorted by account, then role. */
+            roles?: components["schemas"]["PipRole"][];
+            /** @description pip's New publisher: the accounts the last sealed crossing recorded, sorted by account, then role. */
+            recorded?: components["schemas"]["PipRole"][];
+        };
+        /** @description An account with a role on a pip project, as the index lists it. */
+        PipRole: {
+            /** @example Owner */
+            role: string;
+            user: string;
         };
         /** @description Consecutive earlier versions by one publisher. A version the project held that the registry does not date is a run of its own, last, with firstDate and lastDate empty. */
         PublisherRun: {
@@ -1136,6 +1146,11 @@ export interface components {
             /** @description The pins this analysis left out, sorted by name, each with the index that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
             without?: components["schemas"]["MissingDependency"][];
             missing?: components["schemas"]["Missing"];
+            /** @description Each package the last sealed crossing did not hold at its version (every package with none) that carries a signal or a fact not read, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a version the last sealed crossing did not hold, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1164,6 +1179,8 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
+            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. Absent for a package the last sealed crossing held at this version, when the index served none or did not answer, and from an analysis written before sealift read them. */
+            roles?: components["schemas"]["PipRole"][];
         };
         /** @description A line of a requirements file that pins a package */
         PipPlace: {

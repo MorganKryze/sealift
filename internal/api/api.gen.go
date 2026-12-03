@@ -945,6 +945,9 @@ type PipAnalysisResult struct {
 	// Files Every requirements file the set was resolved from
 	Files []string `json:"files"`
 
+	// Malicious The entries of OSV's malicious-packages list that name a version the last sealed crossing did not hold, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
+	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
+
 	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.
 	Missing *Missing `json:"missing,omitempty"`
 
@@ -956,6 +959,12 @@ type PipAnalysisResult struct {
 
 	// Removed Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left.
 	Removed *[]PipRemoved `json:"removed,omitempty"`
+
+	// Signals Each package the last sealed crossing did not hold at its version (every package with none) that carries a signal or a fact not read, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them.
+	Signals *[]Signalled `json:"signals,omitempty"`
+
+	// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
 
 	// Target The system a pip resolution is prepared for
 	Target   PipTarget `json:"target"`
@@ -1016,7 +1025,10 @@ type PipPackage struct {
 
 	// Previous The package as the previous crossing held it. Absent for a package new since then, and when the analysis records no previous crossing.
 	Previous *PipPrevious `json:"previous,omitempty"`
-	Version  string       `json:"version"`
+
+	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. Absent for a package the last sealed crossing held at this version, when the index served none or did not answer, and from an analysis written before sealift read them.
+	Roles   *[]PipRole `json:"roles,omitempty"`
+	Version string     `json:"version"`
 
 	// Wheel The wheel chosen for a package, as the index lists it. A package of a done analysis may have none: its blocking entry says why, and no export takes the set.
 	Wheel *PipWheel `json:"wheel,omitempty"`
@@ -1062,6 +1074,12 @@ type PipRemoved struct {
 
 	// Version Its version in the previous crossing
 	Version string `json:"version"`
+}
+
+// PipRole An account with a role on a pip project, as the index lists it.
+type PipRole struct {
+	Role string `json:"role"`
+	User string `json:"user"`
 }
 
 // PipTarget The system a pip resolution is prepared for
@@ -1371,11 +1389,17 @@ type SignalFacts struct {
 	Publisher    *string         `json:"publisher,omitempty"`
 
 	// Rank The popular name's rank on npm's list.
-	Rank       *int    `json:"rank,omitempty"`
-	Repository *string `json:"repository,omitempty"`
-	Rule       *string `json:"rule,omitempty"`
-	Script     *string `json:"script,omitempty"`
-	Versions   *int    `json:"versions,omitempty"`
+	Rank *int `json:"rank,omitempty"`
+
+	// Recorded pip's New publisher: the accounts the last sealed crossing recorded, sorted by account, then role.
+	Recorded   *[]PipRole `json:"recorded,omitempty"`
+	Repository *string    `json:"repository,omitempty"`
+
+	// Roles pip's New publisher: each account with a role on the project that the last sealed crossing did not record, sorted by account, then role.
+	Roles    *[]PipRole `json:"roles,omitempty"`
+	Rule     *string    `json:"rule,omitempty"`
+	Script   *string    `json:"script,omitempty"`
+	Versions *int       `json:"versions,omitempty"`
 }
 
 // SignalSource defines model for SignalSource.

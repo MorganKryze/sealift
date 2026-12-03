@@ -987,23 +987,37 @@ func (s *Service) QueueAdd(ctx context.Context, req AddRequest) (store.Project, 
 	return project, info, nil
 }
 
-// refuseListed refuses an npm add that names a package, or moves to a
-// version, that OSV's malicious-packages list names. With no client, or
-// when OSV does not answer, the add queues: its analysis asks again and
-// stops there. A ctx that ends first refuses the add with its cause.
+// refuseListed refuses an add that names a package, or moves to a
+// version, that OSV's malicious-packages list names, and a pip add that
+// names a release with no wheel for its target. With no client, or when
+// OSV or the index does not answer, the add queues: its analysis asks
+// again and stops there. A ctx that ends first refuses the add with its
+// cause.
 func (s *Service) refuseListed(ctx context.Context, req AddRequest) error {
 	s.mu.Lock()
-	client := s.osv
+	client, index := s.osv, s.index
 	s.mu.Unlock()
-	if req.Ecosystem != store.NPM || client == nil {
+	asked, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	if req.Ecosystem == store.Pip && index != nil {
+		if err := s.refuseNoWheel(asked, index, req); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+	}
+	if client == nil {
 		return nil
+	}
+	ecosystem := "npm"
+	if req.Ecosystem == store.Pip {
+		ecosystem = "PyPI"
 	}
 	var pkgs []osv.Package
 	for _, pin := range slices.Concat(req.Packages, req.Moves) {
-		pkgs = append(pkgs, osv.Package{Ecosystem: "npm", Name: pin.Name, Version: pin.Version})
+		pkgs = append(pkgs, osv.Package{Ecosystem: ecosystem, Name: pin.Name, Version: pin.Version})
 	}
-	asked, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
 	listed, err := client.Malicious(asked, pkgs, max(s.store.Settings().ResolveParallelism, 1))
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
@@ -1015,6 +1029,30 @@ func (s *Service) refuseListed(ctx context.Context, req AddRequest) error {
 	for _, p := range pkgs {
 		if entries := listed[p]; len(entries) > 0 {
 			return fmt.Errorf("%w: OSV lists %s@%s as malicious (%s); remove it from the add", ErrAddRefused, p.Name, p.Version, entries[0].ID)
+		}
+	}
+	return nil
+}
+
+// refuseNoWheel refuses a pip add that names a release the index lists
+// with no wheel for the add's target: the project's, or the default for
+// an add with no project. A page that does not answer refuses nothing.
+func (s *Service) refuseNoWheel(ctx context.Context, index *pip.Client, req AddRequest) error {
+	target := s.addPipTarget()
+	if req.ProjectID != "" && len(req.ProjectID) <= maxProjectID && projectIDRE.MatchString(req.ProjectID) {
+		if p, err := s.store.Project(req.ProjectID); err == nil {
+			target = p.PipTarget
+		}
+	}
+	platform := platformOfPip(target)
+	for _, pin := range req.Packages {
+		files, err := index.Files(ctx, pin.Name, pin.Version)
+		if err != nil || len(files) == 0 {
+			continue
+		}
+		if _, kind := pip.ChooseWheel(files, platform); kind != "" {
+			return fmt.Errorf("%w: %s==%s: Only a source distribution for Python %s on %s %s; remove it from the add",
+				ErrAddRefused, pin.Name, pin.Version, target.Python, target.OS, target.CPU)
 		}
 	}
 	return nil
@@ -1076,8 +1114,8 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{
-			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index,
-			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
+			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index, OSV: s.osv,
+			Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 		}
 	}
 	if s.beforeSubmit != nil {

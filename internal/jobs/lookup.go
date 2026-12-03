@@ -207,7 +207,7 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 	if req.Ecosystem == store.NPM {
 		s.lookupNPM(ctx, req, project, cut, &out)
 	} else {
-		s.lookupPip(ctx, req, cut, &out)
+		s.lookupPip(ctx, req, project, cut, &out)
 	}
 	// The tree, and the project's set it reads, share the lookup's slot
 	// and time: past either, or when the set cannot be read, the
@@ -358,14 +358,18 @@ func (s *Service) OSVHost() string {
 	return hostOf(cmp.Or(s.osv.URL, osv.DefaultURL))
 }
 
-func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Time, out *Lookup) {
+func (s *Service) lookupPip(ctx context.Context, req LookupRequest, project *store.Project, cut time.Time, out *Lookup) {
 	s.mu.Lock()
 	index := s.index
 	s.mu.Unlock()
 	if index == nil {
 		return
 	}
-	releases, err := index.Releases(ctx, req.Name)
+	page, err := index.Page(ctx, req.Name)
+	var releases []pip.Release
+	if err == nil {
+		releases = page.Releases()
+	}
 	if errors.Is(err, pip.ErrNotFound) {
 		out.State = LookupUnknown
 		return
@@ -390,7 +394,13 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 		}
 		versions = append(versions, r.Version)
 		files[r.Version] = r.Files
-		if t, ok := firstUpload(slices.DeleteFunc(slices.Clone(r.Files), func(f pip.IndexFile) bool { return !isWheel(f) })); ok {
+		// A release with no wheel dates from its first file, so Check can
+		// take it and refuse it.
+		dated := slices.DeleteFunc(slices.Clone(r.Files), func(f pip.IndexFile) bool { return !isWheel(f) })
+		if len(dated) == 0 {
+			dated = r.Files
+		}
+		if t, ok := firstUpload(dated); ok {
 			dates[r.Version] = t
 		}
 	}
@@ -429,6 +439,45 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 			break
 		}
 	}
+	if out.State != LookupFound {
+		return
+	}
+	target := s.addPipTarget()
+	if project != nil {
+		target = project.PipTarget
+	}
+	platform := platformOfPip(target)
+	wheel, kind := pip.ChooseWheel(chosen, platform)
+	s.lookupPipSignals(ctx, req, project, page, wheel, kind == "", out)
+	if out.State != LookupFound {
+		return
+	}
+	if kind != "" {
+		out.State = LookupRefused
+		out.Refused = &Refusal{Kind: "no-wheel", Python: target.Python, Platform: target.OS + " " + target.CPU,
+			Alternative: binaryOf(ctx, index, out.Name, out.Version, platform)}
+	}
+}
+
+// binaryOf is "<name>-binary" when the index holds it at version with a
+// wheel platform installs, "" otherwise or when the index does not answer.
+func binaryOf(ctx context.Context, index *pip.Client, name, version string, platform pip.Platform) string {
+	alt := pip.Normalize(name) + "-binary"
+	if len(alt) > maxLookupName || !pip.ValidName(alt) {
+		return ""
+	}
+	releases, err := index.Releases(ctx, alt)
+	if err != nil {
+		return ""
+	}
+	for _, r := range releases {
+		if pip.SameVersion(r.Version, version) {
+			if _, kind := pip.ChooseWheel(r.Files, platform); kind == "" {
+				return alt
+			}
+		}
+	}
+	return ""
 }
 
 // logNoAnswer records why a step of a lookup gave no answer, by kind. It

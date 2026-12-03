@@ -144,8 +144,9 @@ type wheelChoice struct {
 // indexPage is what the index answers for one version of a project.
 type indexPage struct {
 	files   []pip.IndexFile
-	unknown bool // the index does not know the project
-	named   bool // a file or the page's versions list names the version
+	unknown bool      // the index does not know the project
+	named   bool      // a file or the page's versions list names the version
+	page    *pip.Page // nil when the index does not know the project
 }
 
 // chooseWheels chooses a wheel for each package, in order. A page read
@@ -229,8 +230,12 @@ func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved,
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			f, named, err := c.ReleaseFiles(ctx, p.Name, p.Version)
-			page := indexPage{files: f, named: named}
+			var page indexPage
+			pg, err := c.Page(ctx, p.Name)
+			if err == nil {
+				page.page = pg
+				page.files, page.named, err = pg.ReleaseFiles(p.Version)
+			}
 			if errors.Is(err, pip.ErrNotFound) {
 				page, err = indexPage{unknown: true}, nil
 			}
