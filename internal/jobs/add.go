@@ -927,27 +927,33 @@ func (s *Service) QueueAdd(ctx context.Context, req AddRequest) (store.Project, 
 	if err := checkAdd(req); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
-	if err := s.refuseListed(ctx, req); err != nil {
+	var target store.PipTarget
+	if req.ProjectID != "" {
+		// Read before OSV and the index are asked, so a missing project
+		// or one of another ecosystem answers first.
+		project, err := s.addProject(req)
+		if err != nil {
+			return store.Project{}, store.AnalysisInfo{}, err
+		}
+		target = project.PipTarget
+	} else if req.Ecosystem == store.Pip {
+		target = s.addPipTarget()
+	}
+	if err := s.refuseListed(ctx, req, target); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
 
 	if req.ProjectID != "" {
-		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
-			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
-		}
-		// Locked before the project is read, so a delete in between
+		// Locked before the project is read again, so a delete in between
 		// cannot leave NewDir to recreate the project's directory.
 		unlock := s.lockProject(req.ProjectID)
 		defer unlock()
 		s.queueing.RLock()
 		defer s.queueing.RUnlock()
-		project, err := s.store.Project(req.ProjectID)
+		project, err := s.addProject(req)
 		if err != nil {
 			return store.Project{}, store.AnalysisInfo{}, err
-		}
-		if project.Ecosystem != req.Ecosystem {
-			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
 		}
 		info, err := s.queueAddLocked(project, add)
 		if err != nil {
@@ -987,20 +993,36 @@ func (s *Service) QueueAdd(ctx context.Context, req AddRequest) (store.Project, 
 	return project, info, nil
 }
 
+// addProject reads the project an add names, and refuses one of another
+// ecosystem.
+func (s *Service) addProject(req AddRequest) (store.Project, error) {
+	if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
+		return store.Project{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
+	}
+	project, err := s.store.Project(req.ProjectID)
+	if err != nil {
+		return store.Project{}, err
+	}
+	if project.Ecosystem != req.Ecosystem {
+		return store.Project{}, fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
+	}
+	return project, nil
+}
+
 // refuseListed refuses an add that names a package, or moves to a
 // version, that OSV's malicious-packages list names, and a pip add that
-// names a release with no wheel for its target. With no client, or when
+// names a release with no wheel for target. With no client, or when
 // OSV or the index does not answer, the add queues: its analysis asks
 // again and stops there. A ctx that ends first refuses the add with its
 // cause.
-func (s *Service) refuseListed(ctx context.Context, req AddRequest) error {
+func (s *Service) refuseListed(ctx context.Context, req AddRequest, target store.PipTarget) error {
 	s.mu.Lock()
 	client, index := s.osv, s.index
 	s.mu.Unlock()
 	asked, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	if req.Ecosystem == store.Pip && index != nil {
-		if err := s.refuseNoWheel(asked, index, req); err != nil {
+		if err := refuseNoWheel(asked, index, target, req.Packages); err != nil {
 			return err
 		}
 		if ctx.Err() != nil {
@@ -1035,24 +1057,19 @@ func (s *Service) refuseListed(ctx context.Context, req AddRequest) error {
 }
 
 // refuseNoWheel refuses a pip add that names a release the index lists
-// with no wheel for the add's target: the project's, or the default for
-// an add with no project. A page that does not answer refuses nothing.
-func (s *Service) refuseNoWheel(ctx context.Context, index *pip.Client, req AddRequest) error {
-	target := s.addPipTarget()
-	if req.ProjectID != "" && len(req.ProjectID) <= maxProjectID && projectIDRE.MatchString(req.ProjectID) {
-		if p, err := s.store.Project(req.ProjectID); err == nil {
-			target = p.PipTarget
-		}
-	}
+// with no wheel for target, worded by what the index publishes. A pip add
+// moves nothing (checkAdd), so its packages are all it names. A page that
+// does not answer refuses nothing.
+func refuseNoWheel(ctx context.Context, index *pip.Client, target store.PipTarget, pins []Pin) error {
 	platform := platformOfPip(target)
-	for _, pin := range req.Packages {
+	for _, pin := range pins {
 		files, err := index.Files(ctx, pin.Name, pin.Version)
 		if err != nil || len(files) == 0 {
 			continue
 		}
 		if _, kind := pip.ChooseWheel(files, platform); kind != "" {
-			return fmt.Errorf("%w: %s==%s: Only a source distribution for Python %s on %s %s; remove it from the add",
-				ErrAddRefused, pin.Name, pin.Version, target.Python, target.OS, target.CPU)
+			return fmt.Errorf("%w: %s==%s: %s, for Python %s on %s %s; remove it from the add",
+				ErrAddRefused, pin.Name, pin.Version, blockingDetail[kind], target.Python, target.OS, target.CPU)
 		}
 	}
 	return nil

@@ -445,7 +445,7 @@ func TestQueueAddRefusesAPipAddWithNoWheelForTheTarget(t *testing.T) {
 	svc.SetPip(&fakeUv{}, svc.index)
 	svc.SetOSV(quietOSV(t))
 	_, _, err := svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
-	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "demo==1.0") || !strings.Contains(err.Error(), "Only a source distribution for Python 3.11.2 on linux x86_64") {
+	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "demo==1.0") || !strings.Contains(err.Error(), "source distribution only, for Python 3.11.2 on linux x86_64") {
 		t.Errorf("QueueAdd = %v, want refused naming demo==1.0 and its cause", err)
 	}
 	if projects, err := st.Projects(); err != nil || len(projects) != 0 {
@@ -470,11 +470,54 @@ func TestQueueAddToAPipProjectRefusesAReleaseWithNoWheelForTheProjectsTarget(t *
 		t.Fatal(err)
 	}
 	_, _, err = svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"demo", "1.0"}}})
-	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "Only a source distribution for Python 3.12.4 on linux x86_64") {
+	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "for Python 3.12.4 on linux x86_64") {
 		t.Errorf("QueueAdd = %v, want refused for the project's Python 3.12.4", err)
 	}
 	if infos, err := st.Analyses(p.ID); err != nil || len(infos) != 0 {
 		t.Errorf("analyses = %d (%v), want none queued", len(infos), err)
+	}
+}
+
+func TestQueueAddWordsANoWheelRefusalByWhatTheIndexPublishes(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0-cp311-cp311-win_amd64.whl", upload: "2026-01-01T00:00:00Z"}}}
+	svc, _ := newLookupService(t, nil, index)
+	svc.SetPip(&fakeUv{}, svc.index)
+	svc.SetOSV(quietOSV(t))
+	_, _, err := svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, Packages: []Pin{{"demo", "1.0"}}})
+	if !errors.Is(err, ErrAddRefused) || !strings.Contains(err.Error(), "demo==1.0: wheels for other platforms only, for Python 3.11.2 on linux x86_64") {
+		t.Errorf("QueueAdd = %v, want refused for wheels of other platforms only", err)
+	}
+}
+
+func TestQueueAddAnswersAMissingProjectBeforeAnyWheelCheck(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}}}
+	svc, _ := newLookupService(t, nil, index)
+	svc.SetPip(&fakeUv{}, svc.index)
+	svc.SetOSV(quietOSV(t))
+	_, _, err := svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, ProjectID: "20260101T000000Z-abcdef", Packages: []Pin{{"demo", "1.0"}}})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("QueueAdd = %v, want not found", err)
+	}
+	if n := index.hits.Load(); n != 0 {
+		t.Errorf("the index was asked %d times, want none for a project that does not exist", n)
+	}
+}
+
+func TestQueueAddAnswersAPipAddToAnNpmProjectWithTheEcosystemMismatch(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}}}
+	svc, st := newLookupService(t, nil, index)
+	svc.SetPip(&fakeUv{}, svc.index)
+	svc.SetOSV(quietOSV(t))
+	p, err := st.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"lodash":"4.17.21"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = svc.QueueAdd(context.Background(), AddRequest{Ecosystem: store.Pip, ProjectID: p.ID, Packages: []Pin{{"demo", "1.0"}}})
+	if !errors.Is(err, ErrAddRequest) || !strings.Contains(err.Error(), "the project is a npm project, the add names pip") {
+		t.Errorf("QueueAdd = %v, want the ecosystem mismatch", err)
+	}
+	if n := index.hits.Load(); n != 0 {
+		t.Errorf("the index was asked %d times, want none for a project of another ecosystem", n)
 	}
 }
 
