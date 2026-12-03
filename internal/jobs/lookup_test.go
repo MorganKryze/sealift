@@ -891,3 +891,24 @@ func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationDoesNotAnswer(t *testi
 		})
 	}
 }
+
+func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationStallsPastTheLookupsTime(t *testing.T) {
+	reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", "https://github.com/evil/pkg"))
+	reg.attestationRepos["pkg@1.0.0"] = "https://github.com/a/pkg"
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/-/npm/v1/attestations/pkg@2.0.0") {
+			<-r.Context().Done()
+			return
+		}
+		reg.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	svc, _ := newLookupService(t, nil, nil)
+	svc.reg.Registry = front.URL
+	svc.SetOSV(quietOSV(t))
+	svc.lookupLimit = 200 * time.Millisecond
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "pkg", Version: "2.0.0"})
+	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+	}
+}

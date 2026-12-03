@@ -1101,3 +1101,35 @@ func TestReadSignalsStopsTheAnalysisGivenNoOSVClient(t *testing.T) {
 		t.Errorf("step = %+v, want read-signals failed", last)
 	}
 }
+
+func TestReadSignalsTakesThePathFromTheOutcomeWhoseTreeHoldsThePackage(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("pkg", old("1.0.0", "alice"), old("2.0.0", "mallory")))
+	r, project := signalRun(reg, noOSV(t), "pkg@1.0.0")
+	first := []byte("lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      pkg:\n        specifier: 1.0.0\n        version: 1.0.0\nsnapshots:\n  pkg@1.0.0: {}\n")
+	second := []byte("lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      top:\n        specifier: 1.0.0\n        version: 1.0.0\nsnapshots:\n  top@1.0.0:\n    dependencies:\n      pkg: 2.0.0\n  pkg@2.0.0: {}\n")
+	outcomes := []candidateOutcome{{pkgs: lockPkgs("pkg@1.0.0"), lock: first}, {pkgs: lockPkgs("pkg@2.0.0"), lock: second}}
+	if err := r.stepReadSignals(project, outcomes); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.result.Signals) != 1 {
+		t.Fatalf("signals = %+v, want pkg@2.0.0 alone", r.result.Signals)
+	}
+	if s := r.result.Signals[0]; s.Direct || !slices.Equal(s.Path, []string{"top"}) {
+		t.Errorf("pkg@2.0.0: direct %v, path %q; want pulled in by top, as the second outcome's lock says", s.Direct, s.Path)
+	}
+}
+
+func TestReadSignalsLeavesAPackagePastTheLongestPathNeitherDirectNorPulledIn(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("target", old("1.0.0", "alice"), old("2.0.0", "mallory")))
+	r, project := signalRun(reg, noOSV(t))
+	lock := []byte(strings.ReplaceAll(string(chainLock(9)), "target: 1.0.0", "target: 2.0.0"))
+	if err := r.stepReadSignals(project, []candidateOutcome{{pkgs: lockPkgs("target@2.0.0"), lock: lock}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.result.Signals) != 1 {
+		t.Fatalf("signals = %+v, want target@2.0.0 alone", r.result.Signals)
+	}
+	if s := r.result.Signals[0]; s.Direct || s.Path != nil {
+		t.Errorf("target 9 names from a direct dependency: direct %v, path %q; want neither", s.Direct, s.Path)
+	}
+}
