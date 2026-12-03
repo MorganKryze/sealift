@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -660,5 +661,105 @@ func TestReadSignalsKeepsACandidateWhoseListedEntryIsWithdrawn(t *testing.T) {
 	}
 	if hits := r.maliciousHits(lockPkgs("evil@2.0.0")); len(hits) != 0 || r.result.Malicious != nil {
 		t.Errorf("hits = %+v, malicious %+v; want none for a withdrawn entry", hits, r.result.Malicious)
+	}
+}
+
+// listedFooDoc gives foo a fix in its own line, 1.1.0, and a version
+// outside it, 2.0.0: with nothing listed, the first is Best and the
+// second the Jump.
+const listedFooDoc = `{"name":"foo","versions":{
+	"1.0.0":{"version":"1.0.0"},
+	"1.1.0":{"version":"1.1.0"},
+	"2.0.0":{"version":"2.0.0"}
+},"time":{"1.0.0":"2020-01-01T00:00:00.000Z","1.1.0":"2020-02-01T00:00:00.000Z","2.0.0":"2020-03-01T00:00:00.000Z"}}`
+
+var fooFixedTrivy = map[string][]fakeFinding{"foo@1.0.0": {{id: "CVE-2020-1", severity: "HIGH", fixed: "1.1.0"}}}
+
+func TestAnalysisNeverProposesACandidateWhoseTreeHoldsAPackageOSVLists(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		listed     map[string]string
+		best, jump string
+	}{
+		{"nothing listed", nil, "1.1.0", "2.0.0"},
+		{"both candidates listed", map[string]string{"foo@1.1.0": "MAL-2026-7", "foo@2.0.0": "MAL-2026-8"}, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, proj, pending := newAnalysisProject(t, `{"name":"demo","dependencies":{"foo":"1.0.0"}}`)
+			registry := registryServer(t, map[string]string{"foo": listedFooDoc})
+			a := &Analysis{
+				Store:    st,
+				Tools:    newTestToolsManager(t, st),
+				Pnpm:     &fakePnpm{},
+				Trivy:    &fakeTrivy{db: fooFixedTrivy},
+				Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+				OSV:      &osv.Client{URL: fakeMalware(t, c.listed, nil, nil).URL},
+				Project:  proj,
+				Settings: st.Settings(),
+				Review:   policy.DefaultReview(),
+				Dir:      pending.Path(),
+				ID:       pending.ID(),
+			}
+			if err := a.Run(context.Background(), func(Event) {}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			var result Result
+			if err := st.ReadJSON(filepath.Join(strings.TrimSuffix(a.Dir, ".tmp"), "ranking.json"), &result); err != nil {
+				t.Fatalf("read ranking.json: %v", err)
+			}
+			foo := result.Dependencies[0]
+			if foo.Best != c.best || foo.Jump != c.jump {
+				t.Errorf("best %q and jump %q, want %q and %q", foo.Best, foo.Jump, c.best, c.jump)
+			}
+			for _, cand := range foo.Candidates {
+				id, listed := c.listed["foo@"+cand.Version]
+				var hit *Signal
+				for i := range cand.Signals {
+					if cand.Signals[i].Name == string(rank.Malicious) {
+						hit = &cand.Signals[i]
+					}
+				}
+				switch {
+				case listed && (hit == nil || !hit.Blocking || !strings.Contains(hit.Evidence, id)):
+					t.Errorf("foo@%s signals = %+v, want a blocking malicious signal naming %s", cand.Version, cand.Signals, id)
+				case !listed && hit != nil:
+					t.Errorf("foo@%s carries %+v, want no malicious signal", cand.Version, hit)
+				}
+			}
+			if result.SignalsChecked == nil || len(result.Malicious) != len(c.listed) {
+				t.Errorf("checked %+v, malicious %+v; want the signals read and every listed entry", result.SignalsChecked, result.Malicious)
+			}
+		})
+	}
+}
+
+func TestQueueAnalysisGivesTheAnalysisTheServicesOSVClient(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := st.CreateProject("demo", []byte(`{"name":"demo","dependencies":{"foo":"1.0.0"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := registryServer(t, map[string]string{"foo": listedFooDoc})
+	q := NewQueue(testLogger())
+	t.Cleanup(q.Close)
+	svc := NewService(st, q, newTestToolsManager(t, st), &fakePnpm{}, &fakeTrivy{db: fooFixedTrivy},
+		&npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }})
+	svc.Review = policy.DefaultReview()
+	svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"foo@1.1.0": "MAL-2026-7"}, nil, nil).URL})
+	info, err := svc.QueueAnalysis(project.ID)
+	if err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	waitForTerminal(t, svc, project.ID, "analysis", info.ID)
+	var result Result
+	if err := st.ReadJSON(filepath.Join(st.Root(), "projects", project.ID, "analyses", info.ID, "ranking.json"), &result); err != nil {
+		t.Fatalf("read ranking.json: %v", err)
+	}
+	if result.SignalsChecked == nil || len(result.Malicious) != 1 || result.Dependencies[0].Best != "" {
+		t.Errorf("checked %+v, malicious %+v, best %q; want the signals read through the service's OSV client and foo@1.1.0 blocked",
+			result.SignalsChecked, result.Malicious, result.Dependencies[0].Best)
 	}
 }
