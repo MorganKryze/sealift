@@ -66,13 +66,25 @@ type Review struct {
 	// PeerMismatch is what an add needs when a package it brings names a
 	// peer range that excludes the project's version.
 	PeerMismatch Rule
+	// NewPackage says when an entering package counts as new.
+	NewPackage NewPackage
 }
 
-// DefaultReview proposes inside the current line only and asks a reason
-// for a major jump, a CVE without fix, a yanked release and a peer
-// conflict.
+// NewPackage counts a package as new when its first version is younger
+// than Days or it has fewer than Versions versions. 0 turns that half off.
+type NewPackage struct{ Days, Versions int }
+
+// The bounds of review.newPackage.
+const (
+	MaxNewPackageDays     = 3650
+	MaxNewPackageVersions = 1000
+)
+
+// DefaultReview proposes inside the current line only, asks a reason for a
+// major jump, a CVE without fix, a yanked release and a peer conflict, and
+// counts a package as new under 30 days or 3 versions.
 func DefaultReview() Review {
-	return Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}
+	return Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}
 }
 
 // StoredError reports a value the settings of an older release hold, which
@@ -98,10 +110,16 @@ type rawPolicy struct {
 type rawReview struct {
 	ProposeOtherMajors *bool `yaml:"proposeOtherMajors"`
 	// Nodes, since a *string reads an explicit null as a key left out.
-	MajorJump     yaml.Node `yaml:"majorJump"`
-	CVEWithoutFix yaml.Node `yaml:"cveWithoutFix"`
-	Yanked        yaml.Node `yaml:"yanked"`
-	PeerMismatch  yaml.Node `yaml:"peerMismatch"`
+	MajorJump     yaml.Node     `yaml:"majorJump"`
+	CVEWithoutFix yaml.Node     `yaml:"cveWithoutFix"`
+	Yanked        yaml.Node     `yaml:"yanked"`
+	PeerMismatch  yaml.Node     `yaml:"peerMismatch"`
+	NewPackage    rawNewPackage `yaml:"newPackage"`
+}
+
+type rawNewPackage struct {
+	Days     *int `yaml:"days"`
+	Versions *int `yaml:"versions"`
 }
 
 type rawTargets struct {
@@ -142,6 +160,7 @@ var keyPrefix = map[string]string{
 	"policy.rawSides":       "brand.sides.",
 	"policy.rawContact":     "brand.contact.",
 	"policy.rawReview":      "review.",
+	"policy.rawNewPackage":  "review.newPackage.",
 }
 
 var (
@@ -318,6 +337,23 @@ func (r rawReview) review() (Review, error) {
 		default:
 			return Review{}, fmt.Errorf("%s must be one of %s, %s", f.key, AskReason, Refuse)
 		}
+	}
+	for _, n := range []struct {
+		key   string
+		value *int
+		max   int
+		into  *int
+	}{
+		{"review.newPackage.days", r.NewPackage.Days, MaxNewPackageDays, &out.NewPackage.Days},
+		{"review.newPackage.versions", r.NewPackage.Versions, MaxNewPackageVersions, &out.NewPackage.Versions},
+	} {
+		if n.value == nil {
+			continue
+		}
+		if *n.value < 0 || *n.value > n.max {
+			return Review{}, fmt.Errorf("%s must be between 0 and %d, not %d", n.key, n.max, *n.value)
+		}
+		*n.into = *n.value
 	}
 	return out, nil
 }
