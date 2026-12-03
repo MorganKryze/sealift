@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -40,10 +41,13 @@ type Attestation struct {
 }
 
 // Attestation reads the provenance of a version at
-// <registry>/-/npm/v1/attestations/<name>@<version>. It returns ErrNotFound
-// when the registry holds none, and an error for an answer it cannot read
-// whole. The address comes from the registry's base and never from a
-// document, and a redirect off the registry's host is refused.
+// <registry>/-/npm/v1/attestations/<name>@<version>. Whether a version
+// carries an attestation comes from its dist.attestations only: a caller
+// reads this for a version whose dist.attestations is present, and
+// ErrNotFound there means the statement was not read. Any answer it cannot
+// read whole is an error, a statement whose subject is not this name and
+// version included. The address comes from the registry's base and never
+// from a document, and a redirect off the registry's host is refused.
 func (c *Client) Attestation(ctx context.Context, name, version string) (Attestation, error) {
 	if !ValidName(name) || !IsExactVersion(version) {
 		return Attestation{}, fmt.Errorf("attestation %q@%q: not a package name and an exact version", name, version)
@@ -63,7 +67,7 @@ func (c *Client) Attestation(ctx context.Context, name, version string) (Attesta
 		if lr.N == 0 {
 			return errAttestationTooLarge
 		}
-		a, err = readAttestation(raw)
+		a, err = readAttestation(raw, name, version)
 		return err
 	})
 	if err != nil {
@@ -72,7 +76,7 @@ func (c *Client) Attestation(ctx context.Context, name, version string) (Attesta
 	return a, nil
 }
 
-func readAttestation(raw []byte) (Attestation, error) {
+func readAttestation(raw []byte, name, version string) (Attestation, error) {
 	var doc struct {
 		Attestations []struct {
 			PredicateType string `json:"predicateType"`
@@ -108,6 +112,9 @@ func readAttestation(raw []byte) (Attestation, error) {
 			return Attestation{}, errors.New("the provenance's payload is not base64")
 		}
 		var st struct {
+			Subject []struct {
+				Name string `json:"name"`
+			} `json:"subject"`
 			Predicate struct {
 				BuildDefinition struct {
 					ExternalParameters struct {
@@ -127,6 +134,15 @@ func readAttestation(raw []byte) (Attestation, error) {
 		}
 		if err := json.Unmarshal(statement, &st); err != nil {
 			return Attestation{}, fmt.Errorf("the provenance's statement is not JSON: %w", err)
+		}
+		// npm writes a scoped name's @ as %40 in the subject's package URL.
+		purl := "pkg:npm/" + strings.Replace(name, "@", "%40", 1) + "@" + version
+		if !slices.ContainsFunc(st.Subject, func(s struct {
+			Name string `json:"name"`
+		}) bool {
+			return s.Name == purl
+		}) {
+			return Attestation{}, fmt.Errorf("the provenance is not for %s", purl)
 		}
 		w := st.Predicate.BuildDefinition.ExternalParameters.Workflow
 		sum := sha256.Sum256(statement)

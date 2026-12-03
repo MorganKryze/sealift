@@ -39,6 +39,12 @@ func attestationsOf(statement, logIndex string) []byte {
 	]}`, logIndex, payload)
 }
 
+// provenanceFor is a statement whose subject is name@version, built from
+// the repository https://github.com/a/b.
+func provenanceFor(subject string) string {
+	return fmt.Sprintf(`{"subject":[{"name":%q}],"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":"https://github.com/a/b","path":"w.yml","ref":"refs/tags/v1"}}}}}`, subject)
+}
+
 func attestationServer(t *testing.T, body []byte) (*httptest.Server, *[]string) {
 	t.Helper()
 	var paths []string
@@ -124,7 +130,7 @@ func TestAttestationBuildsTheAddressFromTheRegistrysBaseAndNeverFollowsTheDocume
 		case "/mirror/npm/@scope%2Fpkg":
 			fmt.Fprintf(w, `{"name":"@scope/pkg","versions":{"1.0.0":{"version":"1.0.0","dist":{"attestations":{"url":%q}}}}}`, other.URL+"/-/npm/v1/attestations/@scope%2fpkg@1.0.0")
 		case "/mirror/npm/-/npm/v1/attestations/@scope%2Fpkg@1.0.0":
-			_, _ = w.Write(sigstoreAttestations(t))
+			_, _ = w.Write(attestationsOf(provenanceFor("pkg:npm/%40scope/pkg@1.0.0"), "7"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -155,6 +161,16 @@ func TestAttestationBuildsTheAddressFromTheRegistrysBaseAndNeverFollowsTheDocume
 		t.Errorf("a redirect reached another host %d times, want 0", n)
 	}
 
+	tlsRegistry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+r.URL.Path, http.StatusFound)
+	}))
+	defer tlsRegistry.Close()
+	c = testClient(tlsRegistry.URL)
+	c.HTTP = tlsRegistry.Client()
+	if _, err := c.Attestation(context.Background(), "sigstore", "3.0.0"); err == nil || !strings.Contains(err.Error(), "registry's host") {
+		t.Errorf("a redirect to plain http on the same host: err = %v, want a refusal naming the registry's host", err)
+	}
+
 	for _, c := range []struct{ name, version string }{{"../x", "1.0.0"}, {"pkg", "^1.0.0"}, {"pkg", "1.0.0/../../x"}} {
 		srv, paths := attestationServer(t, sigstoreAttestations(t))
 		if _, err := testClient(srv.URL).Attestation(context.Background(), c.name, c.version); err == nil || len(*paths) != 0 {
@@ -182,7 +198,7 @@ func TestAttestationAnswersNotFoundForAVersionWithNone(t *testing.T) {
 // that is not JSON, no provenance, a payload or a log entry that does not
 // decode.
 func TestAttestationRefusesAnAnswerItCannotRead(t *testing.T) {
-	statement := `{"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":"https://github.com/a/b","path":"w.yml","ref":"refs/tags/v1"}}}}}`
+	statement := provenanceFor("pkg:npm/pkg@1.0.0")
 	for _, c := range []struct {
 		name   string
 		status int
@@ -195,8 +211,12 @@ func TestAttestationRefusesAnAnswerItCannotRead(t *testing.T) {
 		{"a payload that is not base64", http.StatusOK, strings.Replace(string(attestationsOf(statement, "7")), `"payload":"ey`, `"payload":"!!`, 1)},
 		{"a statement that is not JSON", http.StatusOK, string(attestationsOf(`not json`, "7"))},
 		{"a log index that is not a number", http.StatusOK, string(attestationsOf(statement, "seven"))},
+		{"a negative log index", http.StatusOK, string(attestationsOf(statement, "-1"))},
+		{"no subject", http.StatusOK, string(attestationsOf(`{"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":"https://github.com/a/b"}}}}}`, "7"))},
+		{"another package's subject", http.StatusOK, string(attestationsOf(provenanceFor("pkg:npm/other@1.0.0"), "7"))},
+		{"another version's subject", http.StatusOK, string(attestationsOf(provenanceFor("pkg:npm/pkg@1.0.1"), "7"))},
 		{"no log entry", http.StatusOK, strings.Replace(string(attestationsOf(statement, "7")), `[{"logIndex":"7"}]`, `[]`, 1)},
-		{"no repository", http.StatusOK, string(attestationsOf(`{"predicate":{}}`, "7"))},
+		{"no repository", http.StatusOK, string(attestationsOf(`{"subject":[{"name":"pkg:npm/pkg@1.0.0"}],"predicate":{}}`, "7"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -217,7 +237,7 @@ func TestAttestationRefusesAnAnswerItCannotRead(t *testing.T) {
 
 func TestAttestationKeepsItsTextsPrintableAndCutToTheirBound(t *testing.T) {
 	long := "https://github.com/a/" + strings.Repeat("b", 300)
-	statement := fmt.Sprintf(`{"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":%q,"path":"w\u0007.yml\n","ref":"refs/heads/ma\u202ein"}}},"runDetails":{"builder":{"id":"x"}}}}`, long)
+	statement := fmt.Sprintf(`{"subject":[{"name":"pkg:npm/pkg@1.0.0"}],"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"repository":%q,"path":"w\u0007.yml\n","ref":"refs/heads/ma\u202ein"}}},"runDetails":{"builder":{"id":"x"}}}}`, long)
 	srv, _ := attestationServer(t, attestationsOf(statement, "42"))
 	a, err := testClient(srv.URL).Attestation(context.Background(), "pkg", "1.0.0")
 	if err != nil {
