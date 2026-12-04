@@ -77,6 +77,9 @@ type PipResult struct {
 	// Pins holds each ranked pin with its newer releases and the proposal;
 	// absent for an add, and before sealift ranked pip pins.
 	Pins []PipPin `json:"pins,omitempty"`
+	// Proposed is the proposed set; absent when nothing is proposed, and
+	// before sealift resolved a proposal.
+	Proposed *PipProposal `json:"proposed,omitempty"`
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -96,6 +99,9 @@ type PipPackage struct {
 	// entry lists "roles" in NotRead), carries those the last sealed
 	// crossing recorded.
 	Roles []PipRole `json:"roles,omitempty"`
+	// Via lists, in file order, the pins whose own resolution holds a
+	// package no file pins; absent outside the proposed set.
+	Via []string `json:"via,omitempty"`
 }
 
 // PipPrevious is a package as the previous crossing held it.
@@ -149,6 +155,9 @@ type PipFinding struct {
 	Severity      string   `json:"severity"`
 	FixedVersions []string `json:"fixedVersions"`
 	Title         string   `json:"title,omitempty"`
+	// NoWheelFix is set when no fixing release has a wheel for the target;
+	// absent for a fix the target can install, and before sealift read it.
+	NoWheelFix *PipNoWheelFix `json:"noWheelFix,omitempty"`
 }
 
 // PipBlocking is a package the target cannot install from a wheel.
@@ -189,11 +198,12 @@ type pipRun struct {
 	without    []MissingDependency  // the pins this run left out
 	stopped    *Missing             // the package uv stopped on, not on the index
 	warnings   []string
-	before     Set                 // the set an add starts from; empty for an update
-	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
-	result     *PipResult          // what scan built and read-signals completes, written last
-	listed     int                 // newer releases the ranking lists, up to maxListedPerAnalysis
-	hashesKept int                 // sha256 values the ranking stores, up to maxStoredHashes
+	before     Set                          // the set an add starts from; empty for an update
+	vias       map[string][]string          // by name@version, each named package whose own resolution holds it, in request order
+	result     *PipResult                   // what scan built and read-signals completes, written last
+	listed     int                          // newer releases the ranking lists, up to maxListedPerAnalysis
+	hashesKept int                          // sha256 values the ranking stores, up to maxStoredHashes
+	alone      map[string][]runner.Resolved // each pin's own resolution the ranking ran, by name@version
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -289,6 +299,9 @@ func (r *pipRun) resolveAndScan() error {
 		return err
 	}
 	if err := r.stepCandidates(); err != nil {
+		return err
+	}
+	if err := r.stepProposal(); err != nil {
 		return err
 	}
 	return r.stepReadSignals()
@@ -637,6 +650,9 @@ func (r *pipRun) stepScan() error {
 		if len(outside) > 0 {
 			result.Warnings = append(result.Warnings, causeText(r.root, outsideWarning(outsideFindings, outside)))
 		}
+		if err := r.markNoWheelFixes(result.Packages); err != nil {
+			return err
+		}
 		r.result = &result
 		return nil
 	})
@@ -811,16 +827,20 @@ func (r *pipRun) pinsNamedIn(msg string) string {
 
 // mentions reports whether msg holds name as a whole package name, so
 // "mypy" does not match inside "mypy-extensions".
-func mentions(msg, name string) bool {
+func mentions(msg, name string) bool { return mentionAt(msg, name) >= 0 }
+
+// mentionAt returns where msg first holds name as a whole package name, -1
+// when it does not.
+func mentionAt(msg, name string) int {
 	for from := 0; ; {
 		i := strings.Index(msg[from:], name)
 		if i < 0 {
-			return false
+			return -1
 		}
 		i += from
 		end := i + len(name)
 		if (i == 0 || !isNameByte(msg[i-1])) && (end == len(msg) || !isNameByte(msg[end])) {
-			return true
+			return i
 		}
 		from = i + 1
 	}

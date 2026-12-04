@@ -233,6 +233,27 @@ func (e PipCandidateBlocks) Valid() bool {
 	}
 }
 
+// Defines values for PipNoWheelFixPublishes.
+const (
+	PipNoWheelFixPublishesNoFiles        PipNoWheelFixPublishes = "no-files"
+	PipNoWheelFixPublishesOtherPlatforms PipNoWheelFixPublishes = "other-platforms"
+	PipNoWheelFixPublishesSourceOnly     PipNoWheelFixPublishes = "source-only"
+)
+
+// Valid indicates whether the value is a known member of the PipNoWheelFixPublishes enum.
+func (e PipNoWheelFixPublishes) Valid() bool {
+	switch e {
+	case PipNoWheelFixPublishesNoFiles:
+		return true
+	case PipNoWheelFixPublishesOtherPlatforms:
+		return true
+	case PipNoWheelFixPublishesSourceOnly:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PreparingItemName.
 const (
 	PreparingItemNamePnpm       PreparingItemName = "pnpm"
@@ -442,7 +463,7 @@ type Analysis struct {
 	// NeverStarted True when a restart found the analysis waiting in the queue, so no step ran. Absent otherwise, and from every analysis recorded before this field existed.
 	NeverStarted *bool `json:"neverStarted,omitempty"`
 
-	// PipResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
+	// PipResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 	PipResult *PipAnalysisResult `json:"pipResult,omitempty"`
 
 	// PnpmVersion pnpm version the analysis used, absent when it did not record one
@@ -993,7 +1014,7 @@ type PinRequest struct {
 	Version string `json:"version"`
 }
 
-// PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
+// PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 type PipAnalysisResult struct {
 	// Add What an add's analysis found. Absent from an update and from every analysis written before adds.
 	Add *AddResult `json:"add,omitempty"`
@@ -1016,11 +1037,14 @@ type PipAnalysisResult struct {
 	// Packages The resolved set, sorted by normalized name
 	Packages []PipPackage `json:"packages"`
 
-	// Pins Each pin the target installs, once per package, with its newer releases and the proposal, sorted by name. Absent from an add, and from an analysis written before this release.
+	// Pins Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release.
 	Pins *[]PipPin `json:"pins,omitempty"`
 
 	// Previous The latest done export, created before this analysis started, of a pip project with the same name, trimmed and compared without case, this project included. Absent when there is none, when it could not be read, and from an analysis written before crossings were compared.
 	Previous *PipPreviousCrossing `json:"previous,omitempty"`
+
+	// Proposed The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release.
+	Proposed *PipProposal `json:"proposed,omitempty"`
 
 	// Removed Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left.
 	Removed *[]PipRemoved `json:"removed,omitempty"`
@@ -1060,7 +1084,7 @@ type PipBlockingKind string
 
 // PipCandidate A release newer than its pin. Absent from an analysis written before this release.
 type PipCandidate struct {
-	// Analysed True when it was resolved alone and scanned; absent past the bound of 30 per pin and 1,500 per analysis, and when blocked.
+	// Analysed True when it was resolved alone and scanned; absent when blocked, for a candidate outside the pin's line that is not a key version, and past the bound of 30 per pin and 1,500 resolves per analysis, the pinned versions' resolves counted.
 	Analysed *bool `json:"analysed,omitempty"`
 
 	// Blocks Why it cannot be proposed or chosen; absent when nothing blocks it.
@@ -1095,12 +1119,30 @@ type PipFinding struct {
 	FixedVersions []string `json:"fixedVersions"`
 	Id            string   `json:"id"`
 
+	// NoWheelFix A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release.
+	NoWheelFix *PipNoWheelFix `json:"noWheelFix,omitempty"`
+
 	// Severity As Trivy prints it, upper case
 	Severity string `json:"severity"`
 
 	// Title Trivy's title, plain text that a client renders as text, never as HTML or Markdown. A newer analysis stores it cleaned and cut to 200 code points. An analysis from 0.7.0 stores it as Trivy gave it.
 	Title *string `json:"title,omitempty"`
 }
+
+// PipNoWheelFix A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release.
+type PipNoWheelFix struct {
+	// Files That release's file names in full, sorted, at most 20; absent when it has none.
+	Files *[]string `json:"files,omitempty"`
+
+	// Publishes What the index publishes for that release.
+	Publishes PipNoWheelFixPublishes `json:"publishes"`
+
+	// Version The lowest fixing release above the package's version.
+	Version string `json:"version"`
+}
+
+// PipNoWheelFixPublishes What the index publishes for that release.
+type PipNoWheelFixPublishes string
 
 // PipPackage One package of a pip analysis' set
 type PipPackage struct {
@@ -1125,6 +1167,9 @@ type PipPackage struct {
 	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them.
 	Roles   *[]PipRole `json:"roles,omitempty"`
 	Version string     `json:"version"`
+
+	// Via In the proposed set, the pins, in file order, whose own resolution holds a package no file pins; a screen names the first. Absent elsewhere, and from an analysis written before this release.
+	Via *[]string `json:"via,omitempty"`
 
 	// Wheel The wheel chosen for a package, as the index lists it. A package of a done analysis may have none: its blocking entry says why, and no export takes the set.
 	Wheel *PipWheel `json:"wheel,omitempty"`
@@ -1151,7 +1196,7 @@ type PipPin struct {
 	Name   string     `json:"name"`
 	Places []PipPlace `json:"places"`
 
-	// Proposed The version proposed inside the pin's line; absent when none has fewer known CVEs than the pinned version.
+	// Proposed The version proposed, inside the pin's line unless the review policy proposes other majors, as it stands in the proposed set: a proposal taken back reads the version it went back to. Absent when no analysed candidate ranks above the pinned version, when the pinned version does not resolve alone, when the proposal went back to the pinned version, and when no proposed set resolves.
 	Proposed *string `json:"proposed,omitempty"`
 
 	// Version The version as the files pin it.
@@ -1187,6 +1232,18 @@ type PipPreviousCrossing struct {
 	SealedAt time.Time `json:"sealedAt"`
 }
 
+// PipProposal The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release.
+type PipProposal struct {
+	// Cause uv's cause, cut to 2,000 characters, when no proposed set resolved within two tries per proposal; nothing is proposed then. Absent otherwise.
+	Cause *string `json:"cause,omitempty"`
+
+	// Packages The proposed set, sorted by name, as packages holds the pinned one; empty when every proposal went back to its pinned version or no proposed set resolves.
+	Packages []PipPackage `json:"packages"`
+
+	// TakenBack Each proposal the set did not resolve with, sorted by name; absent when none.
+	TakenBack *[]PipTakenBack `json:"takenBack,omitempty"`
+}
+
 // PipRemoved A package of the previous crossing that the set no longer holds
 type PipRemoved struct {
 	// Cves Its findings at that version, from this analysis's own scan, sorted by severity, then id
@@ -1201,6 +1258,19 @@ type PipRemoved struct {
 type PipRole struct {
 	Role string `json:"role"`
 	User string `json:"user"`
+}
+
+// PipTakenBack A proposal taken back so the proposed set resolves.
+type PipTakenBack struct {
+	// Conflict The pin uv's cause names beside it; absent when it names none.
+	Conflict *string `json:"conflict,omitempty"`
+
+	// From The version the ranking proposed.
+	From string `json:"from"`
+	Name string `json:"name"`
+
+	// To The version that stands, the pinned one at worst.
+	To string `json:"to"`
 }
 
 // PipTarget The system a pip resolution is prepared for

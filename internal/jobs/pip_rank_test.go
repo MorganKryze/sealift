@@ -55,7 +55,7 @@ func rankScenario(t *testing.T, extra func(ix *piptest.Index)) (*PipAnalysis, *s
 		if name, version, ok := aloneOf(in); ok {
 			return resolved(name, version)
 		}
-		return main
+		return honoured(main, in)
 	}}
 	uv.errOf = func(in runner.CompileInput) error {
 		if name, version, ok := aloneOf(in); ok && name == "django" && version == "4.2.11" {

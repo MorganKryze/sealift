@@ -2286,8 +2286,9 @@ components:
       type: object
       description: >-
         What a pip analysis writes to pip-result.json: the set resolved from
-        the project's files, each package with its findings. A pip analysis
-        proposes no other version. A done analysis may hold a package without
+        the project's files, each package with its findings, and the version
+        it proposes for each pin with the set those versions resolve to
+        together. A done analysis may hold a package without
         a wheel and a non-empty blocking list, which no export takes. Every
         field an analysis from 0.7.0 lacks is absent from its answer, never
         read as empty or false.
@@ -2366,11 +2367,15 @@ components:
         pins:
           type: array
           description: >-
-            Each pin the target installs, once per package, with its newer
+            Each exact pin the target installs, once per package, whose
+            package the set holds at its pinned version, with its newer
             releases and the proposal, sorted by name. Absent from an add,
-            and from an analysis written before this release.
+            from an update with no such pin, and from an analysis written
+            before this release.
           items:
             $ref: "#/components/schemas/PipPin"
+        proposed:
+          $ref: "#/components/schemas/PipProposal"
         advisories:
           type: object
           description: >-
@@ -2436,6 +2441,15 @@ components:
           $ref: "#/components/schemas/PipYanked"
         previous:
           $ref: "#/components/schemas/PipPrevious"
+        via:
+          type: array
+          description: >-
+            In the proposed set, the pins, in file order, whose own
+            resolution holds a package no file pins; a screen names the
+            first. Absent elsewhere, and from an analysis written before
+            this release.
+          items:
+            type: string
         roles:
           type: array
           maxItems: 100
@@ -2458,6 +2472,77 @@ components:
         - version
         - files
         - cves
+    PipProposal:
+      type: object
+      description: >-
+        The proposed set: every proposed version resolved at once with the
+        other pins as the files write them, its wheels chosen and scanned.
+        Absent when nothing is proposed, and from an analysis written before
+        this release.
+      required: [packages]
+      properties:
+        packages:
+          type: array
+          description: >-
+            The proposed set, sorted by name, as packages holds the pinned
+            one; empty when every proposal went back to its pinned version
+            or no proposed set resolves.
+          items:
+            $ref: "#/components/schemas/PipPackage"
+        takenBack:
+          type: array
+          description: >-
+            Each proposal the set did not resolve with, sorted by name;
+            absent when none.
+          items:
+            $ref: "#/components/schemas/PipTakenBack"
+        cause:
+          type: string
+          description: >-
+            uv's cause, cut to 2,000 characters, when no proposed set
+            resolved within two tries per proposal; nothing is proposed
+            then. Absent otherwise.
+    PipTakenBack:
+      type: object
+      description: A proposal taken back so the proposed set resolves.
+      required: [name, from, to]
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+          description: The version the ranking proposed.
+        to:
+          type: string
+          description: The version that stands, the pinned one at worst.
+        conflict:
+          type: string
+          description: >-
+            The pin uv's cause names beside it; absent when it names none.
+    PipNoWheelFix:
+      type: object
+      description: >-
+        A CVE whose fixing releases, from the lowest above the package's
+        version on, publish no file the target can install. Absent for a fix
+        the target can install, and from an analysis written before this
+        release.
+      required: [version, publishes]
+      properties:
+        version:
+          type: string
+          description: The lowest fixing release above the package's version.
+        publishes:
+          type: string
+          enum: [source-only, other-platforms, no-files]
+          description: What the index publishes for that release.
+        files:
+          type: array
+          maxItems: 20
+          description: >-
+            That release's file names in full, sorted, at most 20; absent
+            when it has none.
+          items:
+            type: string
     PipPin:
       type: object
       description: >-
@@ -2493,8 +2578,13 @@ components:
         proposed:
           type: string
           description: >-
-            The version proposed inside the pin's line; absent when none has
-            fewer known CVEs than the pinned version.
+            The version proposed, inside the pin's line unless the review
+            policy proposes other majors, as it stands in the proposed set:
+            a proposal taken back reads the version it went back to. Absent
+            when no analysed candidate ranks above the pinned version, when
+            the pinned version does not resolve alone, when the proposal
+            went back to the pinned version, and when no proposed set
+            resolves.
         jump:
           type: string
           description: >-
@@ -2526,8 +2616,10 @@ components:
         analysed:
           type: boolean
           description: >-
-            True when it was resolved alone and scanned; absent past the
-            bound of 30 per pin and 1,500 per analysis, and when blocked.
+            True when it was resolved alone and scanned; absent when blocked,
+            for a candidate outside the pin's line that is not a key version,
+            and past the bound of 30 per pin and 1,500 resolves per analysis,
+            the pinned versions' resolves counted.
         vector:
           type: array
           description: >-
@@ -2713,6 +2805,8 @@ components:
             Trivy's title, plain text that a client renders as text, never as
             HTML or Markdown. A newer analysis stores it cleaned and cut to 200
             code points. An analysis from 0.7.0 stores it as Trivy gave it.
+        noWheelFix:
+          $ref: "#/components/schemas/PipNoWheelFix"
       required:
         - id
         - severity

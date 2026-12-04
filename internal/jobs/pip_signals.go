@@ -73,7 +73,21 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 		indexSource: Source{Kind: "registry", Host: hostOf(r.a.Index.Index)},
 		project:     Source{Kind: "project", Project: r.a.Project.Name},
 	}
-	for _, p := range res.Packages {
+	// The proposed set's packages the pinned set does not hold at their
+	// version cross too when the proposal is sealed: read them the same way.
+	var proposed []int
+	if res.Proposed != nil {
+		for i, p := range res.Proposed.Packages {
+			if !slices.ContainsFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name && pip.SameVersion(q.Version, p.Version) }) {
+				proposed = append(proposed, i)
+			}
+		}
+	}
+	only := make([]PipPackage, len(proposed))
+	for i, at := range proposed {
+		only[i] = res.Proposed.Packages[at]
+	}
+	for _, p := range slices.Concat(res.Packages, only) {
 		read.hold(p.Name)
 	}
 	if res.Previous != nil {
@@ -90,6 +104,11 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 				res.Packages[i].Roles = roles[pip.Normalize(p.Name)]
 			}
 		}
+		for i, p := range only {
+			if p.Previous != nil && pip.SameVersion(p.Previous.Version, p.Version) {
+				only[i].Roles = roles[pip.Normalize(p.Name)]
+			}
+		}
 		read.crossing = Source{Kind: "project", Project: res.Previous.ProjectName, Crossing: res.Previous.SealedAt.UTC().Format(time.DateOnly)}
 		for _, p := range res.Removed {
 			read.hold(p.Name)
@@ -98,13 +117,15 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 	checked := &SignalsChecked{Day: read.day, Registry: read.indexSource.Host,
 		OSV: hostOf(cmp.Or(r.a.OSV.URL, osv.DefaultURL)), Lists: []string{list.Version()}}
 	entering := pipEntering(*res)
+	pinnedEntering := len(entering)
+	entering = append(entering, pipEntering(PipResult{Packages: only, Previous: res.Previous})...)
 	parallel := max(r.a.Settings.ResolveParallelism, 1)
 
 	// OSV is asked about every package the set ships: a version the last
 	// crossing held and OSV lists since must refuse the seal too.
-	asked := make([]osv.Package, len(res.Packages))
+	asked := make([]osv.Package, len(res.Packages)+len(only))
 	held := map[osv.Package]bool{}
-	for i, p := range res.Packages {
+	for i, p := range slices.Concat(res.Packages, only) {
 		asked[i] = osv.Package{Ecosystem: "PyPI", Name: p.Name, Version: p.Version}
 		held[asked[i]] = res.Previous != nil && p.Previous != nil && pip.SameVersion(p.Previous.Version, p.Version)
 	}
@@ -136,10 +157,26 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 			// so the next crossing still has them to compare with.
 			kept = read.recorded[pip.Normalize(p.Name)]
 		}
-		at := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name })
-		res.Packages[at].Roles = kept
+		if i < pinnedEntering {
+			at := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name })
+			res.Packages[at].Roles = kept
+		} else {
+			at := slices.IndexFunc(only, func(q PipPackage) bool { return q.Name == p.Name })
+			only[at].Roles = kept
+		}
 		if found[i] != nil {
 			all = append(all, *found[i])
+		}
+	}
+	for i, at := range proposed {
+		res.Proposed.Packages[at] = only[i]
+	}
+	if res.Proposed != nil {
+		// A package the pinned set holds at the same version has its roles.
+		for i, p := range res.Proposed.Packages {
+			if j := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name && pip.SameVersion(q.Version, p.Version) }); j >= 0 {
+				res.Proposed.Packages[i].Roles = res.Packages[j].Roles
+			}
 		}
 	}
 	orderSignalled(all)

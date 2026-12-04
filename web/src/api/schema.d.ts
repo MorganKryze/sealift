@@ -1159,7 +1159,7 @@ export interface components {
             /** @description Sorted by name */
             members: string[];
         };
-        /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
+        /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
         PipAnalysisResult: {
             add?: components["schemas"]["AddResult"];
             target: components["schemas"]["PipTarget"];
@@ -1181,8 +1181,9 @@ export interface components {
             /** @description The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
-            /** @description Each pin the target installs, once per package, with its newer releases and the proposal, sorted by name. Absent from an add, and from an analysis written before this release. */
+            /** @description Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release. */
             pins?: components["schemas"]["PipPin"][];
+            proposed?: components["schemas"]["PipProposal"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1211,8 +1212,41 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
+            /** @description In the proposed set, the pins, in file order, whose own resolution holds a package no file pins; a screen names the first. Absent elsewhere, and from an analysis written before this release. */
+            via?: string[];
             /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
+        };
+        /** @description The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release. */
+        PipProposal: {
+            /** @description The proposed set, sorted by name, as packages holds the pinned one; empty when every proposal went back to its pinned version or no proposed set resolves. */
+            packages: components["schemas"]["PipPackage"][];
+            /** @description Each proposal the set did not resolve with, sorted by name; absent when none. */
+            takenBack?: components["schemas"]["PipTakenBack"][];
+            /** @description uv's cause, cut to 2,000 characters, when no proposed set resolved within two tries per proposal; nothing is proposed then. Absent otherwise. */
+            cause?: string;
+        };
+        /** @description A proposal taken back so the proposed set resolves. */
+        PipTakenBack: {
+            name: string;
+            /** @description The version the ranking proposed. */
+            from: string;
+            /** @description The version that stands, the pinned one at worst. */
+            to: string;
+            /** @description The pin uv's cause names beside it; absent when it names none. */
+            conflict?: string;
+        };
+        /** @description A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release. */
+        PipNoWheelFix: {
+            /** @description The lowest fixing release above the package's version. */
+            version: string;
+            /**
+             * @description What the index publishes for that release.
+             * @enum {string}
+             */
+            publishes: "source-only" | "other-platforms" | "no-files";
+            /** @description That release's file names in full, sorted, at most 20; absent when it has none. */
+            files?: string[];
         };
         /** @description A ranked pin. Absent from an analysis written before this release. */
         PipPin: {
@@ -1227,7 +1261,7 @@ export interface components {
             candidates: components["schemas"]["PipCandidate"][];
             /** @description Newer releases past the bound of 1,000 per pin and 20,000 per analysis, the oldest, left out of candidates; absent when none and before this release. */
             candidatesLeftOut?: number;
-            /** @description The version proposed inside the pin's line; absent when none has fewer known CVEs than the pinned version. */
+            /** @description The version proposed, inside the pin's line unless the review policy proposes other majors, as it stands in the proposed set: a proposal taken back reads the version it went back to. Absent when no analysed candidate ranks above the pinned version, when the pinned version does not resolve alone, when the proposal went back to the pinned version, and when no proposed set resolves. */
             proposed?: string;
             /** @description The first analysed candidate outside the line; absent when none. */
             jump?: string;
@@ -1241,7 +1275,7 @@ export interface components {
             blocks?: ("yanked" | "no-wheel" | "too-recent" | "unresolvable")[];
             /** @description True for a key version, analysed first; absent otherwise. */
             key?: boolean;
-            /** @description True when it was resolved alone and scanned; absent past the bound of 30 per pin and 1,500 per analysis, and when blocked. */
+            /** @description True when it was resolved alone and scanned; absent when blocked, for a candidate outside the pin's line that is not a key version, and past the bound of 30 per pin and 1,500 resolves per analysis, the pinned versions' resolves counted. */
             analysed?: boolean;
             /** @description Its known CVEs by severity, critical first, over what it resolves alone; absent when not analysed. */
             vector?: number[];
@@ -1326,6 +1360,7 @@ export interface components {
             fixedVersions: string[];
             /** @description Trivy's title, plain text that a client renders as text, never as HTML or Markdown. A newer analysis stores it cleaned and cut to 200 code points. An analysis from 0.7.0 stores it as Trivy gave it. */
             title?: string;
+            noWheelFix?: components["schemas"]["PipNoWheelFix"];
         };
         /** @description A package the target cannot install from a wheel. A done analysis may hold one: the package stays in its set without a wheel, and no export takes the set. */
         PipBlocking: {

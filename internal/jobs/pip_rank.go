@@ -113,6 +113,12 @@ func (r *pipRun) stepCandidates() error {
 	if err := r.runStep("resolve-candidates", func() error {
 		var err error
 		tries, err = r.resolveCandidates(pins)
+		r.alone = map[string][]runner.Resolved{}
+		for _, t := range tries {
+			if t.err == nil {
+				r.alone[pins[t.pin].Name+"@"+t.version] = t.set
+			}
+		}
 		return err
 	}); err != nil {
 		return err

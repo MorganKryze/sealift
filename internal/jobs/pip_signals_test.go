@@ -825,3 +825,22 @@ func TestPipReadSignalsRecordsAHeldPackageOSVListsAsHeld(t *testing.T) {
 		t.Errorf("refusals = %q, want the held package refused with its next step", words)
 	}
 }
+
+func TestPipReadSignalsReadsTheSignalsOfAPackageOnlyTheProposedSetHolds(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, fakeMalware(t, map[string]string{"demo@2.0": "MAL-2026-3"}, nil, nil).URL, enteringPkg("demo", "1.0"))
+	r.result.Proposed = &PipProposal{Packages: []PipPackage{enteringPkg("demo", "2.0")}}
+	// keepProposal's choose-wheels reads the proposed packages' pages.
+	pages, err := fetchIndexFiles(context.Background(), r.a.Index, resolved("demo", "2.0"), 1, nil, func(int) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.indexFiles["demo@2.0"] = pages[0]
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.result.Malicious) != 1 || r.result.Malicious[0].Version != "2.0" {
+		t.Errorf("malicious = %+v, want demo 2.0, which only the proposed set holds, listed", r.result.Malicious)
+	}
+}

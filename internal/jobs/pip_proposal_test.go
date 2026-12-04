@@ -1,0 +1,317 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MorganKryze/sealift/internal/piptest"
+	"github.com/MorganKryze/sealift/internal/runner"
+	"github.com/MorganKryze/sealift/internal/store"
+)
+
+// honoured is main with each package an input pins at another version
+// moved to it, as uv answers a set it can resolve.
+func honoured(main []runner.Resolved, in runner.CompileInput) []runner.Resolved {
+	out := slices.Clone(main)
+	for _, line := range strings.Split(string(in.Requirements)+string(in.Constraints), "\n") {
+		spec, _, _ := strings.Cut(line, ";")
+		name, version, ok := strings.Cut(strings.TrimSpace(spec), "==")
+		if !ok {
+			continue
+		}
+		if i := strings.IndexByte(name, '['); i >= 0 {
+			name = name[:i]
+		}
+		for j := range out {
+			if out[j].Name == name {
+				out[j].Version = version
+			}
+		}
+	}
+	return out
+}
+
+// proposalCalls lists the set resolves after the first one: the proposed
+// sets uv was asked for, as name==version requirement lines.
+func proposalCalls(uv *fakeUv) [][]string {
+	var out [][]string
+	for _, in := range uv.Calls() {
+		if _, _, ok := aloneOf(in); ok || !strings.Contains(string(in.Requirements)+string(in.Constraints), "==") {
+			continue
+		}
+		out = append(out, strings.Fields(strings.ReplaceAll(string(in.Requirements)+string(in.Constraints), "\n", " ")))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out[1:]
+}
+
+func proposedPackage(t *testing.T, res PipResult, name string) PipPackage {
+	t.Helper()
+	if res.Proposed == nil {
+		t.Fatalf("no proposed set")
+	}
+	for _, p := range res.Proposed.Packages {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("the proposed set holds no %s: %+v", name, res.Proposed.Packages)
+	return PipPackage{}
+}
+
+func TestPipProposal(t *testing.T) {
+	t.Run("resolves every proposed version at once and scans the set", func(t *testing.T) {
+		a, st, uv := rankScenario(t, nil)
+		pins := rankedRun(t, a, st)
+		calls := proposalCalls(uv)
+		if len(calls) != 1 {
+			t.Fatalf("proposed sets resolved = %v, want one", calls)
+		}
+		for _, want := range []string{"requests[socks]==2.32.3", "django==4.2.10", "certifi==2024.8.30", "urllib3==1.26.19"} {
+			if !slices.Contains(calls[0], want) {
+				t.Errorf("the proposed set's input %v lacks %s", calls[0], want)
+			}
+		}
+		res, _ := readPipResult(t, st, a)
+		for name, version := range map[string]string{"requests": "2.32.3", "django": "4.2.10", "certifi": "2024.8.30", "urllib3": "1.26.19"} {
+			p := proposedPackage(t, res, name)
+			if p.Version != version || p.Wheel == nil || pins[name].Proposed != version {
+				t.Errorf("%s in the proposed set = %+v (pin proposes %q), want %s with its wheel", name, p, pins[name].Proposed, version)
+			}
+		}
+		if u := proposedPackage(t, res, "urllib3"); len(u.CVEs) != 1 || u.CVEs[0].ID != "CVE-2025-50181" {
+			t.Errorf("urllib3 1.26.19's CVEs = %+v, want the one its scan finds", u.CVEs)
+		}
+		if scanned := a.Trivy.(*sbomTrivy).scanned["proposal.trivy.json"]; !slices.Contains(scanned, "django@4.2.10") {
+			t.Errorf("proposal scan = %v, want the proposed set", scanned)
+		}
+		if len(res.Proposed.TakenBack) != 0 || res.Proposed.Cause != "" {
+			t.Errorf("proposed = %+v, want nothing taken back", res.Proposed)
+		}
+		status, _ := readStatus(t, st, a)
+		names := stepNames(status.Steps)
+		if i := slices.Index(names, "resolve-proposal:done"); i < 0 || names[i-1] != "rank:done" || names[i+1] != "read-signals:done" {
+			t.Errorf("steps = %v, want resolve-proposal between rank and read-signals", names)
+		}
+	})
+
+	t.Run("records via the first pin in file order whose resolution holds the package", func(t *testing.T) {
+		a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+			ix.Add(piptest.Dist{Name: "idna", Version: "3.7", Tag: "py3-none-any", Uploaded: released})
+			ix.Add(piptest.Dist{Name: "sqlparse", Version: "0.5.0", Tag: "py3-none-any", Uploaded: released})
+		})
+		main := resolved("certifi", "2023.7.22", "django", "4.2.8", "idna", "3.7", "requests", "2.31.0", "sqlparse", "0.5.0", "urllib3", "1.26.18")
+		uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+			if name, version, ok := aloneOf(in); ok {
+				switch name {
+				case "requests":
+					return resolved(name, version, "idna", "3.7")
+				case "django":
+					return resolved(name, version, "idna", "3.7", "sqlparse", "0.5.0")
+				}
+				return resolved(name, version)
+			}
+			return honoured(main, in)
+		}
+		rankedRun(t, a, st)
+		res, _ := readPipResult(t, st, a)
+		if got := proposedPackage(t, res, "idna").Via; !slices.Equal(got, []string{"requests", "django"}) {
+			t.Errorf("idna via %v, want requests (line 2) before django (line 4)", got)
+		}
+		if got := proposedPackage(t, res, "sqlparse").Via; !slices.Equal(got, []string{"django"}) {
+			t.Errorf("sqlparse via %v, want django alone", got)
+		}
+		if got := proposedPackage(t, res, "django").Via; got != nil {
+			t.Errorf("django, a pin, via %v, want none", got)
+		}
+	})
+
+	t.Run("takes back the proposal uv names and records the conflict", func(t *testing.T) {
+		a, st, uv := rankScenario(t, nil)
+		alone := uv.errOf
+		uv.errOf = func(in runner.CompileInput) error {
+			req := string(in.Requirements)
+			if strings.Contains(req, "django==4.2.10") && strings.Contains(req, "certifi==2024.8.30") {
+				return errors.New("Because django==4.2.10 depends on certifi<2024 and you require certifi==2024.8.30, we can conclude that your requirements are unsatisfiable")
+			}
+			return alone(in)
+		}
+		pins := rankedRun(t, a, st)
+		res, _ := readPipResult(t, st, a)
+		want := []PipTakenBack{{Name: "django", From: "4.2.10", To: "4.2.9", Conflict: "certifi"}}
+		if !slices.Equal(res.Proposed.TakenBack, want) || pins["django"].Proposed != "4.2.9" || pins["certifi"].Proposed != "2024.8.30" {
+			t.Errorf("taken back %+v, django proposes %q, certifi %q; want %+v", res.Proposed.TakenBack, pins["django"].Proposed, pins["certifi"].Proposed, want)
+		}
+		if p := proposedPackage(t, res, "django"); p.Version != "4.2.9" {
+			t.Errorf("django in the proposed set at %s, want 4.2.9", p.Version)
+		}
+	})
+
+	t.Run("steps back to the next open candidate, down to the pinned version", func(t *testing.T) {
+		a, st, uv := rankScenario(t, nil)
+		alone := uv.errOf
+		uv.errOf = func(in runner.CompileInput) error {
+			if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "django==4.2.") && !strings.Contains(string(in.Requirements), "django==4.2.8") {
+				return errors.New("Because django>=4.2.9 depends on urllib3>=2 and you require urllib3==1.26.19, we can conclude that your requirements are unsatisfiable")
+			}
+			return alone(in)
+		}
+		pins := rankedRun(t, a, st)
+		var django []string
+		for _, call := range proposalCalls(uv) {
+			for _, line := range call {
+				if v, ok := strings.CutPrefix(line, "django=="); ok {
+					django = append(django, v)
+				}
+			}
+		}
+		if !slices.Equal(django, []string{"4.2.10", "4.2.9", "4.2.8"}) {
+			t.Errorf("django in the proposed sets = %v, want 4.2.10, then 4.2.9, then the pinned 4.2.8", django)
+		}
+		res, _ := readPipResult(t, st, a)
+		want := []PipTakenBack{{Name: "django", From: "4.2.10", To: "4.2.8", Conflict: "urllib3"}}
+		if !slices.Equal(res.Proposed.TakenBack, want) || pins["django"].Proposed != "" {
+			t.Errorf("taken back %+v, django proposes %q; want %+v and no proposal", res.Proposed.TakenBack, pins["django"].Proposed, want)
+		}
+		if p := proposedPackage(t, res, "django"); p.Version != "4.2.8" {
+			t.Errorf("django in the proposed set at %s, want the pinned 4.2.8", p.Version)
+		}
+	})
+}
+
+// twoPinRun is an update pinning attrs and zipp, each with a CVE its newer
+// releases fix, uv answering every set with the versions it is asked for.
+func twoPinRun(t *testing.T, newer []piptest.Dist, rows [][5]string, errOf func(runner.CompileInput) error) (*PipAnalysis, *store.Store, *fakeUv) {
+	t.Helper()
+	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", "attrs==23.1.0\nzipp==3.19.0\n"))
+	a.Settings.MinReleaseAgeDays = 7
+	main := resolved("attrs", "23.1.0", "zipp", "3.19.0")
+	uv := &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {
+		if name, version, ok := aloneOf(in); ok {
+			return resolved(name, version)
+		}
+		return honoured(main, in)
+	}, errOf: errOf}
+	a.Uv = uv
+	ix := serveWheels(t, a, main)
+	for _, d := range newer {
+		ix.Add(d)
+	}
+	a.Trivy = &sbomTrivy{rows: rows}
+	return a, st, uv
+}
+
+func TestPipProposalTakesBackTheNewestProposalWhenUvNamesNone(t *testing.T) {
+	newer := []piptest.Dist{
+		{Name: "attrs", Version: "23.1.1", Tag: "py3-none-any", Uploaded: released},
+		{Name: "zipp", Version: "3.19.1", Tag: "py3-none-any", Uploaded: released.Add(10 * 24 * time.Hour)},
+	}
+	rows := [][5]string{{"attrs", "23.1.0", "CVE-2099-0001", "LOW", "23.1.1"}, {"zipp", "3.19.0", "CVE-2024-5569", "LOW", "3.19.1"}}
+	a, st, _ := twoPinRun(t, newer, rows, func(in runner.CompileInput) error {
+		if req := string(in.Requirements); strings.Contains(req, "attrs==23.1.1") && strings.Contains(req, "zipp==3.19.1") {
+			return errors.New("No solution found when resolving dependencies")
+		}
+		return nil
+	})
+	pins := rankedRun(t, a, st)
+	res, _ := readPipResult(t, st, a)
+	want := []PipTakenBack{{Name: "zipp", From: "3.19.1", To: "3.19.0"}}
+	if !slices.Equal(res.Proposed.TakenBack, want) || pins["attrs"].Proposed != "23.1.1" || pins["zipp"].Proposed != "" {
+		t.Errorf("taken back %+v, attrs proposes %q, zipp %q; want zipp, uploaded last, taken back", res.Proposed.TakenBack, pins["attrs"].Proposed, pins["zipp"].Proposed)
+	}
+}
+
+func TestPipProposalGivesUpAfterTheTries(t *testing.T) {
+	var newer []piptest.Dist
+	var rows [][5]string
+	for _, v := range []string{"3.19.1", "3.19.2", "3.19.3"} {
+		newer = append(newer, piptest.Dist{Name: "zipp", Version: v, Tag: "py3-none-any", Uploaded: released})
+	}
+	for _, v := range []string{"3.19.0", "3.19.1", "3.19.2"} {
+		rows = append(rows, [5]string{"zipp", v, "CVE-2024-5569", "LOW", "3.19.3"})
+	}
+	cause := "No solution found when resolving dependencies:\n  Because zipp==3.19.x depends on more-itertools>=99, we can conclude that your requirements are unsatisfiable."
+	a, st, uv := twoPinRun(t, newer, rows, func(in runner.CompileInput) error {
+		if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "zipp==3.19.") && !strings.Contains(string(in.Requirements), "zipp==3.19.0") {
+			return errors.New(cause)
+		}
+		return nil
+	})
+	pins := rankedRun(t, a, st)
+	res, _ := readPipResult(t, st, a)
+
+	t.Run("proposes nothing and says uv's cause after the tries run out", func(t *testing.T) {
+		var tried []string
+		for _, call := range proposalCalls(uv) {
+			tried = append(tried, strings.Join(call, " "))
+		}
+		if !slices.Equal(tried, []string{"attrs==23.1.0 zipp==3.19.3", "attrs==23.1.0 zipp==3.19.2", "attrs==23.1.0 zipp==3.19.1"}) {
+			t.Errorf("proposed sets = %q, want 3.19.3, then two tries for the one proposal", tried)
+		}
+		if res.Proposed == nil || !strings.Contains(res.Proposed.Cause, "more-itertools>=99") {
+			t.Errorf("proposed = %+v, want uv's cause", res.Proposed)
+		}
+	})
+
+	t.Run("never ends done with a proposed set that does not resolve", func(t *testing.T) {
+		if status, _ := readStatus(t, st, a); status.State != store.Done {
+			t.Errorf("state = %s, want done", status.State)
+		}
+		if len(res.Proposed.Packages) != 0 || len(res.Proposed.TakenBack) != 0 {
+			t.Errorf("proposed = %+v, want no set and nothing taken back", res.Proposed)
+		}
+		for _, p := range pins {
+			if p.Proposed != "" {
+				t.Errorf("%s proposes %s, want nothing proposed", p.Name, p.Proposed)
+			}
+		}
+	})
+}
+
+func TestPipProposalRecordsAFixWithNoWheelForTheTarget(t *testing.T) {
+	// orjson 3.9.15 fixes CVE-2024-27454; the files below are the shapes
+	// its releases take on pypi.org (read on 2026-12-04).
+	mac := "cp312-cp312-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2"
+	long := "orjson-3.9.15-" + mac + ".whl"
+	for _, tc := range []struct {
+		name  string
+		later []piptest.Dist
+		want  *PipNoWheelFix
+	}{
+		{"records a CVE whose fixing releases publish no wheel for the target, with the files in full",
+			[]piptest.Dist{{Name: "orjson", Version: "3.9.15", Tag: mac, Uploaded: released}, {Name: "orjson", Version: "3.10.0", Tag: mac, Uploaded: released}},
+			&PipNoWheelFix{Version: "3.9.15", Publishes: "other-platforms", Files: []string{long, "orjson-3.9.15.tar.gz"}}},
+		{"counts a fix with a wheel for the target as a fix",
+			[]piptest.Dist{{Name: "orjson", Version: "3.10.0", Tag: "py3-none-any", Uploaded: released}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", "orjson==3.9.10\n"))
+			main := resolved("orjson", "3.9.10")
+			a.Uv = &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved { return honoured(main, in) }}
+			ix := serveWheels(t, a, main)
+			ix.Add(piptest.Dist{Name: "orjson", Version: "3.9.15", Uploaded: released})
+			for _, d := range tc.later {
+				ix.Add(d)
+			}
+			a.Trivy = &sbomTrivy{rows: [][5]string{{"orjson", "3.9.10", "CVE-2024-27454", "MEDIUM", "3.9.15"}}}
+			if err := a.Run(context.Background(), func(Event) {}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			res, _ := readPipResult(t, st, a)
+			if len(res.Packages) != 1 || len(res.Packages[0].CVEs) != 1 {
+				t.Fatalf("packages = %+v, want orjson with its CVE", res.Packages)
+			}
+			got := res.Packages[0].CVEs[0].NoWheelFix
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("noWheelFix = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

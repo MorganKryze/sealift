@@ -83,12 +83,7 @@ func (r *pipRun) stepChooseWheels(resolved []runner.Resolved) error {
 				continue
 			}
 			f := c.file
-			w := PipWheel{File: f.Filename, URL: f.URL, Sha256: f.Sha256, Size: f.Size}
-			if !f.UploadTime.IsZero() {
-				uploaded := f.UploadTime.UTC()
-				w.UploadedAt = &uploaded
-			}
-			r.wheels[pkg.Name] = w
+			r.wheels[pkg.Name] = pipWheelOf(f)
 			if f.Yanked {
 				r.yanked[pkg.Name] = PipYanked{Reason: yankedReason(r.root, f.YankedReason)}
 			}
@@ -99,6 +94,16 @@ func (r *pipRun) stepChooseWheels(resolved []runner.Resolved) error {
 		}
 		return nil
 	})
+}
+
+// pipWheelOf records a chosen file as the index lists it.
+func pipWheelOf(f pip.IndexFile) PipWheel {
+	w := PipWheel{File: f.Filename, URL: f.URL, Sha256: f.Sha256, Size: f.Size}
+	if !f.UploadTime.IsZero() {
+		uploaded := f.UploadTime.UTC()
+		w.UploadedAt = &uploaded
+	}
+	return w
 }
 
 // yankedReasonLimit bounds, in runes, the yank reason recorded from the
@@ -194,7 +199,13 @@ func (r *pipRun) chooseWheels(step string, pkgs []runner.Resolved) ([]wheelChoic
 			})
 			heldBack, files = len(old) < len(files), old
 		}
-		file, blocking := chooseWheel(p, files, platform, r.hashesOf(p.Name), r.set.FilesOf(p.Name))
+		// A pin's hashes hold for its pinned version only: a proposed
+		// version takes the index's.
+		var hashes []string
+		if slices.ContainsFunc(r.pins, func(pin pip.Pin) bool { return pin.Key == p.Name && pip.SameVersion(pin.Version, p.Version) }) {
+			hashes = r.hashesOf(p.Name)
+		}
+		file, blocking := chooseWheel(p, files, platform, hashes, r.set.FilesOf(p.Name))
 		if blocking != nil && heldBack {
 			blocking.Detail += fmt.Sprintf(", counting only the files uploaded more than %d days ago", r.a.Settings.MinReleaseAgeDays)
 		}
