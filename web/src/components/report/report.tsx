@@ -9,7 +9,7 @@ import { Term } from "@/components/ui/term"
 import type { ImportReport } from "@/import/api/queries"
 import { cn, formatBytes } from "@/lib/utils"
 
-import { Changes, CvesLeft, Jumps, NotInArchive, PackagesAdded, PeerConflicts, SignalsCarried, SignalsFigure, SeverityMark, Yanked } from "./report-lists"
+import { Changes, CvesLeft, Jumps, NotInArchive, notReadOf, PackagesAdded, PeerConflicts, SignalsCarried, SignalsFigure, SeverityMark, Yanked } from "./report-lists"
 import { allInNexus, Change, Fact, MissingPackages, Move, ResultBand, ReviewAbsent } from "./report-states"
 
 export { allInNexus }
@@ -56,7 +56,7 @@ function Section({ title, children, aside }: { title: string; children: ReactNod
 }
 
 /** The known CVEs before and after, in total and by severity, and the packages the major jumps move: one table, a column per severity. */
-function Figures({ figures, signals }: { figures: NonNullable<ImportReport["review"]["figures"]>; signals: { checked: boolean; count: number } }) {
+function Figures({ figures, signals }: { figures: NonNullable<ImportReport["review"]["figures"]>; signals: { checked: boolean; count: number; unread: number } }) {
   const after = figures.cvesAfter
   const unknown = (figures.cvesBefore[4] ?? 0) > 0 || (after?.[4] ?? 0) > 0
   const shown = SEVERITIES.filter((s) => s !== "unknown" || unknown)
@@ -199,6 +199,8 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
   const at = complete && report.endedAt ? report.endedAt : report.createdAt
   const figures = report.review.figures
   const signed = report.review.signed
+  const count = (signed?.signals ?? []).reduce((n, s) => n + s.signals.length, 0)
+  const unread = notReadOf(signed?.signals).length
   return (
     <article className="mx-auto w-full max-w-240">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
@@ -216,13 +218,13 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
       <Section title="Result">
         <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">
           <ResultBand report={report} viewer={viewer} />
-          {figures ? <Figures figures={figures} signals={{ checked: Boolean(signed?.signalsChecked), count: (signed?.signals ?? []).reduce((n, s) => n + s.signals.length, 0) }} /> : null}
+          {figures ? <Figures figures={figures} signals={{ checked: Boolean(signed?.signalsChecked), count, unread }} /> : null}
           <ReviewAbsent review={report.review} />
         </div>
         {report.missing.length > 0 ? <MissingPackages missing={report.missing} ecosystem={report.ecosystem} /> : null}
         {signed?.missing && signed.missing.length > 0 ? <NotInArchive missing={signed.missing} /> : null}
         {signed && signed.left.length > 0 ? <CvesLeft left={signed.left} kept={signed.kept} /> : null}
-        {signed && (signed.signals?.some((s) => s.signals.length > 0) || (signed.pins?.length ?? 0) > 0) ? <SignalsCarried signals={signed.signals} pins={signed.pins} ecosystem={report.ecosystem === "pip" ? "pip" : "npm"} /> : null}
+        {signed && (count > 0 || unread > 0 || (signed.pins?.length ?? 0) > 0) ? <SignalsCarried signals={signed.signals} pins={signed.pins} ecosystem={report.ecosystem === "pip" ? "pip" : "npm"} /> : null}
         {signed && signed.jumps.length > 0 ? <Jumps jumps={signed.jumps} /> : null}
         {signed && signed.yanked.length > 0 ? <Yanked yanked={signed.yanked} /> : null}
         {signed?.peers && signed.peers.length > 0 ? <PeerConflicts peers={signed.peers} /> : null}

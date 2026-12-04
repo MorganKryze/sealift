@@ -164,6 +164,8 @@ const runOf = (from, to, count, firstDate, lastDate, publisher, repository) => (
 const newPublisher = (publisher, earlier) => ({ kind: "new-publisher", seen: SEEN, source: NPM_REGISTRY, facts: { publisher, published: "2026-11-21T09:00:00Z", earlier, earlierCount: earlier.length } })
 const provenanceGone = (version, repository) => ({ kind: "provenance-gone", seen: SEEN, source: NPM_REGISTRY, facts: { attested: false, before: { version, published: "2026-10-14T08:00:00Z", repository, workflow: ".github/workflows/release.yml", ref: `refs/tags/v${version}`, statement: sha(`statement ${version}`), logIndex: 152734901 } } })
 const installScript = (script, command, previous) => ({ kind: "install-script", seen: SEEN, source: NPM_REGISTRY, facts: { script, command, previous } })
+// A shipped package whose facts were not read: signed with no signal and no reason.
+const notRead = (name, version, facts) => ({ name, version, signals: [], notRead: facts, reason: "" })
 
 const loaded = () => {
   const electron = Array.from({ length: 40 }, (_, i) => ({
@@ -212,6 +214,7 @@ const loaded = () => {
         { name: "axios", version: "1.12.2", signals: [newPublisher("axios-ci", [runOf("1.0.0", "1.12.1", 61, "2022-10-04", "2026-09-30", "jasonsaayman")])], reason: "Attested from the same repository and workflow as 1.12.1. The new account is the project's release bot." },
         { name: "ws", version: "8.18.3", signals: [installScript("install", "node-gyp-build", "8.13.0")], reason: "It builds the optional bufferutil binding and falls back to JavaScript when the build fails. Our build agents run no install script." },
         { name: "postcss-nested", version: "7.0.3", path: ["tailwindcss"], signals: [installScript("postinstall", "node ./scripts/check.js", "7.0.2")], reason: "Build-time only, through tailwindcss." },
+        notRead("left-pad", "1.3.0", ["attestation of 1.3.0"]),
       ],
       pins: [{ name: "tar-fs", from: "2.1.4", to: "2.1.1", path: ["puppeteer", "@puppeteer/browsers"], reason: "Held to the earlier publisher's last version until the new account is explained." }],
     },
@@ -305,6 +308,7 @@ export const STATE_IDS = {
   keptOut: "20261123T140000Z-e0000025",
   refusedArchive: "20261124T160000Z-e0000026",
   running: "20261126T120000Z-e0000027",
+  notRead: "20261125T110000Z-e0000028",
 }
 
 const states = () => [
@@ -313,6 +317,13 @@ const states = () => [
   importOf({ id: STATE_IDS.notRecorded, user: "lea.martin", file: "billing-api-2026-11-21.tar.gz", size: 4_096_000, packages: npmPackages(212, 0), version: "0.7.0", sealedBy: "0.8.0" }),
   importOf({ id: STATE_IDS.oldest, user: "lea.martin", file: "web-portal-2026-11-18.tar.gz", size: 99_100_000, packages: npmPackages(1279, 0), version: "0.4.0" }),
   importOf({ id: STATE_IDS.keptOut, user: "lea.martin", project: "billing-api", file: "billing-api-2026-11-22.tar.gz", size: 4_100_000, sealedAt: "2026-11-22T16:00:00Z", packages: npmPackages(212, 4), review: smallReview(3), problem: "review.left[2].reason is longer than 4096 characters" }),
+  importOf({
+    id: STATE_IDS.notRead, user: "lea.martin", project: "billing-ui", file: "billing-ui-2026-11-25.tar.gz", size: 12_400_000, sealedAt: "2026-11-25T07:00:00Z", packages: npmPackages(180, 0),
+    review: {
+      cveDatabase: "2026-11-24", cves: { before: zero, after: zero }, updates: [], kept: [], jumps: [], left: [], unchanged: 12, signalsChecked: signalsChecked(),
+      signals: [notRead("is-number", "7.0.0", ["attestation of 7.0.0"]), notRead("left-pad", "1.3.0", ["attestation of 1.2.9", "dates of earlier versions"])],
+    },
+  }),
   importOf({ id: STATE_IDS.refusedArchive, user: "lea.martin", project: "web-portal", file: "web-portal-2026-11-24.tar.gz", size: 101_200_000, sealedAt: "2026-11-24T08:00:00Z", packages: [], review: smallReview(6), outcome: "refused", refusedBy: "archive", received: sha("bytes changed on the way") }),
 ]
 
@@ -400,6 +411,7 @@ export const REPORT = {
     { path: at("ines.haddad", "20261128T120000Z-e0000017"), user: "bob", ready: "Not recorded by this import" },
     { path: at("lea.martin", STATE_IDS.oldest), user: "bob", ready: "Not carried by this archive" },
     { path: at("lea.martin", STATE_IDS.keptOut), user: "bob", ready: "The signed review could not be read" },
+    { path: at("lea.martin", STATE_IDS.notRead), user: "bob", ready: "Signals not available for 2 packages" },
     { path: INCOMPLETE, user: "bob", ready: "3 packages not in Nexus", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
     { path: INCOMPLETE, user: "karim.benali", name: "importer", ready: "Open the import" },
     { path: at("karim.benali", "20261116T093000Z-e0000013"), user: "bob", ready: "the manifest is signed by another key" },

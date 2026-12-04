@@ -651,6 +651,7 @@ const AXIOS: Signalled = {
   signals: [{ kind: "new-publisher", seen: "2026-12-01", source: REGISTRY, facts: { publisher: "axios-ci", earlier: [{ from: "1.0.0", to: "1.12.1", count: 60, firstDate: "2022-10-04", lastDate: "2025-11-20", publisher: "jasonsaayman" }], earlierCount: 1 } }],
   reason: "The new account is the project's release bot.",
 }
+const LEFT_PAD: Signalled = { name: "left-pad", version: "1.3.0", signals: [], notRead: ["attestation of 1.3.0"], reason: "" }
 const withSignals = (over: Partial<Signed>) => report({ review: { ...report().review, signed: signed({ signalsChecked: CHECKED, ...over }) } })
 const signalsFigure = () => document.querySelector("[data-signals-figure]")
 
@@ -720,6 +721,51 @@ describe("signals in the report", () => {
     expect(rows()).toHaveLength(20)
     expect(screen.getByText("20 of 25")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Show all 25 packages" }))
+    expect(rows()).toHaveLength(25)
+  })
+
+  it("never draws a checked 0 while a package's signals were not read", () => {
+    const { unmount } = render(<Report report={withSignals({})} />)
+    expect(signalsFigure()?.querySelector(".text-good")).not.toBeNull()
+    unmount()
+    render(<Report report={withSignals({ signals: [LEFT_PAD] })} />)
+    const figure = signalsFigure() as HTMLElement
+    expect(figure.querySelector(".text-good")).toBeNull()
+    expect(text(figure)).toMatch(/^0/)
+    expect(within(figure).getByText("Signals not available for 1 package")).toBeInTheDocument()
+  })
+
+  it("names each package whose signals were not read, as the Review does", () => {
+    render(<Report report={withSignals({ signals: [LEFT_PAD] })} />)
+    const block = screen.getByRole("region", { name: "Signals not available for 1 package" })
+    expect(text(block)).toContain("left-pad 1.3.0 Not read: attestation of 1.3.0.")
+    expect(block.querySelector("[data-signal-row]")).toBeNull()
+  })
+
+  it("lists the packages not read after the signalled ones, apart from them", () => {
+    render(<Report report={withSignals({ signals: [AXIOS, LEFT_PAD] })} />)
+    expect(text(signalsFigure())).toMatch(/^1/)
+    expect(within(signalsFigure() as HTMLElement).getByText("Signals not available for 1 package")).toBeInTheDocument()
+    const block = screen.getByRole("region", { name: "1 signal in 1 package, carried with 1 reason" })
+    expect([...block.querySelectorAll("[data-signal-name]")].map((n) => n.textContent)).toEqual(["axios"])
+    const unread = within(block).getByRole("group", { name: "Signals not available for 1 package" })
+    expect(text(unread)).toContain("left-pad 1.3.0 Not read: attestation of 1.3.0.")
+  })
+
+  it("says what was not read on a signalled package's row", () => {
+    render(<Report report={withSignals({ signals: [{ ...AXIOS, notRead: ["dates of earlier versions"] }] })} />)
+    const row = document.querySelector("[data-signal-row]") as HTMLElement
+    expect(within(row).getByText("Not read: dates of earlier versions.")).toBeInTheDocument()
+  })
+
+  it("shows 20 packages not read then Show all", () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...LEFT_PAD, name: `package-${String(i).padStart(2, "0")}` }))
+    render(<Report report={withSignals({ signals: many })} />)
+    const block = screen.getByRole("region", { name: "Signals not available for 25 packages" })
+    const rows = () => block.querySelectorAll("[data-not-read-row]")
+    expect(rows()).toHaveLength(20)
+    expect(within(block).getByText("20 of 25")).toBeInTheDocument()
+    fireEvent.click(within(block).getByRole("button", { name: "Show all 25 packages" }))
     expect(rows()).toHaveLength(25)
   })
 })

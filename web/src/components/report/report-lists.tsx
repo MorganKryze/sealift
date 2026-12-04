@@ -631,6 +631,7 @@ function SignalledRow({ row, ecosystem, terms }: { row: Signalled; ecosystem: "n
             </Button>
           ) : null}
         </div>
+        {row.notRead?.length ? <p className="mt-1 text-[13px] text-muted [overflow-wrap:anywhere]">{`Not read: ${row.notRead.join(", ")}.`}</p> : null}
         {row.reason ? (
           <div className="mt-1.5">
             <Reason text={row.reason} />
@@ -642,15 +643,62 @@ function SignalledRow({ row, ecosystem, terms }: { row: Signalled; ecosystem: "n
   )
 }
 
+/** The signed packages that carry no signal because their facts were not read. */
+export const notReadOf = (signals: Signalled[] = []) => signals.filter((s) => s.signals.length === 0 && (s.notRead?.length ?? 0) > 0)
+
+const notAvailable = (n: number) => `Signals not available for ${plural(n, "package")}`
+
+function ShowAll({ open, total, controls, onToggle }: { open: boolean; total: number; controls: string; onToggle(): void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-t border-rule px-4 py-2.5">
+      <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-controls={controls} onClick={onToggle}>
+        {open ? "Show fewer" : `Show all ${plural(total, "package")}`}
+      </Button>
+      {open ? null : <span className="text-[13px] text-muted">{`${FIRST_SIGNALLED} of ${COUNT.format(total)}`}</span>}
+    </div>
+  )
+}
+
+/** The packages whose facts were not read, worded as the Review words them; headed when the block's heading names something else. */
+function NotRead({ rows, headed }: { rows: Signalled[]; headed: boolean }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const listId = useId()
+  const shown = open ? rows : rows.slice(0, FIRST_SIGNALLED)
+  return (
+    <div role={headed ? "group" : undefined} aria-labelledby={headed ? id : undefined} className="border-t border-rule">
+      <div className="px-4 py-2.5">
+        {headed ? (
+          <h4 id={id} className="text-[13px] font-semibold text-ink">
+            {notAvailable(rows.length)}
+          </h4>
+        ) : null}
+        <ul id={listId} className={cn("grid gap-1 text-[13px]", headed && "mt-1")}>
+          {shown.map((s) => (
+            <li key={`${s.name}@${s.version}`} data-not-read-row className="flex flex-wrap items-baseline gap-x-1.5">
+              <span className="font-medium text-ink [overflow-wrap:anywhere]">{s.name}</span>{" "}
+              <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{s.version}</span>{" "}
+              <span className="text-muted [overflow-wrap:anywhere]">{`Not read: ${(s.notRead ?? []).join(", ")}.`}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      {rows.length > FIRST_SIGNALLED ? <ShowAll open={open} total={rows.length} controls={listId} onToggle={() => setOpen((was) => !was)} /> : null}
+    </div>
+  )
+}
+
 /**
  * The signals the review signed, in its order, which puts the worst first: each package with what pulls a hidden
  * one in, each signal with the day it was seen and its source, the raw fact and the reason. Then each pin with
- * the version the resolve would have taken. Every text is the signed one, rendered as text.
+ * the version the resolve would have taken, then each package whose facts were not read. Every text is the signed
+ * one, rendered as text.
  */
 export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals?: Signalled[]; pins?: SignedPin[]; ecosystem: "npm" | "pip" }) {
   const [open, setOpen] = useState(false)
   const listId = useId()
   const rows = signals.filter((s) => s.signals.length > 0)
+  const unread = notReadOf(signals)
   const count = rows.reduce((n, s) => n + s.signals.length, 0)
   const reasons = rows.filter((s) => s.reason).length
   const shown = open ? rows : rows.slice(0, FIRST_SIGNALLED)
@@ -671,8 +719,10 @@ export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals
             <b className="font-semibold">{plural(count, "signal")}</b>
             {` in ${plural(rows.length, "package")}, carried with ${plural(reasons, "reason")}`}
           </>
-        ) : (
+        ) : pins.length > 0 ? (
           <b className="font-semibold">{plural(pins.length, "pin")}</b>
+        ) : (
+          <b className="font-semibold">{notAvailable(unread.length)}</b>
         )
       }
     >
@@ -683,14 +733,7 @@ export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals
               <SignalledRow key={`${row.name}@${row.version}`} row={row} ecosystem={ecosystem} terms={termsOf(row)} />
             ))}
           </ul>
-          {rows.length > FIRST_SIGNALLED ? (
-            <div className="flex flex-wrap items-center gap-3 border-t border-rule px-4 py-2.5">
-              <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((was) => !was)}>
-                {open ? "Show fewer" : `Show all ${plural(rows.length, "package")}`}
-              </Button>
-              {open ? null : <span className="text-[13px] text-muted">{`${FIRST_SIGNALLED} of ${COUNT.format(rows.length)}`}</span>}
-            </div>
-          ) : null}
+          {rows.length > FIRST_SIGNALLED ? <ShowAll open={open} total={rows.length} controls={listId} onToggle={() => setOpen((was) => !was)} /> : null}
         </>
       ) : null}
       {pins.length > 0 ? (
@@ -712,23 +755,36 @@ export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals
           ))}
         </ul>
       ) : null}
+      {unread.length > 0 ? <NotRead rows={unread} headed={rows.length > 0 || pins.length > 0} /> : null}
     </Block>
   )
 }
 
-/** The Signals figure: the count the review signed, or Not checked for an archive sealed before signals. */
-export function SignalsFigure({ checked, count }: { checked: boolean; count: number }) {
+/**
+ * The Signals figure: the count the review signed, or Not checked for an archive sealed before signals. A 0 is
+ * checked only when every package's facts were read; otherwise the packages not read are counted below it.
+ */
+export function SignalsFigure({ checked, count, unread = 0 }: { checked: boolean; count: number; unread?: number }) {
   if (!checked) return <span className="text-[13px] font-normal text-muted">Not checked, sealed before signals</span>
-  if (count === 0)
-    return (
+  const figure =
+    count > 0 ? (
+      <span className="inline-flex items-center gap-1.5 text-warn">
+        <TriangleAlert aria-hidden="true" className="size-4" />
+        {COUNT.format(count)}
+      </span>
+    ) : unread > 0 ? (
+      <span className="text-ink">0</span>
+    ) : (
       <span className="inline-flex items-center gap-1.5 text-ink">
         <CircleCheck aria-hidden="true" className="size-4 text-good" />0
       </span>
     )
+  if (unread === 0) return figure
   return (
-    <span className="inline-flex items-center gap-1.5 text-warn">
-      <TriangleAlert aria-hidden="true" className="size-4" />
-      {COUNT.format(count)}
+    <span className="grid gap-1">
+      {figure}
+      {/* Bounded, so the line wraps in its cell instead of widening the column and wrapping the CVE counts. */}
+      <span className="max-w-36 text-[13px] font-normal text-muted">{notAvailable(unread)}</span>
     </span>
   )
 }
