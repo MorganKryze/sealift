@@ -765,7 +765,8 @@ export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals
  * checked only when every package's facts were read; otherwise the packages not read are counted below it.
  */
 export function SignalsFigure({ checked, count, unread = 0 }: { checked: boolean; count: number; unread?: number }) {
-  if (!checked) return <span className="text-[13px] font-normal text-muted">Not checked, sealed before signals</span>
+  // Bounded and on its own lines, as the not-read line below, so the sentence wraps in its cell instead of wrapping the CVE counts.
+  if (!checked) return <span className="block max-w-36 text-[13px] font-normal text-muted">Not checked, sealed before signals</span>
   const figure =
     count > 0 ? (
       <span className="inline-flex items-center gap-1.5 text-warn">

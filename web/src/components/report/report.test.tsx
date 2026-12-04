@@ -663,6 +663,12 @@ describe("signals in the report", () => {
     expect(screen.queryByRole("region", { name: /signals? in/ })).toBeNull()
   })
 
+  it("bounds Not checked, sealed before signals so the CVE counts keep their width", () => {
+    render(<Report report={report()} />)
+    const said = within(signalsFigure() as HTMLElement).getByText("Not checked, sealed before signals")
+    expect(said).toHaveClass("block", "max-w-36")
+  })
+
   it("says Not recorded under Signals when the record holds the figures alone", () => {
     const figures = report().review.figures
     render(<Report report={report({ sealedBy: "0.12.0", importedBy: "0.12.0", review: { state: "figures", figures } })} />)
