@@ -1290,7 +1290,7 @@ export interface components {
         Reason: {
             /** @enum {string} */
             kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing" | "signal";
-            /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
+            /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. A signal reason names each package it covers as name@version, at most 471 bytes: one package, or every package of one group. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
             text: string;

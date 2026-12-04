@@ -1281,7 +1281,7 @@ type QueueAnalysisRequest struct {
 
 // Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group.
 type Reason struct {
-	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package.
+	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. A signal reason names each package it covers as name@version, at most 471 bytes: one package, or every package of one group.
 	Dependencies []string   `json:"dependencies"`
 	Kind         ReasonKind `json:"kind"`
 

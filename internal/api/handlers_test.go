@@ -3098,6 +3098,8 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 			ExportRequest{Selection: map[string][]string{long: {"1.0.0"}}}},
 		{"a reason's name of 215 bytes", "reason 1 names a dependency longer than 214 bytes",
 			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: []string{long}, Text: "x"}}}},
+		{"a signal reason's name@version of 472 bytes", "reason 1 names a package longer than 471 bytes",
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindSignal, Dependencies: []string{long + "@" + strings.Repeat("1", maxVersionBytes)}, Text: "x"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3834,5 +3836,25 @@ func TestOpenAPIKeepsTheContractsVersion1(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^info:\n(?:  .*\n)*?  version: "1"$`).Match(spec) {
 		t.Error(`api/openapi.yaml's info.version is not "1"`)
+	}
+}
+
+// A signal reason names name@version: a name at npm's bound and a version
+// at the archive's pass the bound, on the export and on review-check alike.
+func TestASignalReasonNamingAPackageAtItsBoundsPassesTheBound(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"pads","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	reasonsAnalysis(t, h, project.Id)
+	key := strings.Repeat("a", maxNameBytes) + "@" + strings.Repeat("1", maxVersionBytes)
+	body := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.0"}}, Reasons: &[]Reason{{Kind: ReasonKindSignal, Dependencies: []string{key}, Text: "x"}}}
+	if bound := exportRequestBound(body); bound != "" {
+		t.Errorf("the bound refused a signal reason at its bounds: %s", bound)
+	}
+	data, _ := io.ReadAll(queueExportWith(t, srv, project.Id, body).Body)
+	if strings.Contains(string(data), "longer than") {
+		t.Errorf("the export refused a signal reason at its bounds: %s", data)
 	}
 }

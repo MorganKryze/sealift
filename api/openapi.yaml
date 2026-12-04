@@ -2632,10 +2632,12 @@ components:
           maxItems: 10000
           description: >
             The dependencies the reason covers, by name, each at most 214
-            bytes. A pip reason names one package.
+            bytes. A pip reason names one package. A signal reason names
+            each package it covers as name@version, at most 471 bytes: one
+            package, or every package of one group.
           items:
             type: string
-            maxLength: 214
+            maxLength: 471
         text:
           type: string
           maxLength: 1200
