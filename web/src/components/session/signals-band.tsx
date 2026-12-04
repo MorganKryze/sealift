@@ -9,7 +9,7 @@ import { VersionStrip } from "@/components/session/version-strip"
 import { KIND_TERMS, SignalFacts } from "@/components/signals/signal-facts"
 import { Term, type TermId } from "@/components/ui/term"
 import { andList, nameOf, needKey } from "@/lib/addReview"
-import { dayWords, kindWords, orderSignalled, sourceWords, suites, type Signal } from "@/lib/signals"
+import { daysSince, dayWords, kindWords, orderSignalled, sourceWords, suites, type Signal } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
 export type Signalled = components["schemas"]["Signalled"]
@@ -32,7 +32,6 @@ const COUNT = new Intl.NumberFormat("en-US")
 const plural = (n: number, one: string, many: string) => `${COUNT.format(n)} ${n === 1 ? one : many}`
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" })
 const AGO = new Intl.RelativeTimeFormat("en-GB", { numeric: "auto" })
-const DAY_MS = 86_400_000
 /** Names a group row lists before Show all. */
 const GROUP_NAMES = 15
 
@@ -66,8 +65,7 @@ function heldOf(s: Signalled): string | undefined {
 
 /** A publication in words: relative for a week at most, then its date. */
 function whenWords(value: string, now = new Date()): string {
-  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  const days = Math.round((start(now) - start(new Date(value))) / DAY_MS)
+  const days = daysSince(value, now)
   return days >= 0 && days <= 7 ? AGO.format(-days, "day") : dayWords(value, now)
 }
 

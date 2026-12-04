@@ -61,6 +61,13 @@ export function dayWords(value: string, now = new Date()): string {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone, ...(year(date) === year(now) ? {} : { year: "numeric" }) }).format(date)
 }
 
+/** The calendar days from a date to now, counted as dayWords reads it: a UTC day in UTC, an instant in the viewer's zone. */
+export function daysSince(value: string, now = new Date()): number {
+  const zone = UTC_DAY.test(value) ? "UTC" : undefined
+  const day = (d: Date) => Date.parse(new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: zone }).format(d))
+  return Math.round((day(now) - day(new Date(value))) / 86_400_000)
+}
+
 // The hosts sealift reads by default, in the words the screens give them; any other host is the deployment's own.
 const HOST_WORDS: Record<string, string> = { "registry.npmjs.org": "npm registry", "pypi.org": "PyPI" }
 

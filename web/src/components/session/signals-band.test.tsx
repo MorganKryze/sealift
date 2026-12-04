@@ -32,6 +32,20 @@ const colord: Signalled = {
 const hookForm: Signalled = { name: "react-hook-form", version: "7.63.0", direct: true, published: "2026-11-27T09:00:00Z", dates: ["2021-03-01"], signals: [newPublisher("rhf-release")] }
 const tarFs: Signalled = { name: "tar-fs", version: "2.1.4", path: ["puppeteer", "@puppeteer/browsers"], published: "2026-11-26T09:00:00Z", dates: ["2016-01-10"], signals: [newPublisher("tarfs-maint")] }
 
+const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env
+
+/** Renders in a time zone, then gives the machine its own back. */
+function inZone(zone: string, render: () => void) {
+  const was = env.TZ
+  env.TZ = zone
+  try {
+    render()
+  } finally {
+    if (was === undefined) delete env.TZ
+    else env.TZ = was
+  }
+}
+
 const need = (s: Signalled, covered = false): ReasonNeed => ({ kind: "signal", dependencies: [`${s.name}@${s.version}`], version: s.version, covered })
 
 function renderBand(signalled: Signalled[], needs: ReasonNeed[], total?: number) {
@@ -168,16 +182,35 @@ describe("SignalsBand", () => {
     expect(screen.getByText("Published 29 Nov on npm registry · 3 earlier versions since Mar 2021")).toBeInTheDocument()
   })
 
-  it("says how long ago a package was published within a week, then its date", () => {
+  it.each(["Europe/Paris", "UTC"])("says how long ago a package was published within a week, then its date (%s)", (zone) => {
     vi.useFakeTimers({ toFake: ["Date"] })
     vi.setSystemTime(new Date("2026-12-02T12:00:00Z"))
     const older: Signalled = { ...hookForm, published: "2026-11-24T09:00:00Z" }
     const today: Signalled = { ...tarFs, published: "2026-12-02T08:00:00Z" }
-    renderBand([colord, older, today], [need(colord), need(older), need(today)])
+    inZone(zone, () => renderBand([colord, older, today], [need(colord), need(older), need(today)]))
     vi.useRealTimers()
     expect(screen.getByText(/^Published 3 days ago on npm registry/)).toBeInTheDocument()
     expect(screen.getByText(/^Published 24 Nov on npm registry/)).toBeInTheDocument()
     expect(screen.getByText(/^Published today on npm registry/)).toBeInTheDocument()
+  })
+
+  it("counts a published day as a UTC day wherever the viewer sits", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-02T20:00:00Z"))
+    const today: Signalled = { ...tarFs, published: "2026-12-02" }
+    const yesterday: Signalled = { ...hookForm, published: "2026-12-01" }
+    inZone("America/Los_Angeles", () => renderBand([today, yesterday], [need(today), need(yesterday)]))
+    vi.useRealTimers()
+    expect(screen.getByText(/^Published today on npm registry/)).toBeInTheDocument()
+    expect(screen.getByText(/^Published yesterday on npm registry/)).toBeInTheDocument()
+  })
+
+  it("takes the version the project held before the last of the earlier runs", () => {
+    const facts = { ...colord.signals[0].facts, previous: "2.9.2" }
+    const held: Signalled = { ...colord, signals: [{ ...colord.signals[0], facts }] }
+    renderBand([held], [need(held)])
+    const change = document.querySelector("[data-version-change]")!
+    expect(change).toHaveTextContent("2.9.2 to 2.9.4")
   })
 
   it("renders a registry text as text", () => {
