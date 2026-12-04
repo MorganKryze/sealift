@@ -3,19 +3,21 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { getProjectManifest, type Analysis, type Candidate, type DependencyResult, type Project } from "@/api/projects"
+import { checkReview, getProjectManifest, queueAnalysis, type Analysis, type Candidate, type DependencyResult, type Project } from "@/api/projects"
 import { DecidePanel, JumpPanel, PipDecidePanel, PipJumpPanel, SignalDecidePanel } from "@/components/session/review-panels"
 import type { Signalled } from "@/components/session/signals-band"
 import type { PipPackage } from "@/lib/pipReview"
 import { ReviewScreen } from "@/components/session/review-screen"
 
+const navigate = vi.hoisted(() => vi.fn())
+
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProjectManifest: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProjectManifest: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn() }
 })
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="/">{children}</a>,
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigate,
 }))
 
 function candidate(version: string, overrides: Partial<Candidate> = {}): Candidate {
@@ -68,6 +70,9 @@ function renderReview() {
 
 beforeEach(() => {
   sessionStorage.clear()
+  navigate.mockReset()
+  vi.mocked(checkReview).mockReset().mockRejectedValue(new Error("offline"))
+  vi.mocked(queueAnalysis).mockReset()
   vi.mocked(getProjectManifest).mockReset().mockResolvedValue(
     JSON.stringify({ name: "web-portal", dependencies: { "lodash.template": "4.5.0", react: "18.3.1", "react-dom": "18.3.1", esbuild: "0.21.5" }, devDependencies: { "html-minifier": "4.0.0", "@types/react": "18.3.12" } }),
   )
@@ -466,5 +471,42 @@ describe("SignalDecidePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Record" }))
     expect(onRecord).toHaveBeenCalledTimes(1)
     expect(onRecord).toHaveBeenCalledWith("carry", "Releases moved to an org account")
+  })
+})
+
+describe("Pin from the review", () => {
+  const signalled = {
+    ...analysis,
+    result: { ...analysis.result!, signals: [tarFs], pinOffers: { "tar-fs@2.1.4": tarFsOffer } },
+  } as Analysis
+  const answer = (needs: { kind: string; dependencies: string[]; version: string; from?: string; covered: boolean }[]) => ({ ready: false, needs, refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] } })
+  const renderWith = (shown: Analysis) =>
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
+        <ReviewScreen project={{ ...project, analyses: [shown] }} analysis={shown} onNavigateStep={() => {}} />
+      </QueryClientProvider>,
+    )
+
+  it("queues the pinned analysis and opens Analyse", async () => {
+    vi.mocked(checkReview).mockResolvedValue(answer([{ kind: "signal", dependencies: ["tar-fs@2.1.4"], version: "2.1.4", covered: false }]))
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261124T110000Z", projectId: "demo", state: "queued", createdAt: "2026-11-24T11:00:00Z" } as Analysis)
+    renderWith(signalled)
+    fireEvent.click(within(await waitFor(() => rowOf("tar-fs"))).getByRole("button", { name: /Decide/ }))
+    fireEvent.click(within(panel()).getByRole("radio", { name: "Pin 2.1.3" }))
+    fireEvent.change(within(panel()).getByLabelText(/^Reason/), { target: { value: " Held until tarfs-maint is confirmed " } })
+    fireEvent.click(within(panel()).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "demo" }, search: { analysis: "20261124T110000Z" } }))
+    expect(queueAnalysis).toHaveBeenCalledWith("demo", signalled.id, undefined, [{ name: "tar-fs", version: "2.1.3", reason: "Held until tarfs-maint is confirmed" }])
+  })
+
+  it("shows a pin's reason as given and sends it with the check", async () => {
+    const pinned = { ...analysis, result: { ...analysis.result!, pins: [{ name: "tar-fs", from: "2.1.4", to: "2.1.3", path: ["puppeteer", "@puppeteer/browsers"], reason: "Held until tarfs-maint is confirmed" }] } } as Analysis
+    vi.mocked(checkReview).mockResolvedValue(answer([{ kind: "pin", dependencies: ["tar-fs"], version: "2.1.3", from: "2.1.4", covered: true }]))
+    renderWith(pinned)
+    const pins = await screen.findByRole("region", { name: "1 pinned hidden dependency" })
+    expect(within(pins).getByText("tar-fs")).toBeInTheDocument()
+    expect(within(pins).getByText("Held until tarfs-maint is confirmed")).toBeInTheDocument()
+    const body = vi.mocked(checkReview).mock.calls[0][2]
+    expect(body.reasons).toContainEqual({ kind: "pin", dependencies: ["tar-fs"], text: "Held until tarfs-maint is confirmed" })
   })
 })

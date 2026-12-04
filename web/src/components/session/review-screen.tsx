@@ -2,8 +2,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { ArrowRight, ArrowUpRight, ChevronDown, Info, LoaderCircle, Lock, Minus, Pause } from "lucide-react"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 
-import { ProblemError } from "@/api/client"
-import { checkReview, getProjectManifest, queueExport, type Analysis, type DependencyResult, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
+import { useNavigate } from "@tanstack/react-router"
+
+import { ApiError, ProblemError } from "@/api/client"
+import { checkReview, getProjectManifest, queueAnalysis, queueExport, type Analysis, type DependencyResult, type ExportRequest, type PinChoice, type PinRequest, type Project, type ReasonNeed } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
@@ -20,7 +22,7 @@ import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-to
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import { exportSelection } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
-import { reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
+import { pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
 import { afterVectorOf, cveFix, cvesOf, familyOf, groupDependencies, pickedOf, type ReviewGroupKey } from "@/lib/reviewGroups"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
@@ -46,6 +48,7 @@ const SETTLE_MS = 250
 
 export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreenProps) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const selection = useSelection(analysis.id)
   const reasons = useReasons(analysis.id)
   const [open, setOpen] = useState<Set<ReviewGroupKey>>(new Set())
@@ -106,7 +109,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   const request: ExportRequest = {
     selection: toExport,
     includeProject: false,
-    reasons: [...reasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons],
+    reasons: [...reasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons, ...(result ? pinReasons(result) : [])],
   }
   const asked = JSON.stringify(request)
   const settled = useSettled(asked, SETTLE_MS)
@@ -139,6 +142,16 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
       if (toolsMissing(error)) void queryClient.invalidateQueries({ queryKey: ["review-check", project.id, analysis.id] })
     },
   })
+  // A new analysis of the project that holds a hidden dependency at the version Pin offers; the crossing opens on it.
+  const pin = useMutation({
+    mutationFn: (request: PinRequest) => queueAnalysis(project.id, analysis.id, undefined, [request]),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["project", project.id] })
+      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id }, search: { analysis: created.id } })
+    },
+  })
+  const pinError = pin.error instanceof ApiError ? pin.error : null
+
   const sealError = sealMutation.error instanceof ProblemError ? sealMutation.error : null
   // internal/api answers a selection whose reasons fall short with this title and one problem per line of its detail.
   const refusal =
@@ -284,6 +297,8 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
         signals={{ needs: signalNeeds, signalled: result.signals ?? [], reasons: signalReasons, onDecide: (key) => setOpened({ kind: "signal", name: key }) }}
       />
 
+      <PinnedRows pins={result.pins ?? []} />
+
       {(["updated", "kept", "unchanged"] as const).some((key) => groups[key].length > 0) ? (
         <div className="overflow-hidden rounded-xl border border-rule bg-bg">
           {(["updated", "kept", "unchanged"] as const)
@@ -355,8 +370,18 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
                   flow="update"
                   cves={cves}
                   reason={reasons.reasons[opened.name] ?? ""}
-                  onClose={() => setOpened(null)}
+                  busy={pin.isPending}
+                  notice={pinError ? <ProblemNotice status={pinError.status} problem={pinError.problem} /> : undefined}
+                  onClose={() => {
+                    pin.reset()
+                    setOpened(null)
+                  }}
                   onRecord={(choice, text) => {
+                    const version = result.pinOffers?.[`${item.name}@${item.version}`]?.version
+                    if (choice === "pin" && version) {
+                      pin.mutate({ name: item.name, version, reason: text })
+                      return
+                    }
                     if (choice === "keep" && dependency) selection.pick(dependency.name, dependency.current, dependency.current)
                     if (choice === "carry") reasons.setReason(opened.name, text)
                     setOpened(null)
@@ -591,5 +616,27 @@ function FixedIn({ fixes }: { fixes: string[] }): ReactNode {
     <span className="mt-0.5 block text-xs text-muted [overflow-wrap:anywhere]">
       fixed in <span className="font-mono text-ink-2 [font-variant-ligatures:none]">{fixes.join(", ")}</span>
     </span>
+  )
+}
+
+/** The hidden dependencies every resolve of this analysis held, each with the reason its pin recorded. */
+function PinnedRows({ pins }: { pins: PinChoice[] }) {
+  if (pins.length === 0) return null
+  return (
+    <section aria-label={plural(pins.length, "pinned hidden dependency", "pinned hidden dependencies")} className="mb-3 overflow-hidden rounded-xl border border-rule bg-bg">
+      <h2 className="border-b border-rule px-4 py-2.5 text-[13px] font-semibold text-ink">{plural(pins.length, "pinned hidden dependency", "pinned hidden dependencies")}</h2>
+      <ul className="flex flex-col">
+        {pins.map((p) => (
+          <li key={p.name} className="grid gap-1 border-t border-rule px-4 py-2.5 text-[13px] first:border-t-0">
+            <p className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-semibold text-ink [overflow-wrap:anywhere]">{p.name}</span>
+              <VersionChange before={p.from} after={p.to} />
+            </p>
+            {p.path?.length ? <p className="text-xs text-muted [overflow-wrap:anywhere]">{`Pulled in by ${p.path.join(" › ")}`}</p> : null}
+            <p className="text-ink-2 [overflow-wrap:anywhere]">{p.reason}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }

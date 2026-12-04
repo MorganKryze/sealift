@@ -1,5 +1,6 @@
-// The Signals band on an npm update's Review. `seed` writes each project as the store writes it: ranking.json
-// with `signals`, `malicious` and `signalsChecked`, and each candidate's pnpm-lock.yaml, from which the server's
+// The Signals band on an npm update's Review, and Decide on its packages. `seed` writes each project as the store
+// writes it: ranking.json with `signals`, `malicious`, `signalsChecked`, `pinOffers` and `pins`, pins.json for an
+// analysis that pinned, and each candidate's pnpm-lock.yaml, from which the server's
 // review-check reads what the selection ships. The server answers every route, review-check included; a reason
 // sits in sessionStorage, as the Review keeps it. Package names are public; accounts, dates and scripts are made up.
 
@@ -51,7 +52,7 @@ const signalled = (name, version, signals, more = {}) => ({ name, version, publi
  * An npm update: each direct dependency moves from `current` to `best`, its candidate lockfile holding itself and
  * the hidden packages `brings` lists. The project's own lockfile is not read: the selection ships the candidates.
  */
-function npmUpdate(root, id, deps, signals, malicious) {
+function npmUpdate(root, id, deps, signals, malicious, pinning = {}) {
   const write = writer(root, id)
   const manifest = JSON.stringify({ name: id, dependencies: Object.fromEntries(deps.map((d) => [d.name, d.current])) }, null, 2)
   write("package.json", manifest)
@@ -67,8 +68,10 @@ function npmUpdate(root, id, deps, signals, malicious) {
     signals,
     ...(malicious ? { malicious } : {}),
     signalsChecked: CHECKED,
+    ...pinning,
   })
   analysis("status.json", { state: "done", pnpmVersion: "10.34.5", trivyVersion: "0.76.2", trivyDbDate: DATABASE })
+  if (pinning.pins) analysis("pins.json", pinning.pins)
   analysis("candidates.json", JSON.stringify(result(null), null, 2))
   analysis("ranking.json", JSON.stringify(result(ZERO), null, 2))
   for (const d of deps) analysis(`candidates/${d.name}@${d.best}/pnpm-lock.yaml`, lockfile([`${d.name}@${d.best}`, ...(d.brings ?? [])]))
@@ -108,9 +111,18 @@ const WORST_SIGNALS = [
 ]
 const WORST_DEPS = [{ name: "@aws-sdk/client-000", current: "3.896.0", best: "3.901.0", brings: [...AWS.slice(1).map((n) => `${n}@3.901.0`), ...OTHERS.map(([n, v]) => `${n}@${v}`)] }]
 
+// Pin offers tar-fs back at the version the project held, which keeps a CVE fixed only above it.
+const PIN_OFFERS = { "tar-fs@2.1.4": { version: "2.1.1", held: "2.1.1", cves: ["CVE-2024-12905"] } }
+const PIN_REASON = "tar-fs only unpacks the browser download in CI; held on 2.1.1 until tarfs-maint is confirmed."
+const PINS = [{ name: "tar-fs", from: "2.1.4", to: "2.1.1", path: ["puppeteer", "@puppeteer/browsers"], reason: PIN_REASON }]
+const PINNED_DEPS = UPDATE_DEPS.map((d) => (d.brings ? { ...d, brings: ["@puppeteer/browsers@2.10.5", "tar-fs@2.1.1"] } : d))
+const PINNED_SIGNALS = UPDATE_SIGNALS.filter((s) => s.name !== "tar-fs")
+
 export function seed(root) {
   npmUpdate(root, "signals-band", UPDATE_DEPS, UPDATE_SIGNALS)
   npmUpdate(root, "signals-refused", UPDATE_DEPS, UPDATE_SIGNALS, MALICIOUS)
+  npmUpdate(root, "signals-pin", UPDATE_DEPS, UPDATE_SIGNALS, undefined, { pinOffers: PIN_OFFERS })
+  npmUpdate(root, "signals-pinned", PINNED_DEPS, PINNED_SIGNALS, undefined, { pins: PINS })
 
   npmUpdate(root, "signals-worst", WORST_DEPS, WORST_SIGNALS)
 }
@@ -119,6 +131,7 @@ const button = (name) => ({ role: "button", name })
 const reasoned = (entries) => (page) => page.addInitScript(([key, value]) => sessionStorage.setItem(key, JSON.stringify(value)), [`sealift:reasons:${ANALYSIS}`, entries])
 const reasonOf = (keys, text) => [`signal:${keys.join(",")}`, text]
 const ALL_REASONS = Object.fromEntries(UPDATE_SIGNALS.map((s) => reasonOf([`${s.name}@${s.version}`], "Read the release notes and the diff of this version.")))
+const PINNED_REASONS = Object.fromEntries(PINNED_SIGNALS.map((s) => reasonOf([`${s.name}@${s.version}`], "Read the release notes and the diff of this version.")))
 const LONG_REASON = `${"The platform team checked the new release account against the vendor's security page and the signed tag. ".repeat(3).slice(0, 299)}.`
 // Eleven of the fourteen reasons written: the group, the second package with two signals and nine of one signal.
 const WORST_REASONS = Object.fromEntries([
@@ -161,6 +174,10 @@ export const states = [
   { path: "/crossings/signals-band", name: "the signals explanation open", click: [button("What signals are")], ready: "Opens once 4 packages have a reason." },
   { path: "/crossings/signals-refused", name: "a malicious package refused first", before: reasoned(ALL_REASONS), ready: "OSV malicious packages lists tar-fs 2.1.4 as MAL-2026-1234: select versions whose trees do not hold it", measure: refusedFirst },
   { path: "/crossings/signals-band", name: "Signals band, ready to seal", before: reasoned(ALL_REASONS), ready: "Ready to seal" },
+  { path: "/crossings/signals-band", name: "Decide on a direct dependency", click: [button("Decide colord")], ready: "Keep 2.9.3" },
+  { path: "/crossings/signals-band", name: "Decide on a hidden dependency, no version to pin", click: [button("Decide tar-fs")], ready: "No version to pin: analyse again." },
+  { path: "/crossings/signals-pin", name: "Decide on a hidden dependency, Pin chosen", click: [button("Decide tar-fs"), { role: "radio", name: "Pin 2.1.1" }], ready: "Known CVEs of 2.1.1 fixed above 2.1.1" },
+  { path: "/crossings/signals-pinned", name: "the pinned analysis's Review, ready to seal", before: reasoned(PINNED_REASONS), ready: "1 pinned hidden dependency" },
   { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk")], ready: "@aws-sdk/client-014", measure: pathLinesUp },
   { path: "/crossings/signals-worst", name: "the worst case, every name of the group", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk"), button("Show all 142 packages")], ready: "@aws-sdk/client-141" },
 ]
