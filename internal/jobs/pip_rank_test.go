@@ -205,25 +205,6 @@ func TestPipRanking(t *testing.T) {
 			t.Errorf("candidates = %v, want %v", got, want)
 		}
 	})
-	t.Run("resolves the key versions first", func(t *testing.T) {
-		var order []string
-		for _, in := range uv.Calls() {
-			if name, version, ok := aloneOf(in); ok && name == "django" {
-				order = append(order, version)
-			}
-		}
-		if len(order) != 5 || order[4] != "4.2.9" {
-			t.Errorf("django resolves = %v, want the pinned version and key versions before 4.2.9", order)
-		}
-		if c := candidateOf(t, django, "4.2.9"); c.Key || !c.Analysed {
-			t.Errorf("4.2.9 = %+v, want analysed and not key", c)
-		}
-		for _, v := range []string{"4.2.10", "4.2.11", "5.1.4"} {
-			if !candidateOf(t, django, v).Key {
-				t.Errorf("%s is not a key version", v)
-			}
-		}
-	})
 	t.Run("resolves a candidate alone with its own pin exempt from the cut", func(t *testing.T) {
 		cut := time.Duration(a.Settings.MinReleaseAgeDays) * 24 * time.Hour
 		n := 0
@@ -250,6 +231,48 @@ func TestPipRankingLeavesALocalVersionOut(t *testing.T) {
 	})
 	if got := versionsOf(rankedRun(t, a, st)["requests"]); slices.Contains(got, "2.32.6+local") || len(got) != 6 {
 		t.Errorf("candidates = %v, want the six public releases and no local version", got)
+	}
+}
+
+func TestPipRankingResolvesTheKeyVersionsFirst(t *testing.T) {
+	a, st, uv := rankScenario(t, nil)
+	// One resolve at a time: uv then sees the tries in the order they are
+	// issued, which a wider pool would shuffle.
+	a.Settings.ResolveParallelism = 1
+	pins := rankedRun(t, a, st)
+	var django []string
+	stage := 0
+	for _, in := range uv.Calls() {
+		name, version, ok := aloneOf(in)
+		p, ranked := pins[name]
+		if !ok || !ranked {
+			continue
+		}
+		if name == "django" {
+			django = append(django, version)
+		}
+		s := 2
+		switch {
+		case version == p.Version:
+			s = 0
+		case candidateOf(t, p, version).Key:
+			s = 1
+		}
+		if s < stage {
+			t.Errorf("%s==%s resolved after a later kind of try; want every pinned version, then every key version, then the rest", name, version)
+		}
+		stage = max(stage, s)
+	}
+	if len(django) != 5 || django[0] != "4.2.8" || django[4] != "4.2.9" {
+		t.Errorf("django resolves = %v, want the pinned version, then the key versions, then 4.2.9", django)
+	}
+	if c := candidateOf(t, pins["django"], "4.2.9"); c.Key || !c.Analysed {
+		t.Errorf("4.2.9 = %+v, want analysed and not key", c)
+	}
+	for _, v := range []string{"4.2.10", "4.2.11", "5.1.4"} {
+		if !candidateOf(t, pins["django"], v).Key {
+			t.Errorf("%s is not a key version", v)
+		}
 	}
 }
 
