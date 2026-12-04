@@ -340,3 +340,15 @@ func TestPipRankingRanksNothingInAnAdd(t *testing.T) {
 		t.Errorf("an add ranked: err %v, pins %+v, steps %v", err, r.result.Pins, r.steps)
 	}
 }
+
+func TestPipRankingWarnsWhenAPinsReleasesCannotBeListed(t *testing.T) {
+	proj := store.Project{PipTarget: store.DefaultPipTarget}
+	r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}},
+		a:      &PipAnalysis{Index: &pip.Client{Index: newCountingIndex(t).URL()}, Project: proj},
+		result: &PipResult{Warnings: []string{}}}
+	p := PipPin{Name: "requests", Version: "2.31.0", Candidates: []PipCandidate{}}
+	r.listCandidates(&p)
+	if len(p.Candidates) != 0 || len(r.result.Warnings) != 1 || !strings.HasPrefix(r.result.Warnings[0], "requests: newer releases not listed: ") {
+		t.Errorf("candidates %v, warnings %q, want none and one warning naming requests", p.Candidates, r.result.Warnings)
+	}
+}

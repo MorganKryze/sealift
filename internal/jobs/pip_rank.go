@@ -145,11 +145,15 @@ func (r *pipRun) rankedPins() []PipPin {
 }
 
 // listCandidates reads the pin's page once and keeps every final release
-// newer than the pin, each with what blocks it on the target.
+// newer than the pin, each with what blocks it on the target. A page that
+// does not read leaves the pin with no candidate and a warning, so the
+// pin never reads as having no newer release.
 func (r *pipRun) listCandidates(p *PipPin) {
 	releases, err := r.releasesOf(p.Name, p.Version)
 	if err != nil {
-		r.log(fmt.Sprintf("%s: newer releases not listed: %v", p.Name, err))
+		msg := fmt.Sprintf("%s: newer releases not listed: %v", p.Name, err)
+		r.log(msg)
+		r.result.Warnings = append(r.result.Warnings, causeText(r.root, msg))
 		return
 	}
 	platform := platformOfPip(r.a.Project.PipTarget)
