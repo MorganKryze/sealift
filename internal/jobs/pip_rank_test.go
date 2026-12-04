@@ -513,6 +513,47 @@ func TestPipRankingWarnsWhenAPinnedVersionDoesNotResolveAlone(t *testing.T) {
 	}
 }
 
+func TestPipRankingKeepsCredentialsAndDataPathsOutOfItsWarnings(t *testing.T) {
+	const token = "s3cr3ttoken"
+	t.Run("newer releases not listed", func(t *testing.T) {
+		// Go's HTTP client hides a URL's password in its errors, never a
+		// token given as the user name.
+		r := &pipRun{stepLog: stepLog{ctx: context.Background(), root: t.TempDir(), emit: func(Event) {}},
+			a:      &PipAnalysis{Index: &pip.Client{Index: "http://" + token + "@127.0.0.1:1/simple/"}, Project: store.Project{PipTarget: store.DefaultPipTarget}},
+			result: &PipResult{Warnings: []string{}}}
+		r.listCandidates(&PipPin{Name: "requests", Version: "2.31.0", Candidates: []PipCandidate{}})
+		if len(r.result.Warnings) != 1 || strings.Contains(r.result.Warnings[0], token) || !strings.Contains(r.result.Warnings[0], "://127.0.0.1:1/") {
+			t.Errorf("warnings = %q, want one naming the index without its token", r.result.Warnings)
+		}
+	})
+	t.Run("a pinned version that does not resolve alone", func(t *testing.T) {
+		a, st, uv := rankScenario(t, nil)
+		in := filepath.Join(st.Root(), "tmp", "resolve", "0", "requirements.in")
+		inner := uv.errOf
+		uv.errOf = func(c runner.CompileInput) error {
+			if name, version, ok := aloneOf(c); ok && name == "django" && version == "4.2.8" {
+				return fmt.Errorf("fetch http://%s@index.example/simple/django/ for %s: No solution found", token, in)
+			}
+			return inner(c)
+		}
+		if err := a.Run(context.Background(), func(Event) {}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		res, raw := readPipResult(t, st, a)
+		i := slices.IndexFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, "django==4.2.8 does not resolve on its own") })
+		if i < 0 {
+			t.Fatalf("warnings = %q, want one naming django==4.2.8", res.Warnings)
+		}
+		if w := res.Warnings[i]; strings.Contains(w, token) || strings.Contains(w, st.Root()) || !strings.Contains(w, "://index.example/") ||
+			!strings.Contains(w, " tmp/resolve/0/requirements.in") {
+			t.Errorf("warning = %q, want the index without its token and the file under the data directory", w)
+		}
+		if strings.Contains(string(raw), token) || strings.Contains(string(raw), st.Root()) {
+			t.Errorf("pip-result.json holds the token or the data directory: %s", raw)
+		}
+	})
+}
+
 // pageRun returns a run whose index serves requests' page with files, each
 // a JSON file entry, the release cut seven days before now.
 func pageRun(t *testing.T, files ...string) *pipRun {
