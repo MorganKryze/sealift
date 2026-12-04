@@ -1318,36 +1318,65 @@ func TestKeepsOutAFactPastItsBoundOrWithAControlCharacter(t *testing.T) {
 		{"8 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 8) },
 			both("review.signals[0].signals holds more than 7 entries")},
 		{"7 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 7) }, both("")},
+		{"101 roles", func(r map[string]any) {
+			factsOf(r, 0, 0)["roles"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 101)
+		},
+			both("review.signals[0].signals[0].facts.roles holds more than 100 entries")},
+		{"101 recorded roles", func(r map[string]any) {
+			factsOf(r, 0, 0)["recorded"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 101)
+		},
+			both("review.signals[0].signals[0].facts.recorded holds more than 100 entries")},
+		{"21 facts not read", func(r map[string]any) {
+			factsOf(r, 0, 0)["notRead"] = slices.Repeat([]any{"dates of earlier versions"}, 21)
+		},
+			both("review.signals[0].signals[0].facts.notRead holds more than 20 entries")},
+		{"11 list versions", func(r map[string]any) {
+			r["signalsChecked"].(map[string]any)["lists"] = slices.Repeat([]any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}, 11)
+		}, both("review.signalsChecked.lists holds more than 10 entries")},
+		{"every list at its bound", func(r map[string]any) {
+			f := factsOf(r, 0, 0)
+			f["roles"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 100)
+			f["recorded"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 100)
+			f["notRead"] = slices.Repeat([]any{"dates of earlier versions"}, 20)
+			f["earlier"] = repeated(map[string]any{"from": "1.0.0", "to": "1.0.0", "count": 1, "firstDate": "2021-03-07", "lastDate": "2021-03-07", "publisher": "a"}, 20)
+			r["signalsChecked"].(map[string]any)["lists"] = slices.Repeat([]any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}, 10)
+		}, both("")},
 		{"an account of 100 characters", func(r map[string]any) { factsOf(r, 0, 0)["publisher"] = strings.Repeat("é", 100) }, both("")},
 	})
 }
 
 // The bound holds within the manifest's own cap, and the reader stops on
 // it in bounded time.
-func TestHoldsAtMost100000SignalledEntries(t *testing.T) {
-	entry := map[string]any{"name": "a", "version": "1.0.0", "signals": []any{map[string]any{"kind": "new-package", "seen": "2026-12-03", "source": map[string]any{"kind": "registry"}, "facts": map[string]any{}}}, "reason": "r"}
-	doc := manifestDoc()
-	review := reviewDoc("react-dom", "18.3.1", "19.1.0")
-	review["signals"] = repeated(entry, maxReviewEntries+1)
-	doc["review"] = review
-	data := encode(t, doc)
-	if len(data) > MaxManifestSize {
-		t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
-	}
-	start := time.Now()
-	m, err := ParseManifest(data)
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("reading 100,001 signalled entries took %v, want under 10s", took)
-	}
-	if err != nil {
-		t.Fatalf("ParseManifest refused the manifest: %v", err)
-	}
-	if want := "review.signals holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
-		t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
-	}
-	review["signals"] = repeated(entry, maxReviewEntries)
-	if m, err = ParseManifest(encode(t, doc)); err != nil || m.Review == nil || len(m.Review.Signals) != maxReviewEntries {
-		t.Errorf("a list of 100,000 was kept out: %q (%v)", m.ReviewProblem, err)
+func TestHoldsAtMost100000SignalledEntriesAndPins(t *testing.T) {
+	for list, entry := range map[string]map[string]any{
+		"signals": {"name": "a", "version": "1.0.0", "signals": []any{map[string]any{"kind": "new-package", "seen": "2026-12-03", "source": map[string]any{"kind": "registry"}, "facts": map[string]any{}}}, "reason": "r"},
+		"pins":    {"name": "a", "from": "1.0.0", "to": "1.0.1", "reason": "r"},
+	} {
+		t.Run(list, func(t *testing.T) {
+			doc := manifestDoc()
+			review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+			review[list] = repeated(entry, maxReviewEntries+1)
+			doc["review"] = review
+			data := encode(t, doc)
+			if len(data) > MaxManifestSize {
+				t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
+			}
+			start := time.Now()
+			m, err := ParseManifest(data)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("reading 100,001 entries took %v, want under 10s", took)
+			}
+			if err != nil {
+				t.Fatalf("ParseManifest refused the manifest: %v", err)
+			}
+			if want := "review." + list + " holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
+				t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
+			}
+			review[list] = repeated(entry, maxReviewEntries)
+			if m, err = ParseManifest(encode(t, doc)); err != nil || m.Review == nil || len(m.Review.Signals)+len(m.Review.Pins) != maxReviewEntries {
+				t.Errorf("a list of 100,000 was kept out: %q (%v)", m.ReviewProblem, err)
+			}
+		})
 	}
 }
 
