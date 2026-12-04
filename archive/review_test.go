@@ -1250,6 +1250,12 @@ func TestKeepsOutASeenDayThatIsNotAUTCDay(t *testing.T) {
 		{"a run's day", func(r map[string]any) {
 			factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)["lastDate"] = "owned"
 		}, both("review.signals[0].signals[0].facts.earlier[0].lastDate is not a UTC day")},
+		{"an instant for a crossing's day", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"] = map[string]any{"kind": "project", "project": "shop", "crossing": "2026-12-03T00:00:00Z"}
+		}, both("review.signals[0].signals[0].source.crossing is not a UTC day")},
+		{"a crossing's day", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"] = map[string]any{"kind": "project", "project": "shop", "crossing": "2026-11-20"}
+		}, both("")},
 		{"a run with one date", func(r map[string]any) {
 			factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)["firstDate"] = ""
 		}, both("review.signals[0].signals[0].facts.earlier[0].firstDate is not a UTC day")},
