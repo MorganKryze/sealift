@@ -155,9 +155,11 @@ A supply-chain signal is a fact about a package entering the project that says w
 | --- | --- | --- |
 | `new-publisher` | An account that published no earlier version published this one. On pip, an account gained a role on the project | The registry's packument, or the index's project roles |
 | `provenance-gone` | The earlier version carried a provenance attestation; this one carries none | The registry's attestation address |
-| `look-alike` | Its name is close to a popular package's name | A popular-names list, dated by its version |
+| `look-alike` | Its name is close to a popular package's name, or equals a name the project already holds once `-`, `.` and `_` are ignored | A popular-names list, dated by its version, or the project |
 | `new-package` | Its first version is less than 30 days old, or it has fewer than 3 versions, by default; `review.newPackage` in the policy sets both | The registry or index |
 | `install-script` | It runs an install script the earlier version did not | The registry's packument |
+
+The analysis and the signed review list the packages with a signal by their number of signals, most first, then by their first kind in the table's order, then by publication date, newest first, then by name and version.
 
 A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. Keep, offered on a direct dependency, holds the version the project already has, as Leave out does, and asks no reason.
 
