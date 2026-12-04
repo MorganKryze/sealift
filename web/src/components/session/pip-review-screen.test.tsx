@@ -650,6 +650,15 @@ describe("the pip Review while the instance prepares its tools", () => {
 })
 
 describe("signals on a pip update", () => {
+  it("keeps the pip Review short of ready while a refusal alone stands", async () => {
+    const refusal = "OSV malicious packages lists attrs 24.2.0 as MAL-2026-1234"
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, refusals: [refusal] }))
+    renderReview(READY, WRITTEN)
+    expect(await screen.findByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { level: 1, name: "Ready to seal" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Known CVEs" })).not.toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
   it("shows the Signals band for a pip update", async () => {
     const roles = { kind: "new-publisher" as const, seen: "2026-12-02", source: { kind: "registry", host: "pypi.org" }, facts: { roles: [{ user: "attrs-release", role: "Maintainer" }], recorded: [{ user: "hynek", role: "Owner" }] } }
     const result = resultOf(PACKAGES, {

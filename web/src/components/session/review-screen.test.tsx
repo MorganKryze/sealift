@@ -581,6 +581,17 @@ describe("a review whose update brings signalled packages", () => {
     expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 
+  it("keeps the Review short of ready while a refusal alone stands", async () => {
+    const refusal = "OSV malicious packages lists colord 2.9.4 as MAL-2026-1234"
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, refusals: [refusal], needs: [need(true)] }))
+    renderReview(signalled)
+    await screen.findByRole("region", { name: "Refused" })
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { level: 1, name: "Ready to seal" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Known CVEs" })).not.toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
   it("shows the old publisher note only for a result with no signals", () => {
     const note = "Published by a different account than the previous version"
     const noted = (extra: object) => {
