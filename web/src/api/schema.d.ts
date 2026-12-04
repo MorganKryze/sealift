@@ -1223,8 +1223,10 @@ export interface components {
             places: components["schemas"]["PipPlace"][];
             /** @description True when a file pins it with --hash; absent otherwise. */
             hashed?: boolean;
-            /** @description Every final release newer than the pin, newest first. */
+            /** @description The final releases newer than the pin, newest first, at most 1,000 per pin and 20,000 per analysis. */
             candidates: components["schemas"]["PipCandidate"][];
+            /** @description Newer releases past the bound of 1,000 per pin and 20,000 per analysis, the oldest, left out of candidates; absent when none and before this release. */
+            candidatesLeftOut?: number;
             /** @description The version proposed inside the pin's line; absent when none has fewer known CVEs than the pinned version. */
             proposed?: string;
             /** @description The first analysed candidate outside the line; absent when none. */

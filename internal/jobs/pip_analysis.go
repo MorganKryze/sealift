@@ -191,6 +191,7 @@ type pipRun struct {
 	before     Set                 // the set an add starts from; empty for an update
 	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
 	result     *PipResult          // what scan built and read-signals completes, written last
+	listed     int                 // newer releases the ranking lists, up to maxListedPerAnalysis
 	hashesKept int                 // sha256 values the ranking stores, up to maxStoredHashes
 }
 

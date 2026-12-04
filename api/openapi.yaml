@@ -2479,9 +2479,17 @@ components:
           description: True when a file pins it with --hash; absent otherwise.
         candidates:
           type: array
-          description: Every final release newer than the pin, newest first.
+          description: >-
+            The final releases newer than the pin, newest first, at most 1,000
+            per pin and 20,000 per analysis.
           items:
             $ref: "#/components/schemas/PipCandidate"
+        candidatesLeftOut:
+          type: integer
+          description: >-
+            Newer releases past the bound of 1,000 per pin and 20,000 per
+            analysis, the oldest, left out of candidates; absent when none
+            and before this release.
         proposed:
           type: string
           description: >-

@@ -1135,8 +1135,11 @@ type PipPackage struct {
 
 // PipPin A ranked pin. Absent from an analysis written before this release.
 type PipPin struct {
-	// Candidates Every final release newer than the pin, newest first.
+	// Candidates The final releases newer than the pin, newest first, at most 1,000 per pin and 20,000 per analysis.
 	Candidates []PipCandidate `json:"candidates"`
+
+	// CandidatesLeftOut Newer releases past the bound of 1,000 per pin and 20,000 per analysis, the oldest, left out of candidates; absent when none and before this release.
+	CandidatesLeftOut *int `json:"candidatesLeftOut,omitempty"`
 
 	// Hashed True when a file pins it with --hash; absent otherwise.
 	Hashed *bool `json:"hashed,omitempty"`

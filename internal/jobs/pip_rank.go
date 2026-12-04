@@ -40,6 +40,14 @@ const (
 	maxCandidatesPerAnalysis = 1500
 )
 
+// An index page can list hundreds of thousands of releases, and the store
+// reads pip-result.json back under 64 MiB: past these, a pin's oldest newer
+// releases are left out of its candidates and counted on it.
+const (
+	maxListedPerPin      = 1000
+	maxListedPerAnalysis = 20_000
+)
+
 // The reasons a candidate cannot be proposed or chosen.
 const (
 	blockYanked       = "yanked"
@@ -67,7 +75,8 @@ type PipPin struct {
 	Version    string         `json:"version"` // as pinned
 	Places     []PipPlace     `json:"places"`
 	Hashed     bool           `json:"hashed,omitempty"`
-	Candidates []PipCandidate `json:"candidates"` // newest first
+	Candidates []PipCandidate `json:"candidates"`                  // newest first
+	LeftOut    int            `json:"candidatesLeftOut,omitempty"` // newer releases past the listing bounds
 	Proposed   string         `json:"proposed,omitempty"`
 	Jump       string         `json:"jump,omitempty"`
 }
@@ -144,8 +153,9 @@ func (r *pipRun) rankedPins() []PipPin {
 	return out
 }
 
-// listCandidates reads the pin's page once and keeps every final release
-// newer than the pin, each with what blocks it on the target. A page that
+// listCandidates reads the pin's page once and keeps the final releases
+// newer than the pin, newest first within the listing bounds, each with
+// what blocks it on the target. A page that
 // does not read leaves the pin with no candidate and a warning, so the
 // pin never reads as having no newer release.
 func (r *pipRun) listCandidates(p *PipPin) {
@@ -164,6 +174,11 @@ func (r *pipRun) listCandidates(p *PipPin) {
 		newer = append(newer, rel)
 	}
 	slices.SortStableFunc(newer, func(a, b pip.Release) int { return pip.CompareVersions(b.Version, a.Version) })
+	if keep := min(len(newer), maxListedPerPin, max(0, maxListedPerAnalysis-r.listed)); keep < len(newer) {
+		p.LeftOut = len(newer) - keep
+		newer = newer[:keep]
+	}
+	r.listed += len(newer)
 	platform := platformOfPip(r.a.Project.PipTarget)
 	cut := r.releaseCut()
 	for _, rel := range newer {

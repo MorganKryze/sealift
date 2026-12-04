@@ -19,6 +19,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/pip"
+	"github.com/MorganKryze/sealift/rank"
 )
 
 // The releases below are versions requests, urllib3, certifi and django
@@ -591,6 +592,74 @@ func TestPipRankingKeepsNoHashesForABlockedCandidate(t *testing.T) {
 
 func TestPipRankingBoundsWhatItStores(t *testing.T) {
 	old := time.Now().AddDate(0, -6, 0).UTC().Format(time.RFC3339)
+	releases := func(n int) []string {
+		files := make([]string, n)
+		for i := range files {
+			name := fmt.Sprintf("requests-3.0.%d-py3-none-any.whl", i+1)
+			files[i] = pageFile(name, fmt.Sprintf("%064x", i+1), old, false)
+		}
+		return files
+	}
+	t.Run("lists at most 1,000 newer releases per pin, newest first, and counts the rest", func(t *testing.T) {
+		r := pageRun(t, releases(maxListedPerPin+1)...)
+		p := PipPin{Name: "requests", Version: "2.31.0", Candidates: []PipCandidate{}}
+		r.listCandidates(&p)
+		if n := len(p.Candidates); n != maxListedPerPin || p.Candidates[0].Version != "3.0.1001" || p.Candidates[n-1].Version != "3.0.2" || p.LeftOut != 1 {
+			t.Errorf("%d candidates, %v first, %d left out; want 1,000 from 3.0.1001 down to 3.0.2 and one left out", n, p.Candidates[0].Version, p.LeftOut)
+		}
+	})
+	t.Run("lists at most 20,000 newer releases per analysis and counts the rest on each pin", func(t *testing.T) {
+		r := pageRun(t, releases(3)...)
+		r.listed = maxListedPerAnalysis - 2
+		first := PipPin{Name: "requests", Version: "2.31.0", Candidates: []PipCandidate{}}
+		r.listCandidates(&first)
+		next := PipPin{Name: "requests", Version: "2.31.0", Candidates: []PipCandidate{}}
+		r.listCandidates(&next)
+		if got := versionsOf(first); !slices.Equal(got, []string{"3.0.3", "3.0.2"}) || first.LeftOut != 1 ||
+			next.Candidates == nil || len(next.Candidates) != 0 || next.LeftOut != 3 || r.listed != maxListedPerAnalysis {
+			t.Errorf("first %v with %d left out, next %v with %d left out, %d listed; want 3.0.3 and 3.0.2, then none and all three left out",
+				got, first.LeftOut, versionsOf(next), next.LeftOut, r.listed)
+		}
+	})
+	t.Run("keeps the largest result the bounds allow under half the store's 64 MiB read limit", func(t *testing.T) {
+		long := func(c byte, n int) string { return "1." + strings.Repeat(string(c), n-2) }
+		fixes := make([]string, 20)
+		for i := range fixes {
+			fixes[i] = fmt.Sprintf("CVE-2024-%06d", i)
+		}
+		hashes := make([]string, maxPinHashes)
+		for i := range hashes {
+			hashes[i] = fmt.Sprintf("%064x", i)
+		}
+		var pins []PipPin
+		analysed, stored := 0, 0
+		for range maxListedPerAnalysis / maxListedPerPin {
+			p := PipPin{Name: strings.Repeat("n", 100), Version: long('1', 128), Places: []PipPlace{{File: "requirements.txt", Line: 100000}},
+				Hashed: true, Proposed: long('2', 128), Jump: long('3', 128), LeftOut: 1 << 30}
+			for range maxListedPerPin {
+				c := PipCandidate{Version: long('9', 128), Uploaded: "2024-01-01",
+					Blocks: []string{blockYanked, blockNoWheel, blockTooRecent, blockUnresolvable}, Missing: maxPinHashes}
+				if analysed < maxCandidatesPerAnalysis {
+					analysed++
+					c.Key, c.Analysed, c.Vector, c.Fixes = true, true, &rank.Vector{1 << 20, 1 << 20, 1 << 20, 1 << 20, 1 << 20}, fixes
+				}
+				if n := min(maxPinHashes, maxStoredHashes-stored); n > 0 {
+					stored += n
+					c.Hashes = hashes[:n]
+				}
+				p.Candidates = append(p.Candidates, c)
+			}
+			pins = append(pins, p)
+		}
+		data, err := json.Marshal(PipResult{Pins: pins})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("pins: %d bytes", len(data))
+		if len(data) > 32<<20 || stored != maxStoredHashes || analysed != maxCandidatesPerAnalysis {
+			t.Errorf("pins take %d bytes with %d hashes and %d analysed, want at most 32 MiB", len(data), stored, analysed)
+		}
+	})
 	t.Run("keeps no hashes past 200,000 per analysis and counts the files missing", func(t *testing.T) {
 		r := pageRun(t, pageFile("requests-2.32.3-py3-none-any.whl", strings.Repeat("ab", 32), old, false),
 			pageFile("requests-2.32.3.tar.gz", strings.Repeat("cd", 32), old, false),
