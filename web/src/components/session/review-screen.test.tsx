@@ -553,11 +553,18 @@ describe("a review whose update brings signalled packages", () => {
     expect(seal()).toHaveAttribute("aria-disabled", "true")
     expect(seal()).toHaveAccessibleDescription("Opens once 1 package has a reason.")
 
-    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    // The check of the written reason is held: the reason alone opens nothing, the last answer's needs stand.
+    let release = () => {}
+    vi.mocked(checkReview).mockImplementation((_p, _a, req) => new Promise((resolve) => (release = () => resolve(answered(req)))))
+    const asked = vi.mocked(checkReview).mock.calls.length
     fireEvent.click(within(band).getByRole("button", { name: "Decide colord" }))
     const panel = await screen.findByRole("dialog")
     fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The maintainers moved to a release account." } })
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(checkReview).toHaveBeenCalledTimes(asked + 1))
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once 1 package has a reason.")
+    act(() => release())
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["colord@2.9.4"], text: "The maintainers moved to a release account." })
   })
