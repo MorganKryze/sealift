@@ -177,7 +177,7 @@ func (s pipSignalReader) one(ctx context.Context, p PipPackage) (*Signalled, []P
 	if dated {
 		out.Published = instant(published)
 	} else {
-		out.NotRead = append(out.NotRead, "upload time of "+p.Version)
+		out.NotRead = append(out.NotRead, notReadOf("upload time", p.Version))
 	}
 	add := func(kind SignalKind, src Source, f Facts) {
 		out.Signals = append(out.Signals, PackageSignal{Kind: kind, Seen: s.day, Source: src, Facts: f})
@@ -320,12 +320,12 @@ func (s pipSignalReader) provenance(ctx context.Context, p PipPackage, this, bef
 		return context.Cause(ctx)
 	}
 	if prevErr == nil {
-		b.Repository = cut(prevRepo, maxRepository)
+		b.Repository = cutBytes(prevRepo, maxRepository)
 	}
 	if chosen.Provenance == "" {
 		f := Facts{Attested: new(bool), Before: b}
 		if prevErr != nil {
-			f.NotRead = []string{"provenance of " + before.Version}
+			f.NotRead = []string{notReadOf("provenance", before.Version)}
 		}
 		add(ProvenanceGone, s.indexSource, f)
 		return nil
@@ -335,20 +335,21 @@ func (s pipSignalReader) provenance(ctx context.Context, p PipPackage, this, bef
 		return context.Cause(ctx)
 	}
 	if prevErr != nil {
-		out.NotRead = append(out.NotRead, "provenance of "+before.Version)
+		out.NotRead = append(out.NotRead, notReadOf("provenance", before.Version))
 	}
 	if err != nil {
-		out.NotRead = append(out.NotRead, "provenance of "+p.Version)
+		out.NotRead = append(out.NotRead, notReadOf("provenance", p.Version))
 	}
 	if prevErr != nil || err != nil || repo == prevRepo {
 		return nil
 	}
 	attested := true
-	add(ProvenanceGone, s.indexSource, Facts{Attested: &attested, Repository: cut(repo, maxRepository), Before: b})
+	add(ProvenanceGone, s.indexSource, Facts{Attested: &attested, Repository: cutBytes(repo, maxRepository), Before: b})
 	return nil
 }
 
-// maxRepository bounds a repository an index names, in characters.
+// maxRepository bounds a repository an index names, in bytes, as the
+// signed review does.
 const maxRepository = 255
 
 // isNew applies the policy's new-package rule to a project whose first

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -757,5 +759,41 @@ func TestPipRunReadsThePreviousCrossingOncePerRun(t *testing.T) {
 	_, earlier := r.previousCrossing()
 	if len(earlier) != 1 || earlier[0].Version != "3.9" {
 		t.Errorf("scan compares with %+v, want idna 3.9: the crossing choose-wheels read", earlier)
+	}
+}
+
+func TestPipReadSignalsSealsANonASCIIRepositoryOf300Characters(t *testing.T) {
+	st, project := pipSignalStore(t)
+	rels := oldRels("0.9", "1.0", "2.0")
+	long := strings.Repeat("é", 300)
+	rels[1].provenance, rels[2].provenance = url.QueryEscape(long), url.QueryEscape("é"+long)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": rels})
+	index.roles["demo"] = ownership("Owner alice")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "2.0"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	s := signalOf(pipSignalled(r, "demo"), ProvenanceGone)
+	if s == nil || s.Facts.Before == nil {
+		t.Fatalf("signals = %+v, want Provenance gone against 1.0", r.result.Signals)
+	}
+	if got := s.Facts.Repository; len(got) != 254 || !strings.HasPrefix("é"+long, got) {
+		t.Errorf("repository is %d bytes, want the first 254 bytes of the index's, cut between characters", len(got))
+	}
+	review := archive.Review{Signals: []archive.ReviewSignalled{{Name: "demo", Version: "2.0", Reason: "We read the new repository.", Signals: signedSignals([]PackageSignal{*s})}}}
+	if err := archive.CheckReview(review, archive.Pip); err != nil {
+		t.Errorf("the import keeps out the signed signal: %v", err)
+	}
+}
+
+func TestNotReadFitsTheSignedTextBoundForAnyBoundedVersion(t *testing.T) {
+	versions := []string{"1.0.0", "1.0.0-" + strings.Repeat("a", 250), strings.Repeat("9", 128)}
+	for _, v := range versions {
+		for _, what := range []string{"attestation", "provenance", "upload time"} {
+			got := notReadOf(what, v)
+			if len(got) > 256 || !strings.HasPrefix(what+" of "+v, got) {
+				t.Errorf("notReadOf(%q, %d-byte version) = %d bytes, want a prefix of at most 256", what, len(v), len(got))
+			}
+		}
 	}
 }

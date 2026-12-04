@@ -596,7 +596,7 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 	if !meta.HasProvenance() {
 		f := Facts{Attested: new(bool), Before: b}
 		if prevErr != nil {
-			f.NotRead = []string{"attestation of " + before}
+			f.NotRead = []string{notReadOf("attestation", before)}
 		}
 		add(ProvenanceGone, s.registry, f)
 		return nil
@@ -606,10 +606,10 @@ func (s signalReader) provenance(ctx context.Context, name, version string, meta
 		return context.Cause(ctx)
 	}
 	if prevErr != nil {
-		out.NotRead = append(out.NotRead, "attestation of "+before)
+		out.NotRead = append(out.NotRead, notReadOf("attestation", before))
 	}
 	if err != nil {
-		out.NotRead = append(out.NotRead, "attestation of "+version)
+		out.NotRead = append(out.NotRead, notReadOf("attestation", version))
 	}
 	if prevErr != nil || err != nil || att.Repository == prevAtt.Repository {
 		return nil
@@ -759,4 +759,29 @@ func cut(s string, n int) string {
 		count++
 	}
 	return b.String()
+}
+
+// cutBytes keeps s's printable characters, at most n bytes of them, cut
+// on a character boundary.
+func cutBytes(s string, n int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > n {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// maxNotReadBytes is the signed review's bound on a notRead entry.
+const maxNotReadBytes = 256
+
+// notReadOf names what was not read of version, within maxNotReadBytes:
+// an npm version may take the whole bound.
+func notReadOf(what, version string) string {
+	return cutBytes(what+" of "+version, maxNotReadBytes)
 }
