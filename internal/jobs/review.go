@@ -498,7 +498,8 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		asks = addAsked(r, req)
 	}
 	reasons := req.Reasons
-	covered, _ := cover(r, asks, nil, reasons)
+	sc := newSignalCover(signalAsks(r.Signals, req.Shipped), func(name string) string { return name })
+	covered, _ := cover(r, asks, sc, reasons)
 	reasonFor := func(kind ReasonKind, name string) (int, string) {
 		i, ok := covered[kind][name]
 		if !ok {
@@ -587,6 +588,8 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		}
 	}
 	review.Missing = missingOf(r.Without, reasons)
+	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.Signals = sc.signed(r.Signals, reasons)
 	if r.Add != nil {
 		// The asks of an add are the packages it brings: the unchanged
 		// count is the project's packages the add leaves as they were,
@@ -814,13 +817,13 @@ func droppedSignals(kept []Signalled, checked *SignalsChecked) string {
 // ask whose keys it names exactly. norm folds a name as the ecosystem
 // compares names.
 type signalCover struct {
-	asks    []signalAsk
-	norm    func(string) string
-	covered map[int]bool
+	asks []signalAsk
+	norm func(string) string
+	by   map[int]int // each covered ask's index to its reason's
 }
 
 func newSignalCover(asks []signalAsk, norm func(string) string) *signalCover {
-	return &signalCover{asks: asks, norm: norm, covered: map[int]bool{}}
+	return &signalCover{asks: asks, norm: norm, by: map[int]int{}}
 }
 
 func (sc *signalCover) normKey(key string) string {
@@ -846,14 +849,14 @@ func (sc *signalCover) take(i int, reason Reason) []string {
 	j := slices.IndexFunc(sc.asks, func(a signalAsk) bool {
 		return slices.Equal(keys, slices.Sorted(slices.Values(sc.normKeys(a.keys))))
 	})
-	switch {
-	case j < 0:
+	if j < 0 {
 		// An unknown key is caller text: the problem leaves it out.
 		return append(problems, at+" covers nothing the selection ships")
-	case sc.covered[j]:
+	}
+	if _, done := sc.by[j]; done {
 		return append(problems, at+" repeats the reason for "+sc.asks[j].name())
 	}
-	sc.covered[j] = true
+	sc.by[j] = i
 	return problems
 }
 
@@ -877,7 +880,8 @@ func (a signalAsk) name() string {
 // need records each ask in c, covered or not.
 func (sc *signalCover) need(c *ReviewCheck) {
 	for j, a := range sc.asks {
-		n := ReasonNeed{Kind: SignalReason, Dependencies: a.keys, Group: a.group, Covered: sc.covered[j]}
+		_, covered := sc.by[j]
+		n := ReasonNeed{Kind: SignalReason, Dependencies: a.keys, Group: a.group, Covered: covered}
 		if a.group == "" {
 			n.Version = a.keys[0][strings.LastIndex(a.keys[0], "@")+1:]
 		}
@@ -894,4 +898,97 @@ func textProblems(at, text string) []string {
 		return []string{at + ": " + err.Error()}
 	}
 	return nil
+}
+
+// signed is each signalled package an ask holds, with its facts and the
+// trimmed text of the reason that covers its ask, worst first as
+// orderSignalled sorts; nil when none ships. Names are folded by norm, as
+// the manifest's packages are. The facts are signed as the analysis
+// stored them: the seal reads no registry.
+func (sc *signalCover) signed(signalled []Signalled, reasons []Reason) []archive.ReviewSignalled {
+	askOf := map[string]int{}
+	for j, a := range sc.asks {
+		for _, k := range a.keys {
+			askOf[k] = j
+		}
+	}
+	var kept []Signalled
+	for _, s := range signalled {
+		if _, ok := askOf[s.Name+"@"+s.Version]; ok {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	orderSignalled(kept)
+	out := make([]archive.ReviewSignalled, len(kept))
+	for i, s := range kept {
+		reason := ""
+		if k, ok := sc.by[askOf[s.Name+"@"+s.Version]]; ok {
+			reason = strings.TrimSpace(reasons[k].Text)
+		}
+		out[i] = archive.ReviewSignalled{Name: sc.norm(s.Name), Version: s.Version, Signals: signedSignals(s.Signals), Reason: reason}
+		for _, p := range s.Path {
+			out[i].Path = append(out[i].Path, sc.norm(p))
+		}
+	}
+	return out
+}
+
+// signedSignals is a package's signals in the order of their kinds, then
+// by the day seen.
+func signedSignals(signals []PackageSignal) []archive.ReviewSignal {
+	sorted := slices.Clone(signals)
+	slices.SortStableFunc(sorted, func(a, b PackageSignal) int {
+		return cmp.Or(cmp.Compare(slices.Index(kindOrder, a.Kind), slices.Index(kindOrder, b.Kind)), strings.Compare(a.Seen, b.Seen))
+	})
+	out := make([]archive.ReviewSignal, len(sorted))
+	for i, s := range sorted {
+		src := s.Source
+		out[i] = archive.ReviewSignal{
+			Kind: string(s.Kind), Seen: s.Seen,
+			Source: archive.ReviewSource{Kind: src.Kind, Host: src.Host, List: src.List, Project: src.Project, Crossing: src.Crossing},
+			Facts:  signedFacts(s.Facts),
+		}
+	}
+	return out
+}
+
+func signedFacts(f Facts) archive.ReviewFacts {
+	out := archive.ReviewFacts{
+		Publisher: f.Publisher, Published: f.Published, EarlierCount: f.EarlierCount, Attested: f.Attested,
+		Repository: f.Repository, Like: f.Like, Rule: f.Rule, Edits: f.Edits, Rank: f.Rank, Downloads: f.Downloads,
+		Period: f.Period, Created: f.Created, Versions: f.Versions, Script: f.Script, Command: f.Command,
+		Previous: f.Previous, NotRead: slices.Clone(f.NotRead), Roles: signedRoles(f.Roles), Recorded: signedRoles(f.Recorded),
+	}
+	for _, r := range f.Earlier {
+		out.Earlier = append(out.Earlier, archive.ReviewRun(r))
+	}
+	if f.Before != nil {
+		before := archive.ReviewAttested(*f.Before)
+		out.Before = &before
+	}
+	return out
+}
+
+func signedRoles(roles []PipRole) []archive.ReviewRole {
+	var out []archive.ReviewRole
+	for _, r := range roles {
+		out = append(out, archive.ReviewRole(r))
+	}
+	return out
+}
+
+// signedCheck is the signals check a review signs, its lists sorted; nil
+// for an analysis that read no signals.
+func signedCheck(c *SignalsChecked) *archive.ReviewSignalsChecked {
+	if c == nil {
+		return nil
+	}
+	out := &archive.ReviewSignalsChecked{Day: c.Day, Registry: c.Registry, OSV: c.OSV}
+	if len(c.Lists) > 0 {
+		out.Lists = slices.Sorted(slices.Values(c.Lists))
+	}
+	return out
 }

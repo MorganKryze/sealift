@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -65,8 +66,11 @@ type Export struct {
 	Analysis AnalysisRef
 	Request  ExportRequest
 	Review   policy.Review // the review rules the request was checked against
-	Dir      string
-	ID       string
+	// OSV is asked once more about every package the export ships; nil
+	// refuses the export.
+	OSV *osv.Client
+	Dir string
+	ID  string
 
 	beforeStrip, beforeArchive func() // a test's hooks after the download and strip steps
 }
@@ -162,7 +166,7 @@ func (e *Export) Run(ctx context.Context, emit func(Event)) (err error) {
 		emitFailedStep(record, "package-list", 0, err)
 		return err
 	}
-	pkgs, err := e.packageList(record)
+	pkgs, err := e.packageList(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -240,7 +244,7 @@ func (e *Export) pruneWorkingFiles() error {
 // packageList is step 1: the union of the lockfiles of every selected
 // version of every dependency, plus the project lockfile when the flag is
 // on, platform filtered and deduped by name and version.
-func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
+func (e *Export) packageList(ctx context.Context, emit func(Event)) ([]npm.LockPackage, error) {
 	start := time.Now()
 	emitStep(emit, "package-list", store.Running, 0)
 
@@ -295,8 +299,18 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 	}
 	sort.Strings(keys)
 	pkgs := make([]npm.LockPackage, len(keys))
+	asked := make([]osv.Package, len(keys))
+	// The review signs the signals of what this list ships, whatever
+	// the request carried.
+	e.Request.Shipped = make(map[string]bool, len(keys))
 	for i, k := range keys {
 		pkgs[i] = byKey[k]
+		asked[i] = osv.Package{Ecosystem: "npm", Name: pkgs[i].Name, Version: pkgs[i].Version}
+		e.Request.Shipped[k] = true
+	}
+	if err := recheckMalicious(ctx, e.OSV, asked, e.Settings.ResolveParallelism); err != nil {
+		emitFailedStep(emit, "package-list", time.Since(start), err)
+		return nil, err
 	}
 	emitStep(emit, "package-list", store.Done, time.Since(start))
 	return pkgs, nil
@@ -1276,4 +1290,34 @@ func emitFailedStep(emit func(Event), name string, d time.Duration, err error) {
 // export's download step calls this.
 func progressEvent(done, total, cacheHits int) Event {
 	return Event{Kind: "progress", Data: mustJSON(progressData{Step: "download", Done: done, Total: total, CacheHits: &cacheHits})}
+}
+
+// recheckMalicious asks OSV once more about every package an export
+// ships, and refuses the export on a MAL- entry that names one, or when
+// OSV does not answer: an unread list must never read as a clean one. It
+// is the one read at seal, and it can only refuse.
+func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package, parallel int) error {
+	if c == nil {
+		return fmt.Errorf("jobs: %w: analyse again", errNoOSV)
+	}
+	listed, err := c.Malicious(ctx, shipped, max(parallel, 1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("jobs: OSV did not answer the malware check (%w): analyse again", err)
+	}
+	var hits []string
+	for _, p := range shipped {
+		for _, e := range listed[p] {
+			hits = append(hits, fmt.Sprintf("%s %s as %s", p.Name, p.Version, e.ID))
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	if n := len(hits); n > shownProblems {
+		hits = append(hits[:shownProblems], fmt.Sprintf("%d more", n-shownProblems))
+	}
+	return fmt.Errorf("jobs: OSV malicious packages now lists %s: analyse again", andList(hits))
 }

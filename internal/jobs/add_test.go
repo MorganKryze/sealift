@@ -2011,7 +2011,7 @@ func TestAddExportWithNoCombinedLockfileRefusesAtThePackageListWithItsCause(t *t
 	if err := os.Remove(filepath.Join(exp.Analysis.Dir, "combined", "pnpm-lock.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := exp.packageList(noopEmit)
+	_, err := exp.packageList(context.Background(), noopEmit)
 	if err == nil || !strings.Contains(err.Error(), "combined resolve") || !strings.Contains(err.Error(), "analyse the project again") {
 		t.Errorf("packageList = %v, want the missing combined resolve named with its remedy", err)
 	}

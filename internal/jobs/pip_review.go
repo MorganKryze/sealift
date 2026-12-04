@@ -164,15 +164,7 @@ func CheckPipReasons(r PipResult, reasons []Reason) []string {
 // A reason names the package itself, never the one that brings it.
 func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	asks := pipAsksOf(r)
-	// Every pin of the set ships, and the signals and the OSV entries
-	// name entering pins only.
-	shipped := map[string]bool{}
-	for _, s := range r.Signals {
-		shipped[s.Name+"@"+s.Version] = true
-	}
-	for _, m := range r.Malicious {
-		shipped[m.Name+"@"+m.Version] = true
-	}
+	shipped := pipShipped(r)
 	sc := newSignalCover(signalAsks(r.Signals, shipped), pip.Normalize)
 	covered, reasonProblems := pipCover(asks, r.Without, sc, reasons)
 	var c ReviewCheck
@@ -211,6 +203,19 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	c.problems = append(c.problems, reasonProblems...)
 	c.ReasonProblems = reasonProblems
 	return c
+}
+
+// pipShipped is every signalled and listed pin: the set ships every pin,
+// and the signals and the OSV entries name entering pins only.
+func pipShipped(r PipResult) map[string]bool {
+	shipped := map[string]bool{}
+	for _, s := range r.Signals {
+		shipped[s.Name+"@"+s.Version] = true
+	}
+	for _, m := range r.Malicious {
+		shipped[m.Name+"@"+m.Version] = true
+	}
+	return shipped
 }
 
 // pipRefusals words the refusal of a set under each refuse rule, nil when
@@ -295,7 +300,8 @@ func pipBlockedRefusal(r PipResult) error {
 // compared. Names are normalized, as the manifest's packages are.
 func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	asks := pipAsksOf(r)
-	covered, _ := pipCover(asks, r.Without, nil, reasons)
+	sc := newSignalCover(signalAsks(r.Signals, pipShipped(r)), pip.Normalize)
+	covered, _ := pipCover(asks, r.Without, sc, reasons)
 	reasonFor := func(kind ReasonKind, key string) string {
 		if i, ok := covered[kind][key]; ok {
 			return strings.TrimSpace(reasons[i].Text)
@@ -388,6 +394,8 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 		}
 	}
 	review.Missing = missingOf(r.Without, normalized)
+	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.Signals = sc.signed(r.Signals, reasons)
 	return review
 }
 

@@ -1024,7 +1024,7 @@ func TestPipExportRefusesASetWithABlockingPackage(t *testing.T) {
 	t.Run("in the job", func(t *testing.T) {
 		e := f.newPipExport(t)
 		e.Analysis.Result.Blocking = []PipBlocking{{Name: "numpy", Version: "2.1.3", Kind: "source-only"}}
-		_, err := e.packageList((&stepRecorder{}).emit)
+		_, err := e.packageList(context.Background(), (&stepRecorder{}).emit)
 		if err == nil || err.Error() != "jobs: numpy==2.1.3 has no wheel for the target" {
 			t.Fatalf("packageList = %v, want the blocked package named", err)
 		}

@@ -575,3 +575,28 @@ func TestCheckPipReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing
 		t.Errorf("refusals = %q, want %q", c.Refusals, want)
 	}
 }
+
+func TestPipReviewOfSignsASignalledPin(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("IDNA", "3.10", "", NewPackage)}
+	r.Signals[0].Path = []string{"Requests"}
+	r.Signals[0].Signals[0].Source = Source{Kind: "registry", Host: "pypi.org"}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+	reasons := append(pipReviewReasons(), signalReason(" A new release we read. ", "idna@3.10"))
+	if c := pipCheckOf(r, reasons); !c.Ready() {
+		t.Fatalf("problems = %q, want ready", c.problems)
+	}
+	review := PipReviewOf(r, reasons)
+	want := []archive.ReviewSignalled{{Name: "idna", Version: "3.10", Path: []string{"requests"}, Reason: "A new release we read.", Signals: []archive.ReviewSignal{
+		{Kind: "new-package", Seen: "2026-12-03", Source: archive.ReviewSource{Kind: "registry", Host: "pypi.org"}},
+	}}}
+	if !reflect.DeepEqual(review.Signals, want) {
+		t.Errorf("review.signals = %+v, want %+v", review.Signals, want)
+	}
+	if want := (&archive.ReviewSignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}); !reflect.DeepEqual(review.SignalsChecked, want) {
+		t.Errorf("review.signalsChecked = %+v, want %+v", review.SignalsChecked, want)
+	}
+	if err := archive.CheckReview(review, archive.Pip); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}

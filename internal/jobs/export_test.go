@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/report"
@@ -145,6 +146,8 @@ type testHarness struct {
 	gadget22 []byte
 	helper   []byte
 	extra    map[string][]byte // more tarballs by request path, set before the first request
+	mu       sync.Mutex
+	paths    []string // every path the registry was asked, in order
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -158,6 +161,9 @@ func newTestHarness(t *testing.T) *testHarness {
 
 	h.registry = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.requests.Add(1)
+		h.mu.Lock()
+		h.paths = append(h.paths, r.URL.Path)
+		h.mu.Unlock()
 		if h.onFetch != nil {
 			h.onFetch()
 		}
@@ -249,7 +255,8 @@ func (h *testHarness) newExport(t *testing.T, analysisDir, exportDir string, inc
 		Registry: &npm.Client{Registry: h.registry.URL, Backoff: func(int) time.Duration { return 0 }},
 		Trivy:    &exportFakeTrivy{scanJSON: exportScanJSON},
 		Project:  store.Project{ID: "demo", Name: "demo", Target: store.Target{OS: "linux", CPU: "x64", Libc: "glibc", Node: "22.17.1", PnpmVer: "10.34.5"}},
-		Settings: store.Settings{DownloadParallelism: 4},
+		Settings: store.Settings{DownloadParallelism: 4, ResolveParallelism: 2},
+		OSV:      quietOSV(t),
 		Analysis: AnalysisRef{ID: "20260910T080000Z", Dir: analysisDir, Result: h.result()},
 		// @scope/gadget selects two versions at once, so a version that
 		// breaks the build is not the only one already sitting in Nexus.
@@ -2457,5 +2464,174 @@ func TestRefusesToSealALeftOutPinTheIndexNowNames(t *testing.T) {
 	}
 	if err := stillMissingOnIndex(context.Background(), client, []MissingDependency{{Name: "numpy", Version: "2.1.0", Registry: host, Direct: true}}); err != nil {
 		t.Errorf("a pin the index still lacks was refused: %v", err)
+	}
+}
+
+// signalledExport is reviewedExport whose analysis read signals on the
+// shipped widgets 1.1.0 and on both shipped gadget versions, a group of
+// one scope with one new publisher, each with its reason. The request
+// holds no shipped set, as one read back from disk would not.
+func signalledExport(t *testing.T, h *testHarness, analysisDir, exportDir string, reversed bool) *Export {
+	t.Helper()
+	exp := reviewedExport(t, h, analysisDir, exportDir, "Only our own build calls the gadget.")
+	widgets := signalledAt("widgets", "1.1.0", "", InstallScript, NewPackage)
+	widgets.Path = []string{"widgets"}
+	widgets.Signals[0].Facts = Facts{Script: "postinstall", Command: "node build.js"}
+	widgets.Signals[1].Facts = Facts{Created: "2026-11-20T08:00:00Z", Versions: 2}
+	gadgets := []Signalled{signalledAt("@scope/gadget", "2.1.0", "mallory", NewPublisher), signalledAt("@scope/gadget", "2.2.0", "mallory", NewPublisher)}
+	gadgets[0].Signals[0].Facts.Earlier = []Run{{From: "1.0.0", To: "2.0.0", Count: 4, FirstDate: "2024-01-02", LastDate: "2026-01-02", Publisher: "alice"}}
+	exp.Analysis.Result.Signals = []Signalled{widgets, gadgets[0], gadgets[1]}
+	if reversed {
+		slices.Reverse(exp.Analysis.Result.Signals)
+	}
+	exp.Analysis.Result.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: hostOf(h.registry.URL), OSV: "api.osv.dev", Lists: []string{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}}
+	exp.Request.Reasons = append(exp.Request.Reasons,
+		signalReason("We read its build script.", "widgets@1.1.0"),
+		signalReason("The scope moved to a new team.", "@scope/gadget@2.2.0", "@scope/gadget@2.1.0"))
+	req := exp.Request
+	req.Shipped = map[string]bool{"widgets@1.1.0": true, "@scope/gadget@2.1.0": true, "@scope/gadget@2.2.0": true}
+	if problems := CheckReasons(exp.Analysis.Result, req, policy.DefaultReview()); len(problems) > 0 {
+		t.Fatalf("the export's reasons should pass: %q", problems)
+	}
+	return exp
+}
+
+func TestSealsAnAnalysisWithSignalsTwiceToTheSameSHA256(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	var sums, reviews [2]string
+	var signed [2]*archive.Review
+	for i, reversed := range []bool{false, true} {
+		exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+		if err := signalledExport(t, h, analysisDir, exportDir, reversed).Run(context.Background(), noopEmit); err != nil {
+			t.Fatalf("Run %d: %v", i, err)
+		}
+		m, err := archive.ParseManifest(readFile(t, filepath.Join(exportDir, "manifest.json")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Review == nil {
+			t.Fatalf("export %d: the import keeps the review out: %q", i, m.ReviewProblem)
+		}
+		data, _ := json.Marshal(m.Review)
+		sums[i], reviews[i], signed[i] = m.Archive.SHA256, string(data), m.Review
+	}
+	if sums[0] != sums[1] || reviews[0] != reviews[1] {
+		t.Errorf("the same analysis sealed twice gave\n %s %s\n %s %s", sums[0], reviews[0], sums[1], reviews[1])
+	}
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	want := []archive.ReviewSignalled{
+		{Name: "widgets", Version: "1.1.0", Path: []string{"widgets"}, Reason: "We read its build script.", Signals: []archive.ReviewSignal{
+			{Kind: "new-package", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Created: "2026-11-20T08:00:00Z", Versions: 2}},
+			{Kind: "install-script", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Script: "postinstall", Command: "node build.js"}},
+		}},
+		{Name: "@scope/gadget", Version: "2.1.0", Reason: "The scope moved to a new team.", Signals: []archive.ReviewSignal{
+			{Kind: "new-publisher", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Publisher: "mallory",
+				Earlier: []archive.ReviewRun{{From: "1.0.0", To: "2.0.0", Count: 4, FirstDate: "2024-01-02", LastDate: "2026-01-02", Publisher: "alice"}}}},
+		}},
+		{Name: "@scope/gadget", Version: "2.2.0", Reason: "The scope moved to a new team.", Signals: []archive.ReviewSignal{
+			{Kind: "new-publisher", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Publisher: "mallory"}},
+		}},
+	}
+	if !reflect.DeepEqual(signed[0].Signals, want) {
+		t.Errorf("review.signals =\n %+v\nwant\n %+v", signed[0].Signals, want)
+	}
+	checked := &archive.ReviewSignalsChecked{Day: "2026-12-03", Registry: hostOf(h.registry.URL), OSV: "api.osv.dev", Lists: []string{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}}
+	if !reflect.DeepEqual(signed[0].SignalsChecked, checked) {
+		t.Errorf("review.signalsChecked = %+v, want %+v", signed[0].SignalsChecked, checked)
+	}
+}
+
+func TestSealingSignalsKeepsTheManifestsFormatVersion(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := signalledExport(t, h, analysisDir, exportDir, false).Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(readFile(t, filepath.Join(exportDir, "manifest.json")), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	review, _ := manifest["review"].(map[string]any)
+	if manifest["formatVersion"] != float64(2) || review == nil || review["signals"] == nil || review["signalsChecked"] == nil {
+		t.Errorf("manifest formatVersion = %v with review %v, want 2 with the signals", manifest["formatVersion"], review)
+	}
+}
+
+func TestExportReadsNothingAtSealButOSV(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	exp := signalledExport(t, h, analysisDir, exportDir, false)
+	var asked []string
+	exp.OSV = &osv.Client{URL: fakeMalware(t, nil, nil, &asked).URL}
+	if err := exp.Run(context.Background(), noopEmit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.paths {
+		if !strings.Contains(p, "/-/") || !strings.HasSuffix(p, ".tgz") {
+			t.Errorf("the export asked the registry %s, want tarballs only", p)
+		}
+	}
+	slices.Sort(asked)
+	if want := []string{"@scope/gadget@2.1.0", "@scope/gadget@2.2.0", "widgets@1.1.0"}; !slices.Equal(asked, want) {
+		t.Errorf("OSV was asked about %q, want every shipped package %q", asked, want)
+	}
+}
+
+func TestExportRefusesWhenOSVListsAShippedPackageSinceTheAnalysis(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	exp := signalledExport(t, h, analysisDir, exportDir, false)
+	exp.OSV = &osv.Client{URL: fakeMalware(t, map[string]string{"@scope/gadget@2.2.0": "MAL-2026-7"}, nil, nil).URL}
+	err := exp.Run(context.Background(), noopEmit)
+	want := "OSV malicious packages now lists @scope/gadget 2.2.0 as MAL-2026-7: analyse again"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Run = %v, want %q", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(exportDir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused export left a manifest: %v", err)
+	}
+	if n := h.requests.Load(); n != 0 {
+		t.Errorf("a refused export downloaded %d tarballs, want none", n)
+	}
+}
+
+func TestExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(down.Close)
+	for _, tc := range []struct {
+		name   string
+		client *osv.Client
+		want   string
+	}{
+		{"an error", &osv.Client{URL: down.URL}, "OSV did not answer the malware check"},
+		{"no OSV address", nil, "this server has no OSV address, so known malware cannot be checked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+			h.buildAnalysis(analysisDir)
+			exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+			exp := signalledExport(t, h, analysisDir, exportDir, false)
+			exp.OSV = tc.client
+			err := exp.Run(context.Background(), noopEmit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasSuffix(err.Error(), "analyse again") {
+				t.Fatalf("Run = %v, want %q, ending on analyse again", err, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(exportDir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused export left a manifest: %v", err)
+			}
+		})
 	}
 }

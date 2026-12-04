@@ -518,6 +518,8 @@ func TestQueueExportMultiVersionSelectionReachesTheJobWithBoth(t *testing.T) {
 	q := jobs.NewQueue(nil)
 	defer q.Close()
 	h := newTestHandlersWithTrivy(t, q)
+	// The export asks OSV once more about what it ships.
+	h.Service.SetOSV(quietOSV(t))
 	srv := httptest.NewServer(Routes(h, testStatic()))
 	defer srv.Close()
 
@@ -2906,6 +2908,8 @@ func TestQueueExportAcceptsTheReasonsItNeeds(t *testing.T) {
 	q := jobs.NewQueue(nil)
 	defer q.Close()
 	h := newTestHandlersWithTrivy(t, q)
+	// The export asks OSV once more about what it ships.
+	h.Service.SetOSV(quietOSV(t))
 	srv := httptest.NewServer(Routes(h, testStatic()))
 	defer srv.Close()
 	project, resp := createProject(t, srv, `{"name":"pads","dependencies":{"left-pad":"1.3.0","is-even":"1.0.0"}}`)

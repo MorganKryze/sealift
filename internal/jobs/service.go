@@ -391,6 +391,7 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 		Analysis: AnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
 		Request:  req,
 		Review:   s.Review,
+		OSV:      s.osv,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 	}
@@ -424,6 +425,7 @@ func (s *Service) queuePipExport(project store.Project, analysisID string, req E
 		Settings: s.store.Settings(),
 		Analysis: PipAnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
 		Reasons:  req.Reasons,
+		OSV:      s.osv,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 	}

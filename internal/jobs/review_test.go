@@ -1920,3 +1920,58 @@ func TestCheckReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing.T)
 		t.Errorf("problems = %q, want none when the analysis kept every signalled package", problems)
 	}
 }
+
+func TestReviewOfSignsEachSignalledPackageWithItsFactsDaySourceAndReason(t *testing.T) {
+	r := fixableResult()
+	leftPad := signalledAt("left-pad", "1.3.1", "", InstallScript, NewPackage)
+	leftPad.Path = []string{"express", "body-parser"}
+	leftPad.Signals[0].Facts = Facts{Script: "install", Command: "node-gyp rebuild"}
+	r.Signals = []Signalled{
+		signalledAt("@corp/b", "2.0.0", "mallory", NewPublisher),
+		leftPad,
+		signalledAt("@corp/a", "1.0.0", "mallory", NewPublisher),
+		signalledAt("qs", "6.14.0", "", NewPackage),
+	}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "left-pad@1.3.1", "@corp/a@1.0.0", "@corp/b@2.0.0"},
+		signalReason("  Read its install script. ", "left-pad@1.3.1"),
+		signalReason("The scope moved to a new team.", "@corp/b@2.0.0", "@corp/a@1.0.0"))
+	if c := checkOf(r, req, askReasons()); len(c.ReasonProblems) > 0 || len(signalNeeds(c)) != 2 {
+		t.Fatalf("check = %+v, want two signal needs and no reason problem", c)
+	}
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	want := []archive.ReviewSignalled{
+		{Name: "left-pad", Version: "1.3.1", Path: []string{"express", "body-parser"}, Reason: "Read its install script.", Signals: []archive.ReviewSignal{
+			{Kind: "new-package", Seen: "2026-12-03", Source: registry},
+			{Kind: "install-script", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Script: "install", Command: "node-gyp rebuild"}},
+		}},
+		{Name: "@corp/a", Version: "1.0.0", Reason: "The scope moved to a new team.", Signals: []archive.ReviewSignal{
+			{Kind: "new-publisher", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Publisher: "mallory"}},
+		}},
+		{Name: "@corp/b", Version: "2.0.0", Reason: "The scope moved to a new team.", Signals: []archive.ReviewSignal{
+			{Kind: "new-publisher", Seen: "2026-12-03", Source: registry, Facts: archive.ReviewFacts{Publisher: "mallory"}},
+		}},
+	}
+	review := ReviewOf(r, req, nil)
+	if !reflect.DeepEqual(review.Signals, want) {
+		t.Errorf("review.signals =\n %+v\nwant\n %+v", review.Signals, want)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+	if review := ReviewOf(fixableResult(), req, nil); review.Signals != nil || review.SignalsChecked != nil {
+		t.Errorf("an analysis with no signal signs %+v and %+v", review.Signals, review.SignalsChecked)
+	}
+}
+
+func TestReviewOfSignsTheSignalsCheck(t *testing.T) {
+	r := fixableResult()
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Lists: []string{"2026-11-30 sha256:bb", "2026-11-30 sha256:aa"}}
+	review := ReviewOf(r, request(map[string][]string{"express": {"4.20.0"}}), nil)
+	want := &archive.ReviewSignalsChecked{Day: "2026-12-03", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Lists: []string{"2026-11-30 sha256:aa", "2026-11-30 sha256:bb"}}
+	if !reflect.DeepEqual(review.SignalsChecked, want) {
+		t.Errorf("review.signalsChecked = %+v, want %+v", review.SignalsChecked, want)
+	}
+	if review.Signals != nil {
+		t.Errorf("an analysis with no signalled package signs %+v", review.Signals)
+	}
+}
