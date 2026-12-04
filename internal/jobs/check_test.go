@@ -373,3 +373,34 @@ func TestCheckAndExportReadTheProjectLockfileWhenTheProjectTreeShips(t *testing.
 	assertQueueRefuses(t, svc, p.ID, id, req, refusal)
 	assertQueueRefuses(t, svc, p.ID, id, req, "left-pad 1.3.1 has Install script, and needs a reason")
 }
+
+// A candidate's lockfile lists the optional builds for every platform, and
+// the archive packs only the project target's: a build for another
+// platform asks nothing and refuses nothing.
+func TestCheckAsksNothingOfAPackageTheTargetsPlatformLeavesOut(t *testing.T) {
+	r := expressUpdate()
+	r.Signals = []Signalled{
+		signalledAt("@esbuild/darwin-arm64", "0.25.0", "", NewPackage),
+		signalledAt("@esbuild/linux-x64", "0.25.0", "", NewPackage),
+	}
+	r.Malicious = []Malicious{{Name: "@esbuild/win32-x64", Version: "0.25.0", ID: "MAL-2026-2", Modified: "2026-12-01T00:00:00Z"}}
+	lock := "lockfileVersion: '9.0'\npackages:\n" +
+		"  express@4.20.0:\n    resolution: {integrity: sha512-abc}\n" +
+		"  '@esbuild/darwin-arm64@0.25.0':\n    resolution: {integrity: sha512-abd}\n    cpu: [arm64]\n    os: [darwin]\n" +
+		"  '@esbuild/linux-x64@0.25.0':\n    resolution: {integrity: sha512-abe}\n    cpu: [x64]\n    os: [linux]\n" +
+		"  '@esbuild/win32-x64@0.25.0':\n    resolution: {integrity: sha512-abf}\n    cpu: [x64]\n    os: [win32]\n"
+	svc, p, id := analysisWith(t, r, map[string]string{"candidates/express@4.20.0/pnpm-lock.yaml": lock})
+	req := ExportRequest{Selection: map[string][]string{"express": {"4.20.0"}}}
+	check, err := svc.CheckExport(p.ID, id, req)
+	if err != nil {
+		t.Fatalf("CheckExport: %v", err)
+	}
+	want := []ReasonNeed{{Kind: SignalReason, Dependencies: []string{"@esbuild/linux-x64@0.25.0"}, Version: "0.25.0"}}
+	if len(check.Refusals) > 0 || !reflect.DeepEqual(check.Needs, want) {
+		t.Errorf("refusals %q, needs %+v; want no refusal and the linux build's need alone", check.Refusals, check.Needs)
+	}
+	req.Reasons = reasonsFor(want)
+	if _, err := svc.QueueExport(p.ID, id, req); err != nil {
+		t.Errorf("QueueExport with the linux build's reason = %v, want it queued", err)
+	}
+}

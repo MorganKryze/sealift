@@ -468,7 +468,7 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 		}
 	}
 	if len(result.Signals) > 0 || len(result.Malicious) > 0 {
-		shipped, err := shippedKeys(filepath.Join(project.Dir, "analyses", analysisID), req)
+		shipped, err := shippedKeys(filepath.Join(project.Dir, "analyses", analysisID), platformOf(project.Target), req)
 		if err != nil {
 			return Result{}, req, err
 		}
@@ -888,9 +888,10 @@ func projectHolders(analysisDir string, keys []string) (map[string][]string, err
 }
 
 // shippedKeys reads the lockfiles the export packs into the "name@version"
-// keys the archive would carry. An unreadable lockfile fails the check, as
-// it would fail the export's package list.
-func shippedKeys(analysisDir string, req ExportRequest) (map[string]bool, error) {
+// keys the archive would carry: those platform accepts, as the export's
+// package list keeps. An unreadable lockfile fails the check, as it would
+// fail the package list.
+func shippedKeys(analysisDir string, platform npm.Platform, req ExportRequest) (map[string]bool, error) {
 	e := &Export{Analysis: AnalysisRef{Dir: analysisDir}}
 	paths := []string{}
 	for _, name := range sortedKeys(req.Selection) {
@@ -907,7 +908,7 @@ func shippedKeys(analysisDir string, req ExportRequest) (map[string]bool, error)
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range pkgs {
+		for _, p := range platform.Filter(pkgs) {
 			shipped[p.Key()] = true
 		}
 	}
