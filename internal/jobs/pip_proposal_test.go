@@ -12,6 +12,7 @@ import (
 	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
+	"github.com/MorganKryze/sealift/pip"
 )
 
 // honoured is main with each package an input pins at another version
@@ -213,6 +214,45 @@ func TestPipProposal(t *testing.T) {
 		}
 		if p := proposedPackage(t, res, "django"); p.Version != "4.2.8" {
 			t.Errorf("django in the proposed set at %s, want the pinned 4.2.8", p.Version)
+		}
+	})
+
+	t.Run("steps back over every blocked candidate", func(t *testing.T) {
+		a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+			ix.Add(piptest.Dist{Name: "requests", Version: "2.32.2.post1", Tag: "py3-none-any", Uploaded: time.Now().Add(-24 * time.Hour)})
+		})
+		alone := uv.errOf
+		uv.errOf = func(in runner.CompileInput) error {
+			if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "requests[socks]==2.32.3") {
+				return errors.New("No solution found when resolving dependencies:\n  Because requests==2.32.3 depends on certifi>=2025 and you require certifi==2024.8.30, we can conclude that your requirements are unsatisfiable")
+			}
+			return alone(in)
+		}
+		pins := rankedRun(t, a, st)
+		var below []string
+		for _, c := range pins["requests"].Candidates {
+			if pip.CompareVersions(c.Version, "2.32.3") < 0 {
+				below = append(below, c.Version+" "+strings.Join(c.Blocks, ","))
+			}
+		}
+		if want := []string{"2.32.2.post1 too-recent", "2.32.2 no-wheel", "2.32.1 no-wheel", "2.32.0 yanked"}; !slices.Equal(below, want) {
+			t.Fatalf("requests' candidates below 2.32.3 = %q, want %q", below, want)
+		}
+		var tried []string
+		for _, call := range proposalCalls(uv) {
+			for _, line := range call {
+				if v, ok := strings.CutPrefix(line, "requests[socks]=="); ok {
+					tried = append(tried, v)
+				}
+			}
+		}
+		if !slices.Equal(tried, []string{"2.32.3", "2.31.0"}) {
+			t.Errorf("requests in the proposed sets = %v, want 2.32.3, then the pinned 2.31.0", tried)
+		}
+		res, _ := readPipResult(t, st, a)
+		want := []PipTakenBack{{Name: "requests", From: "2.32.3", To: "2.31.0", Conflict: "certifi"}}
+		if !slices.Equal(res.Proposed.TakenBack, want) || pins["requests"].Proposed != "" {
+			t.Errorf("taken back %+v, requests proposes %q; want %+v and no proposal", res.Proposed.TakenBack, pins["requests"].Proposed, want)
 		}
 	})
 }
