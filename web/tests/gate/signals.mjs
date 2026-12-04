@@ -132,6 +132,6 @@ export const states = [
   { path: "/crossings/signals-band", name: "the earlier versions open", click: [button("Earlier versions of colord")], ready: "Earlier version" },
   { path: "/crossings/signals-band", name: "the signals explanation open", click: [button("What signals are")], ready: "Opens once 4 packages have a reason." },
   { path: "/crossings/signals-band", name: "Signals band, ready to seal", before: reasoned(ALL_REASONS), ready: "Ready to seal" },
-  { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), ready: "Opens once 3 packages have a reason." },
-  { path: "/crossings/signals-worst", name: "the worst case, every name of the group", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Show all 142 packages")], ready: "@aws-sdk/client-141" },
+  { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk")], ready: "@aws-sdk/client-014" },
+  { path: "/crossings/signals-worst", name: "the worst case, every name of the group", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk"), button("Show all 142 packages")], ready: "@aws-sdk/client-141" },
 ]

@@ -126,7 +126,7 @@ function GroupNames({ names }: { names: string[] }) {
   const [all, setAll] = useState(false)
   const shown = all ? names : names.slice(0, GROUP_NAMES)
   return (
-    <div className="px-3 pb-2.5">
+    <div>
       <ul className="grid grid-cols-3 gap-x-5 max-sm:grid-cols-1">
         {shown.map((name) => (
           <li key={name} data-group-member className="border-b border-rule py-1 text-[13px] font-medium text-ink [overflow-wrap:anywhere]">
@@ -152,18 +152,17 @@ function GroupNames({ names }: { names: string[] }) {
 function SignalRow({ item, text, terms, onDecide }: { item: Item; text?: string; terms: TermId[]; onDecide: (key: string) => void }) {
   if (item.need.group) {
     const direct = item.members.filter((m) => m.direct).length
+    const only = <T,>(values: T[]) => (values.length > 0 && values.every((v) => v === values[0]) ? values[0] : undefined)
+    const version = only(item.members.map((m) => m.version))
+    const held = version ? only(item.members.map(heldOf)) : undefined
     return (
       <ReasonRow
         text={text}
         label={item.name}
         action="Decide"
         onAction={() => onDecide(item.key)}
-        below={
-          <>
-            <Facts item={item} terms={terms} />
-            <GroupNames names={item.need.dependencies.map(nameOf)} />
-          </>
-        }
+        more={{ label: `Packages of ${item.name}`, content: <GroupNames names={item.need.dependencies.map(nameOf)} /> }}
+        below={<Facts item={item} terms={terms} />}
       >
         <p className="flex flex-wrap items-baseline gap-x-1.5">
           <span data-reason-name className="font-semibold text-ink [overflow-wrap:anywhere]">
@@ -171,6 +170,13 @@ function SignalRow({ item, text, terms, onDecide }: { item: Item; text?: string;
           </span>
           <span className="text-[13px] text-ink-2">{plural(item.need.dependencies.length, "package", "packages")}</span>
         </p>
+        {held && version ? (
+          <p>
+            <VersionChange before={held} after={version} />
+          </p>
+        ) : version ? (
+          <p className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{version}</p>
+        ) : null}
         <p className="text-[13px] text-muted">{`${COUNT.format(direct)} direct, ${COUNT.format(item.need.dependencies.length - direct)} hidden`}</p>
       </ReasonRow>
     )

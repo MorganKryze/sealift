@@ -101,6 +101,13 @@ describe("SignalsBand", () => {
     const row = document.querySelector("[data-reason-row]") as HTMLElement
     expect(within(row).getByText("20 packages")).toBeInTheDocument()
     expect(within(row).getByText("3 direct, 17 hidden")).toBeInTheDocument()
+    expect(within(row).getByText("3.901.0")).toBeInTheDocument()
+    // The names open in place, so the group fits on one row.
+    const names = within(row).getByRole("button", { name: "Packages of @aws-sdk" })
+    expect(names).toHaveAttribute("aria-expanded", "false")
+    expect(within(row).queryByText("@aws-sdk/client-00")).not.toBeInTheDocument()
+    fireEvent.click(names)
+    expect(names).toHaveAttribute("aria-expanded", "true")
     expect(within(row).getAllByRole("listitem").filter((li) => li.hasAttribute("data-group-member"))).toHaveLength(15)
     const all = within(row).getByRole("button", { name: "Show all 20 packages" })
     expect(all).toHaveAttribute("aria-expanded", "false")
