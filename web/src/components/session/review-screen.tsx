@@ -10,7 +10,7 @@ import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { ReadySummary } from "@/components/session/ready-summary"
 import { MissingRows, ReasonsBlock, RefusedRows } from "@/components/session/reasons-block"
 import { signalDecision } from "@/components/session/signals-band"
-import { AddDecidePanel, DecidePanel, JumpPanel, SeverityCounts, VersionChange, releaseAge } from "@/components/session/review-panels"
+import { AddDecidePanel, DecidePanel, JumpPanel, SeverityCounts, SignalDecidePanel, VersionChange, releaseAge, signalledOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -343,6 +343,27 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
       ) : null}
       {opened?.kind === "signal"
         ? (() => {
+            const item = signalledOf(opened.name, signalNeeds, result.signals ?? [])
+            if (item) {
+              const dependency = item.direct ? dependencies.find((d) => d.name === item.name) : undefined
+              const cves = dependency?.current === item.version ? dependency.cves : dependency?.candidates.find((c) => c.version === item.version)?.cves
+              return (
+                <SignalDecidePanel
+                  item={item}
+                  held={dependency?.current}
+                  offer={result.pinOffers?.[`${item.name}@${item.version}`]}
+                  flow="update"
+                  cves={cves}
+                  reason={reasons.reasons[opened.name] ?? ""}
+                  onClose={() => setOpened(null)}
+                  onRecord={(choice, text) => {
+                    if (choice === "keep" && dependency) selection.pick(dependency.name, dependency.current, dependency.current)
+                    if (choice === "carry") reasons.setReason(opened.name, text)
+                    setOpened(null)
+                  }}
+                />
+              )
+            }
             const decision = signalDecision(opened.name, signalNeeds, result.signals ?? [])
             if (!decision) return null
             return (

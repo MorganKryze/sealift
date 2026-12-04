@@ -4,7 +4,8 @@ import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { getProjectManifest, type Analysis, type Candidate, type DependencyResult, type Project } from "@/api/projects"
-import { DecidePanel, JumpPanel, PipDecidePanel, PipJumpPanel } from "@/components/session/review-panels"
+import { DecidePanel, JumpPanel, PipDecidePanel, PipJumpPanel, SignalDecidePanel } from "@/components/session/review-panels"
+import type { Signalled } from "@/components/session/signals-band"
 import type { PipPackage } from "@/lib/pipReview"
 import { ReviewScreen } from "@/components/session/review-screen"
 
@@ -337,5 +338,133 @@ describe("the pip panels", () => {
     render(<PipJumpPanel pkg={django} reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
     const change = within(panel()).getByText("4.2.16").closest("[data-version-change]") as HTMLElement
     expect(within(change.parentElement as HTMLElement).getAllByRole("button", { name: "What a major jump is" })).toHaveLength(1)
+  })
+})
+
+const digest = "a5d74eda0b6c3f1e9d2a7c4b8e5f6a1d3c9b7e2f4a6d8c1b5e3f7a9dfdc0b4d9"
+const colord: Signalled = {
+  name: "colord", version: "2.9.4", direct: true, published: "2026-11-29T09:12:44Z", dates: ["2021-04-02", "2023-09-21"],
+  signals: [
+    {
+      kind: "new-publisher", seen: "2026-12-02", source: { kind: "registry", host: "registry.npmjs.org" },
+      facts: { publisher: "colord-release", published: "2026-11-29T09:12:44Z", earlier: [{ from: "2.0.0", to: "2.9.3", count: 40, firstDate: "2021-04-02", lastDate: "2023-09-21", publisher: "omgovich" }], earlierCount: 40 },
+    },
+    {
+      kind: "provenance-gone", seen: "2026-12-02", source: { kind: "registry", host: "registry.npmjs.org" },
+      facts: { attested: false, before: { version: "2.9.3", repository: "omgovich/colord", workflow: "release.yml", statement: digest } },
+    },
+  ],
+}
+const tarFs: Signalled = {
+  name: "tar-fs", version: "2.1.4", direct: false, path: ["puppeteer", "@puppeteer/browsers"], published: "2026-11-26T08:00:00Z",
+  signals: [
+    {
+      kind: "new-publisher", seen: "2026-12-02", source: { kind: "registry", host: "registry.npmjs.org" },
+      facts: { publisher: "tarfs-maint", earlier: [{ from: "1.0.0", to: "2.1.3", count: 31, firstDate: "2014-08-02", lastDate: "2025-06-01", publisher: "mafintosh" }], earlierCount: 31 },
+    },
+  ],
+}
+const tarFsOffer = { version: "2.1.3", held: "2.1.1", cves: ["CVE-2025-59343"] }
+
+describe("SignalDecidePanel", () => {
+  it("offers Carry or Keep on a direct dependency", () => {
+    const onRecord = vi.fn()
+    render(<SignalDecidePanel item={colord} held="2.9.3" flow="update" reason="" onRecord={onRecord} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByRole("radio", { name: "Carry 2.9.4" })).toHaveAttribute("aria-checked", "true")
+    expect(within(dialog).queryByRole("radio", { name: /^Pin/ })).toBeNull()
+    expect(within(dialog).getByText("Direct dependency")).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Keep 2.9.3" }))
+    expect(screen.queryByLabelText(/^Reason/)).toBeNull()
+    expect(within(dialog).getByText("The archive keeps colord 2.9.3.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledWith("keep", "")
+  })
+
+  it("offers Carry or Back to Check on an add's package", () => {
+    const onRecord = vi.fn()
+    const onBack = vi.fn()
+    render(<SignalDecidePanel item={colord} flow="add" reason="" onRecord={onRecord} onBack={onBack} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).queryByRole("radio", { name: /^(Keep|Pin)/ })).toBeNull()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back to Check" }))
+    expect(onBack).toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: " Moved to an org account " } })
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledWith("carry", "Moved to an org account")
+  })
+
+  it("offers Carry or Pin on a hidden dependency", () => {
+    const onRecord = vi.fn()
+    const { unmount } = render(<SignalDecidePanel item={tarFs} offer={tarFsOffer} flow="update" reason="" onRecord={onRecord} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByRole("radio", { name: "Carry 2.1.4" })).toHaveAttribute("aria-checked", "true")
+    expect(within(dialog).queryByRole("radio", { name: /^Keep/ })).toBeNull()
+    expect(within(dialog).getByText("Hidden dependency")).toBeInTheDocument()
+    expect(within(dialog).getByText("puppeteer › @puppeteer/browsers")).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Pin 2.1.3" }))
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Held until tarfs-maint is confirmed" } })
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledWith("pin", "Held until tarfs-maint is confirmed")
+    unmount()
+    render(<SignalDecidePanel item={tarFs} offer={tarFsOffer} flow="pip" reason="" onRecord={() => {}} onClose={() => {}} />)
+    expect(within(panel()).queryByRole("radio")).toBeNull()
+    expect(screen.getByLabelText(/^Reason/)).toBeInTheDocument()
+  })
+
+  it("disables Pin with its cause", () => {
+    const cause = "No version by an earlier publisher meets every range that asks for tar-fs."
+    render(<SignalDecidePanel item={tarFs} offer={{ held: "2.1.1", cause }} flow="update" reason="" onRecord={() => {}} onClose={() => {}} />)
+    const pin = within(panel()).getByRole("radio", { name: "Pin" })
+    expect(pin).toHaveAttribute("aria-disabled", "true")
+    expect(pin).toHaveAccessibleDescription(cause)
+    fireEvent.click(pin)
+    expect(pin).toHaveAttribute("aria-checked", "false")
+    expect(within(panel()).getByRole("radio", { name: "Carry 2.1.4" })).toHaveAttribute("aria-checked", "true")
+  })
+
+  it("says under Pin the held version's CVEs fixed above it", () => {
+    const { unmount } = render(<SignalDecidePanel item={tarFs} offer={tarFsOffer} flow="update" reason="" onRecord={() => {}} onClose={() => {}} />)
+    expect(screen.queryByText("CVE-2025-59343")).toBeNull()
+    fireEvent.click(within(panel()).getByRole("radio", { name: "Pin 2.1.3" }))
+    const cves = within(panel()).getByText("Known CVEs of 2.1.1 fixed above 2.1.3").parentElement as HTMLElement
+    expect(within(cves).getByText("CVE-2025-59343")).toBeInTheDocument()
+    unmount()
+    render(<SignalDecidePanel item={tarFs} offer={{ version: "2.1.3" }} flow="update" reason="" onRecord={() => {}} onClose={() => {}} />)
+    fireEvent.click(within(panel()).getByRole("radio", { name: "Pin 2.1.3" }))
+    expect(within(panel()).getByText("Known once analysed")).toBeInTheDocument()
+  })
+
+  it("folds the attestation's digest and copies it", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+    render(<SignalDecidePanel item={colord} held="2.9.3" flow="update" reason="" onRecord={() => {}} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByText("Attestation of 2.9.3")).toBeInTheDocument()
+    expect(within(dialog).getByText("omgovich/colord, release.yml")).toBeInTheDocument()
+    const fold = within(dialog).getByRole("button", { name: /^Statement sha256/ })
+    expect(fold).toHaveAttribute("aria-expanded", "false")
+    expect(fold).toHaveTextContent("a5d74eda")
+    expect(fold).toHaveTextContent("fdc0b4d9")
+    expect(fold).not.toHaveTextContent(digest)
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute("aria-expanded", "true")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy Statement sha256" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(digest))
+  })
+
+  it("covers a package's two signals with one reason", () => {
+    const onRecord = vi.fn()
+    render(<SignalDecidePanel item={colord} held="2.9.3" flow="update" reason="" onRecord={onRecord} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByText("2 signals")).toBeInTheDocument()
+    expect(within(dialog).getByText("Publisher of 2.9.4")).toBeInTheDocument()
+    expect(within(dialog).getByText("Provenance")).toBeInTheDocument()
+    expect(within(dialog).getByText("None on 2.9.4")).toBeInTheDocument()
+    expect(screen.getAllByLabelText(/^Reason/)).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Releases moved to an org account" } })
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledTimes(1)
+    expect(onRecord).toHaveBeenCalledWith("carry", "Releases moved to an org account")
   })
 })

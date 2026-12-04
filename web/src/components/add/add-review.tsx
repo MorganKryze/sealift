@@ -7,7 +7,7 @@ import { ProblemError } from "@/api/client"
 import { checkReview, queueExport, type Analysis, type AnalysisResult, type ExportRequest, type Project, type ReviewCheck } from "@/api/projects"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
-import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
+import { AddDecidePanel, CveId, SeverityMark, SignalDecidePanel, releaseAge, severityOf, signalledOf } from "@/components/session/review-panels"
 import { SignalsSection, signalDecision } from "@/components/session/signals-band"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
@@ -155,6 +155,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
 
   const openedGroup = groups.find((g) => g.key === opened)
   const openedSignal = openedGroup?.kind === "signal" ? signalDecision(openedGroup.key, answer?.needs ?? [], result.signals ?? []) : undefined
+  const openedItem = openedGroup?.kind === "signal" ? signalledOf(openedGroup.key, answer?.needs ?? [], result.signals ?? []) : undefined
   const openedCarrier = openedGroup
     ? openedGroup.kind === "cve-without-fix"
       ? carrierOf(openedGroup)
@@ -454,7 +455,19 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
         </div>
       ) : null}
 
-      {openedGroup ? (
+      {openedGroup && openedItem ? (
+        <SignalDecidePanel
+          item={openedItem}
+          flow="add"
+          reason={reasons.reasons[openedGroup.key] ?? ""}
+          onBack={() => void navigate({ to: "/add", search: { from: analysis.id, ...(alone ? {} : { project: project.id }) } })}
+          onClose={() => setOpened(null)}
+          onRecord={(_, text) => {
+            reasons.setReason(openedGroup.key, text)
+            setOpened(null)
+          }}
+        />
+      ) : openedGroup ? (
         <AddDecidePanel
           name={openedSignal?.name ?? openedCarrier?.name ?? openedGroup.dependencies.join(", ")}
           version={openedSignal?.version ?? openedCarrier?.version ?? openedGroup.needs[0].version}

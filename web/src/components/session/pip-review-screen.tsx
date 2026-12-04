@@ -15,7 +15,7 @@ import { PipWheels } from "@/components/session/pip-wheels"
 import { ReadySummary } from "@/components/session/ready-summary"
 import { CveTable, MissingRows, ReasonBand, ReasonRow, RefusedRows } from "@/components/session/reasons-block"
 import { SignalsSection, signalDecision } from "@/components/session/signals-band"
-import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, VersionChange, pipCve, severityOf } from "@/components/session/review-panels"
+import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, severityOf, signalledOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -411,6 +411,21 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       ) : null}
       {opened?.kind === "signal"
         ? (() => {
+            const item = signalledOf(opened.name, signalNeeds, result.signals ?? [])
+            if (item) {
+              return (
+                <SignalDecidePanel
+                  item={item}
+                  flow="pip"
+                  reason={reasons.reasons[opened.name] ?? ""}
+                  onClose={() => setOpened(null)}
+                  onRecord={(_, text) => {
+                    reasons.setReason(opened.name, text)
+                    setOpened(null)
+                  }}
+                />
+              )
+            }
             const decision = signalDecision(opened.name, signalNeeds, result.signals ?? [])
             if (!decision) return null
             return (
