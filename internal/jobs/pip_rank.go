@@ -99,9 +99,10 @@ func (r *pipRun) stepCandidates() error {
 	if r.a.Add != nil || len(pins) == 0 {
 		return nil
 	}
+	releases := make([][]pip.Release, len(pins))
 	if err := r.runStep("list-candidates", func() error {
 		for i := range pins {
-			r.listCandidates(&pins[i])
+			releases[i] = r.listCandidates(&pins[i])
 			r.progress("list-candidates", i+1, len(pins))
 		}
 		return nil
@@ -126,6 +127,7 @@ func (r *pipRun) stepCandidates() error {
 	}
 	return r.runStep("rank", func() error {
 		r.rank(pins, tries, index)
+		r.storeHashes(pins, releases)
 		r.result.Pins = pins
 		return nil
 	})
@@ -155,16 +157,17 @@ func (r *pipRun) rankedPins() []PipPin {
 
 // listCandidates reads the pin's page once and keeps the final releases
 // newer than the pin, newest first within the listing bounds, each with
-// what blocks it on the target. A page that
-// does not read leaves the pin with no candidate and a warning, so the
-// pin never reads as having no newer release.
-func (r *pipRun) listCandidates(p *PipPin) {
+// what blocks it on the target, and returns those releases in the
+// candidates' order. A page that does not read leaves the pin with no
+// candidate and a warning, so the pin never reads as having no newer
+// release.
+func (r *pipRun) listCandidates(p *PipPin) []pip.Release {
 	releases, err := r.releasesOf(p.Name, p.Version)
 	if err != nil {
 		msg := fmt.Sprintf("%s: newer releases not listed: %v", p.Name, err)
 		r.log(msg)
 		r.result.Warnings = append(r.result.Warnings, causeText(r.root, msg))
-		return
+		return nil
 	}
 	var newer []pip.Release
 	for _, rel := range releases {
@@ -201,12 +204,37 @@ func (r *pipRun) listCandidates(p *PipPin) {
 		if kind != "" && len(rel.Files) > 0 && !slices.ContainsFunc(rel.Files, func(f pip.IndexFile) bool { return !f.Yanked }) {
 			c.Blocks = append([]string{blockYanked}, c.Blocks...)
 		}
-		// A blocked candidate is never chosen, so its hashes would only
-		// take room in the result.
-		if p.Hashed && len(c.Blocks) == 0 {
-			c.Hashes, c.Missing = r.storedHashes(rel, cut)
-		}
 		p.Candidates = append(p.Candidates, c)
+	}
+	return newer
+}
+
+// storeHashes gives each open candidate of a pin written with --hash its
+// release's hashes once the ranking has run: the proposed versions first,
+// then the other analysed ones, then the rest, each pass by pin name and
+// newest first, so past maxStoredHashes the candidates left without are
+// the least likely chosen. A blocked candidate is never chosen, so it
+// keeps none.
+func (r *pipRun) storeHashes(pins []PipPin, releases [][]pip.Release) {
+	pass := func(p PipPin, c PipCandidate) int {
+		switch {
+		case c.Version == p.Proposed:
+			return 0
+		case c.Analysed:
+			return 1
+		}
+		return 2
+	}
+	cut := r.releaseCut()
+	for n := range 3 {
+		for i, rels := range releases {
+			p := &pins[i]
+			for j, rel := range rels {
+				if c := &p.Candidates[j]; p.Hashed && len(c.Blocks) == 0 && pass(*p, *c) == n {
+					c.Hashes, c.Missing = r.storedHashes(rel, cut)
+				}
+			}
+		}
 	}
 }
 
@@ -346,7 +374,6 @@ func (r *pipRun) resolveCandidates(pins []PipPin) ([]pipTry, error) {
 		r.log(fmt.Sprintf("%s==%s does not resolve on its own: %v", pins[t.pin].Name, t.version, t.err))
 		c := &pins[t.pin].Candidates[t.cand]
 		c.Blocks = append(c.Blocks, blockUnresolvable)
-		c.Hashes, c.Missing = nil, 0
 	}
 	return tries, nil
 }

@@ -602,6 +602,15 @@ func pageFile(name, sha, uploaded string, yanked bool) string {
 	return f + "}"
 }
 
+// listHashed lists p's newer releases and stores their hashes, as the
+// ranking does for a pin none of whose candidates is analysed.
+func listHashed(r *pipRun, p *PipPin) {
+	releases := r.listCandidates(p)
+	pins := []PipPin{*p}
+	r.storeHashes(pins, [][]pip.Release{releases})
+	*p = pins[0]
+}
+
 func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
 	old := time.Now().AddDate(0, -6, 0).UTC().Format(time.RFC3339)
 	wheel := strings.Repeat("ab", 32)
@@ -609,7 +618,7 @@ func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
 		r := pageRun(t, pageFile("requests-2.32.3-py3-none-any.whl", wheel, old, false),
 			`{"filename":"requests-2.32.3.tar.gz","url":"/f/requests-2.32.3.tar.gz","hashes":{"md5":"0123"},"upload-time":"`+old+`"}`)
 		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
-		r.listCandidates(&p)
+		listHashed(r, &p)
 		if len(p.Candidates) != 1 || !slices.Equal(p.Candidates[0].Hashes, []string{wheel}) || p.Candidates[0].Missing != 1 {
 			t.Errorf("candidates = %+v, want 2.32.3 with its wheel's hash and one file missing a hash", p.Candidates)
 		}
@@ -621,7 +630,7 @@ func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
 			pageFile("requests-2.32.3-cp312-cp312-win_amd64.whl", strings.Repeat("ef", 32), old, true),
 			pageFile("requests-2.32.3-cp312-cp312-macosx_11_0_arm64.whl", strings.Repeat("01", 32), "", false))
 		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
-		r.listCandidates(&p)
+		listHashed(r, &p)
 		if len(p.Candidates) != 1 || len(p.Candidates[0].Blocks) != 0 ||
 			!slices.Equal(p.Candidates[0].Hashes, []string{wheel}) || p.Candidates[0].Missing != 3 {
 			t.Errorf("candidates = %+v, want 2.32.3 open with its old wheel's hash and the late, yanked and undated files missing", p.Candidates)
@@ -727,10 +736,87 @@ func TestPipRankingBoundsWhatItStores(t *testing.T) {
 			pageFile("requests-2.32.4-py3-none-any.whl", strings.Repeat("ef", 32), old, false))
 		r.hashesKept = maxStoredHashes - 1
 		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
-		r.listCandidates(&p)
+		listHashed(r, &p)
 		if len(p.Candidates) != 2 || len(p.Candidates[0].Hashes) != 1 || p.Candidates[0].Missing != 0 ||
 			p.Candidates[1].Hashes != nil || p.Candidates[1].Missing != 2 || r.hashesKept != maxStoredHashes {
 			t.Errorf("candidates = %+v, %d hashes kept; want 2.32.4 with its hash and 2.32.3 with none and two files missing", p.Candidates, r.hashesKept)
 		}
 	})
+}
+
+// TestPipRankingStoresTheLikelyChoicesHashesFirst ranks two pins written
+// with --hash, each candidate a single wheel: attrs, first by name, lists
+// 25.1.0 (analysed as the latest), 24.2.0 and 24.1.0 (not analysed:
+// another line, not key), 23.1.2 (does not resolve) and 23.1.1
+// (analysed); zipp proposes 3.19.1. Each case lets the analysis store
+// room more hashes.
+func TestPipRankingStoresTheLikelyChoicesHashesFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		room int
+		kept []string
+	}{
+		{"the proposed version first", 1, []string{"zipp 3.19.1"}},
+		{"then the other analysed versions", 3, []string{"zipp 3.19.1", "attrs 25.1.0", "attrs 23.1.1"}},
+		{"then the rest newest first, never a blocked one", 4, []string{"zipp 3.19.1", "attrs 25.1.0", "attrs 23.1.1", "attrs 24.2.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sha := strings.Repeat("ab", 32)
+			a, _ := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget,
+				reqFile("requirements.txt", "attrs==23.1.0 --hash=sha256:"+sha+"\nzipp==3.19.0 --hash=sha256:"+sha+"\n"))
+			a.Settings.MinReleaseAgeDays = 7
+			main := resolved("attrs", "23.1.0", "zipp", "3.19.0")
+			a.Uv = &fakeUv{
+				setOf: func(in runner.CompileInput) []runner.Resolved {
+					if name, version, ok := aloneOf(in); ok {
+						return resolved(name, version)
+					}
+					return main
+				},
+				errOf: func(in runner.CompileInput) error {
+					if name, version, ok := aloneOf(in); ok && name == "attrs" && version == "23.1.2" {
+						return errors.New("No solution found when resolving dependencies")
+					}
+					return nil
+				},
+			}
+			ix := serveWheels(t, a, main)
+			for _, v := range []string{"23.1.1", "23.1.2", "24.1.0", "24.2.0", "25.1.0"} {
+				ix.Add(piptest.Dist{Name: "attrs", Version: v, Tag: "py3-none-any", Uploaded: released})
+			}
+			ix.Add(piptest.Dist{Name: "zipp", Version: "3.19.1", Tag: "py3-none-any", Uploaded: released})
+			a.Trivy = &sbomTrivy{rows: [][5]string{{"zipp", "3.19.0", "CVE-2024-5569", "LOW", "3.19.1"}}}
+			r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}}, a: a,
+				start: time.Now().Truncate(time.Second), resolved: main, result: &PipResult{Warnings: []string{}}}
+			if err := r.stepValidate(); err != nil {
+				t.Fatalf("validate: %v", err)
+			}
+			r.pins = r.targetPins()
+			r.hashesKept = maxStoredHashes - tc.room
+			if err := r.stepCandidates(); err != nil {
+				t.Fatalf("stepCandidates: %v", err)
+			}
+			if len(r.result.Pins) != 2 || r.result.Pins[1].Proposed != "3.19.1" {
+				t.Fatalf("pins = %+v, want attrs and zipp, zipp proposing 3.19.1", r.result.Pins)
+			}
+			for _, p := range r.result.Pins {
+				for _, c := range p.Candidates {
+					want, missing := 0, 1
+					switch {
+					case slices.Contains(tc.kept, p.Name+" "+c.Version):
+						want, missing = 1, 0
+					case len(c.Blocks) > 0:
+						missing = 0
+					}
+					if len(c.Hashes) != want || c.Missing != missing {
+						t.Errorf("%s %s (key %t, analysed %t, blocks %v) keeps %d hashes and %d missing, want %d and %d",
+							p.Name, c.Version, c.Key, c.Analysed, c.Blocks, len(c.Hashes), c.Missing, want, missing)
+					}
+				}
+			}
+			if r.hashesKept != maxStoredHashes {
+				t.Errorf("%d hashes kept, want %d", r.hashesKept, maxStoredHashes)
+			}
+		})
+	}
 }
