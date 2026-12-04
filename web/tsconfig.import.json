@@ -40,6 +40,8 @@
     "src/api/schema.d.ts",
     "src/components/theme-toggle.tsx",
     "src/lib/utils.ts",
+    "src/lib/signals.ts",
+    "src/components/signals/signal-facts.tsx",
     "src/test"
   ]
 }

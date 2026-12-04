@@ -14,3 +14,4 @@
 @source "../components/frame";
 @source "../components/fingerprint";
 @source "../components/theme-toggle.tsx";
+@source "../components/signals/signal-facts.tsx";

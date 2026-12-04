@@ -54,7 +54,7 @@ function scriptFact(facts: Facts): string {
 }
 
 /** A signal's raw fact in one sentence; the publisher is left to its column when publisherShown. */
-function factWords(signal: Signal, publisherShown = false): string {
+export function factWords(signal: Signal, publisherShown = false): string {
   const f = signal.facts
   const text = {
     "new-publisher": () => publisherFact(f, publisherShown),

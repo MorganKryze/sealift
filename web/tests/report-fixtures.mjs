@@ -37,9 +37,14 @@ function npmPackages(total, present) {
 const zero = [0, 0, 0, 0, 0]
 const vec = (critical, high, medium, low, unknown = 0) => [critical, high, medium, low, unknown]
 
-/** The carried items the store derives from a review: one per dependency left out, per dependency and version with a reason, per jump, per yanked release, per peer conflict. */
+/**
+ * The carried items the store derives from a review: one per dependency left out, per signalled package, per pin, per
+ * dependency and version with a reason, per jump, per yanked release, per peer conflict.
+ */
 function carriedOf(review) {
   const out = (review.missing ?? []).map((m) => ({ kind: "missing", subject: `${m.dependency}@${m.version}`, reason: m.reason }))
+  for (const p of review.signals ?? []) if (p.signals.length > 0) out.push({ kind: "signal", subject: `${p.name}@${p.version}`, signals: p.signals.length, reason: p.reason })
+  for (const p of review.pins ?? []) out.push({ kind: "pin", subject: `${p.name}@${p.to}`, from: p.from, reason: p.reason })
   const byDep = new Map()
   for (const c of review.left) {
     if (!c.reason) continue
@@ -99,7 +104,7 @@ function importOf({ id, user, project, ecosystem = "npm", file, packages, review
       signature: { key: `${root}${folder}manifest.json.sig`, etag: `"${sha(`${archiveKey}s`).slice(0, 32)}"`, size: 64 },
       expectedSha256: archiveSha,
       attempts: [{ n: 1, status: "ended", queuedAt, startedAt: later(queuedAt, 1), endedAt: later(queuedAt, 11), outcome, report, ...(outcome === "complete" ? { removal: { removed: true, reason: "" } } : {}) }],
-      ...(problem ? { kept: { review: false, problem, carried: [] } } : keeps ? { kept: { review: true, carried: carriedOf(review) } } : {}),
+      ...(problem ? { kept: { review: false, problem, carried: [] } } : keeps ? { kept: { review: true, carried: carriedOf(review), ...(review.signalsChecked ? { signalsChecked: true } : {}) } } : {}),
     },
     review: keeps && !problem ? { project, ...review } : undefined,
     archiveSha,
@@ -144,12 +149,21 @@ const quiet = () =>
       { name: "idna", version: "3.10", file: "idna-3.10-py3-none-any.whl", state: "present", reason: "", note: "Nexus already holds these bytes" },
       { name: "markupsafe", version: "2.1.5", file: "MarkupSafe-2.1.5-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", state: "published", reason: "", note: "" },
     ],
-    review: { cveDatabase: "2026-11-22", cves: { before: zero, after: zero }, updates: [], kept: [], jumps: [], left: [], unchanged: 3 },
+    review: { cveDatabase: "2026-11-22", cves: { before: zero, after: zero }, updates: [], kept: [], jumps: [], left: [], unchanged: 3, signalsChecked: signalsChecked("pypi.org") },
   })
 
 const family = (name, moves, reason) => ({ family: name, packages: moves.map(([n, from, to]) => ({ name: n, from, to })), reason })
 
 const MISSING_REASON = "The vendor publishes the receipt fonts on its own portal only; the kiosk team brings them across on the signed media of each terminal image."
+
+// Signals as the review signs them. Package names are public; accounts, dates and reasons are made up.
+const SEEN = "2026-11-24"
+const NPM_REGISTRY = { kind: "registry", host: "registry.npmjs.org" }
+const signalsChecked = (registry = "registry.npmjs.org") => ({ day: SEEN, registry, osv: "api.osv.dev", lists: [`npm 2026-11-20 sha256:${sha("npm list")}`] })
+const runOf = (from, to, count, firstDate, lastDate, publisher, repository) => ({ from, to, count, firstDate, lastDate, publisher, ...(repository ? { repository, workflow: ".github/workflows/release.yml" } : {}) })
+const newPublisher = (publisher, earlier) => ({ kind: "new-publisher", seen: SEEN, source: NPM_REGISTRY, facts: { publisher, published: "2026-11-21T09:00:00Z", earlier, earlierCount: earlier.length } })
+const provenanceGone = (version, repository) => ({ kind: "provenance-gone", seen: SEEN, source: NPM_REGISTRY, facts: { attested: false, before: { version, published: "2026-10-14T08:00:00Z", repository, workflow: ".github/workflows/release.yml", ref: `refs/tags/v${version}`, statement: sha(`statement ${version}`), logIndex: 152734901 } } })
+const installScript = (script, command, previous) => ({ kind: "install-script", seen: SEEN, source: NPM_REGISTRY, facts: { script, command, previous } })
 
 const loaded = () => {
   const electron = Array.from({ length: 40 }, (_, i) => ({
@@ -191,6 +205,15 @@ const loaded = () => {
       ],
       peers: [{ dependency: "react-beautiful-dnd", version: "13.1.1", peer: "react", range: "^16.8.5 || ^17.0.0 || ^18.0.0", projectVersion: "19.2.0", reason: "The drag and drop of the order queue runs on React 19 in the kiosk test suite; the maintainers archived the package before React 19 shipped." }],
       missing: [{ dependency: "@northwind/receipt-fonts", version: "2.4.0", registry: "registry.npmjs.org", reason: MISSING_REASON }],
+      signalsChecked: signalsChecked(),
+      signals: [
+        { name: "@floating-ui/dom", version: "1.7.4", path: ["@floating-ui/react"], signals: [provenanceGone("1.7.3", "github.com/floating-ui/floating-ui"), newPublisher("fui-release", [runOf("1.0.0", "1.4.0", 24, "2022-06-01", "2023-06-20", "floating-ui-bot"), runOf("1.5.0", "1.7.3", 34, "2023-07-03", "2026-10-14", "floating-ui-bot", "github.com/floating-ui/floating-ui")])], reason: "The project moved its releases to a new npm account on 27 Oct, said in its repository's release notes. The tarball matches the git tag v1.7.4 file for file." },
+        { name: "form-data", version: "4.0.4", signals: [provenanceGone("4.0.3", "github.com/form-data/form-data")], reason: "This version fixes a critical CVE. The maintainer published it by hand during a CI outage, as the release notes say." },
+        { name: "axios", version: "1.12.2", signals: [newPublisher("axios-ci", [runOf("1.0.0", "1.12.1", 61, "2022-10-04", "2026-09-30", "jasonsaayman")])], reason: "Attested from the same repository and workflow as 1.12.1. The new account is the project's release bot." },
+        { name: "ws", version: "8.18.3", signals: [installScript("install", "node-gyp-build", "8.13.0")], reason: "It builds the optional bufferutil binding and falls back to JavaScript when the build fails. Our build agents run no install script." },
+        { name: "postcss-nested", version: "7.0.3", path: ["tailwindcss"], signals: [installScript("postinstall", "node ./scripts/check.js", "7.0.2")], reason: "Build-time only, through tailwindcss." },
+      ],
+      pins: [{ name: "tar-fs", from: "2.1.4", to: "2.1.1", path: ["puppeteer", "@puppeteer/browsers"], reason: "Held to the earlier publisher's last version until the new account is explained." }],
     },
   })
 }
@@ -231,6 +254,19 @@ const worst = () => {
         version: `1.0.0-${"a".repeat(57)}${i}`,
         registry: `${"h".repeat(63)}.${"o".repeat(63)}.${"s".repeat(63)}.${"t".repeat(61)}:8443`,
         reason: reason(50 + i),
+      })),
+      // 150 signalled packages: a 214-byte scoped name, a 64-character version, a 100-character account, a 200-character script.
+      signalsChecked: signalsChecked(),
+      signals: Array.from({ length: 150 }, (_, i) => ({
+        name: i === 0 ? `@${"s".repeat(100)}/${"n".repeat(112)}` : long(300 + i),
+        version: i === 0 ? `1.0.0-${"a".repeat(58)}` : "3.901.0",
+        ...(i % 2 ? { path: [long(100), long(101)] } : {}),
+        signals: [
+          newPublisher(i === 0 ? `release-${"a".repeat(92)}` : "procurement-release-bot", [runOf("0.1.0", "3.900.0", 412, "2019-01-01", "2026-10-30", "procurement-team", "github.com/procurement/monorepo")]),
+          ...(i < 40 ? [provenanceGone("3.900.0", "github.com/procurement/monorepo")] : []),
+          ...(i < 10 ? [installScript("postinstall", `node ./scripts/${"x".repeat(170)}.js --verify`.slice(0, 200), "3.900.0")] : []),
+        ],
+        reason: reason(60 + i),
       })),
     },
   })
@@ -354,6 +390,8 @@ export const REPORT = {
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280, 640] },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 40", opens: { role: "button", name: "Show fewer" } } },
     { path: WORST, user: "bob", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 90", opens: { role: "button", name: "Show fewer" } } },
+    { path: WORST, user: "bob", name: "signals", ready: "Integrity", widths: [1024, 1280], open: { role: "button", name: "Show all 150 packages", opens: { role: "button", name: "Show fewer" } } },
+    { path: LOADED, user: "bob", name: "evidence", ready: "Integrity", open: { role: "button", name: "Evidence for @floating-ui/dom", opens: { role: "columnheader", name: "Published by" } } },
     { path: OLD, user: "bob", name: "equal", before: paste(states()[0].archiveSha), ready: "Not carried by this archive", open: { role: "button", name: "Compare", opens: { role: "textbox", name: "Compare with the connected side" } } },
     { path: OLD, user: "bob", ready: "Not carried by this archive", open: { role: "button", name: "What these checks mean", said: "A fingerprint of the file. One changed byte gives another one." } },
     { path: OLD, user: "bob", ready: "Not carried by this archive", grant: ["clipboard-read", "clipboard-write"], open: { role: "button", name: "Copy link", said: "Copied" } },

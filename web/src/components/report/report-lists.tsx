@@ -1,9 +1,11 @@
-import { ArrowRight, ArrowUpRight, ChevronsUp, Circle, CircleAlert, Columns2, Diamond, Minus, PackageMinus, PackagePlus, PackageX, Triangle, Unplug } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronsUp, Circle, CircleAlert, CircleCheck, Columns2, Diamond, Minus, PackageMinus, PackagePlus, PackageX, Triangle, TriangleAlert, Unplug } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
-import { Term } from "@/components/ui/term"
+import { factWords, KIND_TERMS } from "@/components/signals/signal-facts"
+import { Term, type TermId } from "@/components/ui/term"
 import type { components } from "@/import/api/schema"
+import { dayWords, kindWords, sourceWords } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
 type SignedReview = components["schemas"]["SignedReview"]
@@ -515,5 +517,218 @@ export function PackagesAdded({ added }: { added: NonNullable<SignedReview["adde
         bodies={bodies}
       />
     </div>
+  )
+}
+
+type Signalled = NonNullable<SignedReview["signals"]>[number]
+type SignedSignal = Signalled["signals"][number]
+type SignedPin = NonNullable<SignedReview["pins"]>[number]
+
+// The signals block lists this many packages before Show all.
+const FIRST_SIGNALLED = 20
+
+/** The names from a direct dependency to a hidden package's parent, as the review signed them. */
+function Via({ path }: { path?: string[] }) {
+  if (!path || path.length === 0) return null
+  return <p className="text-[13px] text-ink-2 [overflow-wrap:anywhere]">{`via ${path.join(" › ")}`}</p>
+}
+
+/** What the signed facts say of the versions before: each run of one publisher, then the last attestation. */
+function Evidence({ signals }: { signals: SignedSignal[] }) {
+  const runs = signals.find((s) => s.kind === "new-publisher")?.facts.earlier ?? []
+  const before = signals.find((s) => s.kind === "provenance-gone")?.facts.before
+  const th = "py-1.5 pr-4 text-left text-xs font-medium text-muted"
+  const td = "py-1.5 pr-4 align-top [overflow-wrap:anywhere]"
+  const attested = before
+    ? ([
+        ["Version", before.version],
+        ["Published", before.published ? dayWords(before.published) : undefined],
+        ["Built by", before.builtBy],
+        ["Repository", before.repository],
+        ["Workflow", before.workflow],
+        ["Ref", before.ref],
+        ["Public log entry", before.logIndex !== undefined ? String(before.logIndex) : undefined],
+        ["Statement sha256", before.statement],
+      ].filter(([, value]) => value) as [string, string][])
+    : []
+  return (
+    <div className="mt-2 grid gap-2 border-t border-rule pt-2 text-[13px]">
+      {runs.length > 0 ? (
+        <table className="w-full border-collapse">
+          <thead>
+            <tr className="border-b border-rule">
+              <th scope="col" className={th}>Versions</th>
+              <th scope="col" className={th}>Published by</th>
+              <th scope="col" className={th}>Attestation</th>
+              <th scope="col" className={th}>Published</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...runs].reverse().map((run) => (
+              <tr key={`${run.from} ${run.to}`} className="border-b border-rule last:border-b-0">
+                <td className={td}>
+                  <span className="block font-mono text-xs text-ink">{run.from === run.to ? run.from : `${run.from} to ${run.to}`}</span>
+                  <span className="block text-xs text-muted">{plural(run.count, "version")}</span>
+                </td>
+                <td className={cn(td, "font-mono text-xs text-ink")}>{run.publisher}</td>
+                <td className={cn(td, "text-xs text-ink-2")}>{run.repository ? [run.repository, run.workflow].filter(Boolean).join(" · ") : "None"}</td>
+                <td className={cn(td, "text-xs text-ink-2")}>{[run.firstDate, run.lastDate].filter(Boolean).map((d) => dayWords(d)).filter((d, i, all) => all.indexOf(d) === i).join(" to ") || "Not dated"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {attested.length > 0 ? (
+        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
+          {attested.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-muted">{label === "Version" ? "Last attestation" : label}</dt>
+              <dd className="font-mono text-ink-2 [overflow-wrap:anywhere]">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+    </div>
+  )
+}
+
+function SignalledRow({ row, ecosystem, terms }: { row: Signalled; ecosystem: "npm" | "pip"; terms: TermId[] }) {
+  const [open, setOpen] = useState(false)
+  const evidence = row.signals.some((s) => (s.kind === "new-publisher" && (s.facts.earlier?.length ?? 0) > 0) || (s.kind === "provenance-gone" && s.facts.before))
+  return (
+    <li data-signal-row className="grid gap-x-6 gap-y-1 border-t border-rule px-4 py-3 sm:grid-cols-[minmax(10rem,14rem)_minmax(0,1fr)]">
+      <div className="min-w-0">
+        <p className="[overflow-wrap:anywhere]">
+          <span data-signal-name className="font-semibold text-ink">{row.name}</span>{" "}
+          <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none]">{row.version}</span>
+        </p>
+        <Via path={row.path} />
+      </div>
+      <div className="min-w-0">
+        <div className="flex items-start gap-3">
+          <ul className="grid min-w-0 flex-1 gap-1.5">
+            {row.signals.map((signal, i) => {
+              const term = KIND_TERMS[signal.kind]
+              return (
+                <li key={`${signal.kind} ${i}`} className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-x-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                      <TriangleAlert aria-hidden="true" className="size-3.5 flex-none text-warn" />
+                      {kindWords(signal.kind)}
+                      {term && terms.includes(term) && !row.signals.slice(0, i).some((s) => KIND_TERMS[s.kind] === term) ? <Term id={term} /> : null}
+                    </span>
+                    <span className="text-xs text-muted [overflow-wrap:anywhere]">{`seen ${dayWords(signal.seen)} · ${sourceWords(signal.source, ecosystem)}`}</span>
+                  </p>
+                  <p className="text-[13px] text-ink-2 [overflow-wrap:anywhere]">{factWords(signal)}</p>
+                </li>
+              )
+            })}
+          </ul>
+          {evidence ? (
+            <Button type="button" variant="outline" size="sm" className="flex-none" aria-expanded={open} aria-label={`Evidence for ${row.name}`} onClick={() => setOpen((was) => !was)}>
+              Evidence
+              <ChevronDown aria-hidden="true" className={cn("size-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", open && "rotate-180")} />
+            </Button>
+          ) : null}
+        </div>
+        {row.reason ? (
+          <div className="mt-1.5">
+            <Reason text={row.reason} />
+          </div>
+        ) : null}
+        {open ? <Evidence signals={row.signals} /> : null}
+      </div>
+    </li>
+  )
+}
+
+/**
+ * The signals the review signed, in its order, which puts the worst first: each package with what pulls a hidden
+ * one in, each signal with the day it was seen and its source, the raw fact and the reason. Then each pin with
+ * the version the resolve would have taken. Every text is the signed one, rendered as text.
+ */
+export function SignalsCarried({ signals = [], pins = [], ecosystem }: { signals?: Signalled[]; pins?: SignedPin[]; ecosystem: "npm" | "pip" }) {
+  const [open, setOpen] = useState(false)
+  const listId = useId()
+  const rows = signals.filter((s) => s.signals.length > 0)
+  const count = rows.reduce((n, s) => n + s.signals.length, 0)
+  const reasons = rows.filter((s) => s.reason).length
+  const shown = open ? rows : rows.slice(0, FIRST_SIGNALLED)
+  // Each term opens once, at the first package that names it.
+  const seen = new Set<TermId>()
+  const termsOf = (row: Signalled) => {
+    const own = row.signals.map((s) => KIND_TERMS[s.kind]).filter((t): t is TermId => Boolean(t) && !seen.has(t as TermId))
+    for (const t of own) seen.add(t)
+    return own
+  }
+  return (
+    <Block
+      tone="warn"
+      icon={<TriangleAlert aria-hidden="true" className="size-4 flex-none text-warn" />}
+      heading={
+        rows.length > 0 ? (
+          <>
+            <b className="font-semibold">{plural(count, "signal")}</b>
+            {` in ${plural(rows.length, "package")}, carried with ${plural(reasons, "reason")}`}
+          </>
+        ) : (
+          <b className="font-semibold">{plural(pins.length, "pin")}</b>
+        )
+      }
+    >
+      {rows.length > 0 ? (
+        <>
+          <ul id={listId}>
+            {shown.map((row) => (
+              <SignalledRow key={`${row.name}@${row.version}`} row={row} ecosystem={ecosystem} terms={termsOf(row)} />
+            ))}
+          </ul>
+          {rows.length > FIRST_SIGNALLED ? (
+            <div className="flex flex-wrap items-center gap-3 border-t border-rule px-4 py-2.5">
+              <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((was) => !was)}>
+                {open ? "Show fewer" : `Show all ${plural(rows.length, "package")}`}
+              </Button>
+              {open ? null : <span className="text-[13px] text-muted">{`${FIRST_SIGNALLED} of ${COUNT.format(rows.length)}`}</span>}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      {pins.length > 0 ? (
+        <ul>
+          {pins.map((pin) => (
+            <li key={`${pin.name} ${pin.to}`} data-pin-row className="grid gap-x-6 gap-y-1 border-t border-rule px-4 py-3 sm:grid-cols-[minmax(10rem,14rem)_minmax(0,1fr)]">
+              <div className="min-w-0">
+                <p className="font-semibold text-ink [overflow-wrap:anywhere]">{pin.name}</p>
+                <Via path={pin.path} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[13px] text-ink-2 [overflow-wrap:anywhere]">
+                  <span className="sr-only">{`${pin.name} `}</span>
+                  {`pinned to ${pin.to}; the resolve would have taken ${pin.from}`}
+                </p>
+                <Reason text={pin.reason} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Block>
+  )
+}
+
+/** The Signals figure: the count the review signed, or Not checked for an archive sealed before signals. */
+export function SignalsFigure({ checked, count }: { checked: boolean; count: number }) {
+  if (!checked) return <span className="text-[13px] font-normal text-muted">Not checked, sealed before signals</span>
+  if (count === 0)
+    return (
+      <span className="inline-flex items-center gap-1.5 text-ink">
+        <CircleCheck aria-hidden="true" className="size-4 text-good" />0
+      </span>
+    )
+  return (
+    <span className="inline-flex items-center gap-1.5 text-warn">
+      <TriangleAlert aria-hidden="true" className="size-4" />
+      {COUNT.format(count)}
+    </span>
   )
 }

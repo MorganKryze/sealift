@@ -130,15 +130,15 @@ describe("Report", () => {
     const { unmount } = render(<Report report={report()} />)
     const table = within(block("Result")).getAllByRole("table")[0]
     const heads = within(table).getAllByRole("columnheader").map(text)
-    expect(heads).toEqual(["Known CVEs", "critical", "high", "medium", "low", "Major jumps"])
+    expect(heads).toEqual(["Known CVEs", "critical", "high", "medium", "low", "Major jumps", "Signals"])
     const cells = within(table).getAllByRole("cell").map(text)
-    expect(cells).toEqual(["25 to 2 −23", "1 to 0 −1", "10 to 1 −9", "11 to 1 −10", "3 to 0 −3", "0"])
+    expect(cells).toEqual(["25 to 2 −23", "1 to 0 −1", "10 to 1 −9", "11 to 1 −10", "3 to 0 −3", "0", "Not checked, sealed before signals"])
     unmount()
     const figures = { updated: 1, cvesBefore: [0, 0, 0, 0, 2], cvesAfter: [0, 0, 0, 0, 3], carried: 0, jumps: 4 }
     render(<Report report={report({ review: { ...report().review, figures } })} />)
     const withUnknown = within(block("Result")).getAllByRole("table")[0]
     expect(within(withUnknown).getAllByRole("columnheader").map(text)).toContain("unknown")
-    expect(within(withUnknown).getAllByRole("cell").map(text)).toEqual(["2 to 3 +1", "0 to 0 0", "0 to 0 0", "0 to 0 0", "0 to 0 0", "2 to 3 +1", "4"])
+    expect(within(withUnknown).getAllByRole("cell").map(text)).toEqual(["2 to 3 +1", "0 to 0 0", "0 to 0 0", "0 to 0 0", "0 to 0 0", "2 to 3 +1", "4", "Not checked, sealed before signals"])
   })
 
   it("keeps the unknown column when only the before count has unknown CVEs", () => {
@@ -146,14 +146,14 @@ describe("Report", () => {
     render(<Report report={report({ review: { ...report().review, figures } })} />)
     const table = within(block("Result")).getAllByRole("table")[0]
     expect(within(table).getAllByRole("columnheader").map(text)).toContain("unknown")
-    expect(within(table).getAllByRole("cell").map(text)).toEqual(["3 to 0 −3", "0 to 0 0", "1 to 0 −1", "0 to 0 0", "0 to 0 0", "2 to 0 −2", "0"])
+    expect(within(table).getAllByRole("cell").map(text)).toEqual(["3 to 0 −3", "0 to 0 0", "1 to 0 −1", "0 to 0 0", "0 to 0 0", "2 to 0 −2", "0", "Not checked, sealed before signals"])
   })
 
   it("shows the before counts and not checked together without an after count", () => {
     const figures = { updated: 17, cvesBefore: [1, 10, 11, 3, 0], carried: 1, jumps: 0 }
     render(<Report report={report({ review: { ...report().review, figures } })} />)
     const cells = within(within(block("Result")).getAllByRole("table")[0]).getAllByRole("cell").map(text)
-    expect(cells).toEqual(["25 not checked together", "1", "10", "11", "3", "0"])
+    expect(cells).toEqual(["25 not checked together", "1", "10", "11", "3", "0", "Not checked, sealed before signals"])
   })
 
   it("turns the band green only when every package is in Nexus", () => {
@@ -245,7 +245,7 @@ describe("Report", () => {
 
   it("draws the Major jumps figure in the jump colour once something jumped", () => {
     const { unmount } = render(<Report report={report()} />)
-    const last = () => within(within(block("Result")).getAllByRole("table")[0]).getAllByRole("cell").at(-1)
+    const last = () => within(within(block("Result")).getAllByRole("table")[0]).getAllByRole("cell").at(-2)
     expect(last()).not.toHaveClass("text-info")
     unmount()
     const figures = { updated: 1, cvesBefore: [0, 0, 0, 0, 0], cvesAfter: [0, 0, 0, 0, 0], carried: 0, jumps: 15 }
@@ -337,9 +337,9 @@ describe("Report", () => {
     expect(text(reason.parentElement)).not.toMatch(/\d{1,2} (Nov|Oct)|today|yesterday/)
   })
 
-  it("shows no Signals figure and no release age", () => {
+  it("shows no release age", () => {
     const { container } = render(<Report report={report()} />)
-    expect(text(container)).not.toMatch(/Signals|released|release age/i)
+    expect(text(container)).not.toMatch(/released|release age/i)
   })
 
   it("renders a reason as text", () => {
@@ -624,5 +624,102 @@ describe("the report of an old or unfinished import", () => {
       expect(text(result)).not.toMatch(/(^|\s)0 (known|CVE|major|updated)/i)
       unmount()
     }
+  })
+})
+
+type Signalled = NonNullable<Signed["signals"]>[number]
+
+const CHECKED: NonNullable<Signed["signalsChecked"]> = { day: "2026-12-01", registry: "registry.npmjs.org", osv: "api.osv.dev", lists: [`npm 2026-11-30 sha256:${"a".repeat(64)}`] }
+const REGISTRY = { kind: "registry", host: "registry.npmjs.org" }
+const RUNS = [
+  { from: "1.0.0", to: "1.4.0", count: 24, firstDate: "2022-06-01", lastDate: "2023-06-01", publisher: "floating-ui-bot" },
+  { from: "1.5.0", to: "1.7.3", count: 34, firstDate: "2023-07-01", lastDate: "2026-10-14", publisher: "floating-ui-bot", repository: "github.com/floating-ui/floating-ui", workflow: ".github/workflows/release.yml" },
+]
+const FLOATING: Signalled = {
+  name: "@floating-ui/dom",
+  version: "1.7.4",
+  path: ["@floating-ui/react"],
+  signals: [
+    { kind: "provenance-gone", seen: "2026-12-01", source: REGISTRY, facts: { attested: false, before: { version: "1.7.3", repository: "github.com/floating-ui/floating-ui", workflow: ".github/workflows/release.yml", statement: "b".repeat(64), logIndex: 152_734_901 } } },
+    { kind: "new-publisher", seen: "2026-12-01", source: REGISTRY, facts: { publisher: "fui-release", published: "2026-11-28T09:00:00Z", earlier: RUNS, earlierCount: 2 } },
+  ],
+  reason: "The project moved its releases to a new npm account on 27 Nov.",
+}
+const AXIOS: Signalled = {
+  name: "axios",
+  version: "1.12.2",
+  signals: [{ kind: "new-publisher", seen: "2026-12-01", source: REGISTRY, facts: { publisher: "axios-ci", earlier: [{ from: "1.0.0", to: "1.12.1", count: 60, firstDate: "2022-10-04", lastDate: "2025-11-20", publisher: "jasonsaayman" }], earlierCount: 1 } }],
+  reason: "The new account is the project's release bot.",
+}
+const withSignals = (over: Partial<Signed>) => report({ review: { ...report().review, signed: signed({ signalsChecked: CHECKED, ...over }) } })
+const signalsFigure = () => document.querySelector("[data-signals-figure]")
+
+describe("signals in the report", () => {
+  it("shows Not checked, sealed before signals, never 0", () => {
+    render(<Report report={report()} />)
+    expect(screen.getByRole("columnheader", { name: /Signals/ })).toBeInTheDocument()
+    expect(text(signalsFigure())).toBe("Not checked, sealed before signals")
+    expect(screen.queryByRole("region", { name: /signals? in/ })).toBeNull()
+  })
+
+  it("shows 0 for a checked archive with no signal", () => {
+    render(<Report report={withSignals({})} />)
+    expect(text(signalsFigure())).toBe("0")
+    expect(screen.queryByRole("region", { name: /signals? in/ })).toBeNull()
+  })
+
+  it("lists signals worst first with seen and source", () => {
+    render(<Report report={withSignals({ signals: [FLOATING, AXIOS] })} />)
+    expect(text(signalsFigure())).toBe("3")
+    const block = screen.getByRole("region", { name: "3 signals in 2 packages, carried with 2 reasons" })
+    const cves = screen.getByRole("region", { name: /known CVEs? left/ })
+    expect(cves.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const rows = within(block).getAllByRole("listitem").filter((li) => li.hasAttribute("data-signal-row"))
+    expect(rows.map((r) => r.querySelector("[data-signal-name]")?.textContent)).toEqual(["@floating-ui/dom", "axios"])
+    expect(text(rows[0])).toContain("via @floating-ui/react")
+    expect(within(rows[0]).getAllByText("seen 1 Dec · npm registry")).toHaveLength(2)
+    expect(within(rows[0]).getByText("Provenance gone")).toBeInTheDocument()
+    expect(within(rows[0]).getByText("No attestation; 1.7.3 before it carried one.")).toBeInTheDocument()
+    expect(within(rows[0]).getByText(`“${FLOATING.reason}”`)).toBeInTheDocument()
+  })
+
+  it("opens the evidence in place", () => {
+    render(<Report report={withSignals({ signals: [FLOATING, AXIOS] })} />)
+    const evidence = screen.getByRole("button", { name: "Evidence for @floating-ui/dom" })
+    expect(evidence).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("b".repeat(64))).toBeNull()
+    fireEvent.click(evidence)
+    expect(evidence).toHaveAttribute("aria-expanded", "true")
+    const row = evidence.closest("[data-signal-row]") as HTMLElement
+    expect(within(row).getByText("1.0.0 to 1.4.0")).toBeInTheDocument()
+    expect(within(row).getByText("34 versions")).toBeInTheDocument()
+    expect(within(row).getByText("github.com/floating-ui/floating-ui · .github/workflows/release.yml")).toBeInTheDocument()
+    expect(within(row).getByText("b".repeat(64))).toBeInTheDocument()
+  })
+
+  it("names a pin with the version the resolve would have taken", () => {
+    render(<Report report={withSignals({ signals: [AXIOS], pins: [{ name: "ws", from: "8.18.3", to: "8.18.2", path: ["puppeteer"], reason: "Held to the earlier publisher's last version." }] })} />)
+    const pin = document.querySelector("[data-pin-row]") as HTMLElement
+    expect(text(pin)).toContain("ws pinned to 8.18.2; the resolve would have taken 8.18.3")
+    expect(text(pin)).toContain("via puppeteer")
+    expect(within(pin).getByText("“Held to the earlier publisher's last version.”")).toBeInTheDocument()
+  })
+
+  it("renders a signal fact as text", () => {
+    const hostile: Signalled = { ...AXIOS, signals: [{ ...AXIOS.signals[0], facts: { ...AXIOS.signals[0].facts, publisher: "<img src=x onerror=alert(1)>" } }], reason: "<b>bold</b>" }
+    render(<Report report={withSignals({ signals: [hostile] })} />)
+    expect(document.querySelector("article img, article b b")).toBeNull()
+    expect(screen.getByText(/First version by <img src=x onerror=alert\(1\)>/)).toBeInTheDocument()
+    expect(screen.getByText("“<b>bold</b>”")).toBeInTheDocument()
+  })
+
+  it("shows 20 then Show all", () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...AXIOS, name: `package-${String(i).padStart(2, "0")}` }))
+    render(<Report report={withSignals({ signals: many })} />)
+    const rows = () => document.querySelectorAll("[data-signal-row]")
+    expect(rows()).toHaveLength(20)
+    expect(screen.getByText("20 of 25")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Show all 25 packages" }))
+    expect(rows()).toHaveLength(25)
   })
 })
