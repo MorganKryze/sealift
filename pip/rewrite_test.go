@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,10 +206,22 @@ func TestRewriteLaysOutTheHashesAsTheFileLaidThemOut(t *testing.T) {
 			[]string{hx('8')},
 		},
 		{
-			"a comment between old hashes goes with them",
-			"requests==2.31.0 \\\n    " + opt('3') + " \\  # wheel\n    " + opt('4') + "\n",
-			"requests==2.32.3 \\\n    " + opt('8') + " \\\n    " + opt('9') + "\n",
+			"two options on one line after the pin's continuation",
+			"requests==2.31.0 \\\n    " + opt('3') + "  " + opt('4') + "\n",
+			"requests==2.32.3 \\\n    " + opt('8') + "  " + opt('9') + "\n",
 			[]string{hx('8'), hx('9')},
+		},
+		{
+			"an indented pin",
+			"  requests==2.31.0 " + opt('3') + "\n",
+			"  requests==2.32.3 " + opt('8') + " " + opt('9') + "\n",
+			[]string{hx('8'), hx('9')},
+		},
+		{
+			"a lone carriage return before the version",
+			"requests==\r2.31.0\n",
+			"requests==\r2.32.3\n",
+			nil,
 		},
 	}
 	for _, tt := range tests {
@@ -680,4 +693,191 @@ func raceEnabled() bool {
 		}
 	}
 	return false
+}
+
+func TestRewriteRefusesABackslashBeforeAComment(t *testing.T) {
+	t.Run("refuses a backslash before a comment between old hashes, as pip does", func(t *testing.T) {
+		data := "requests==2.31.0 \\\n    " + opt('3') + " \\  # wheel\n    " + opt('4') + "\n"
+		_, err := Rewrite([]File{{Name: "r.txt", Data: []byte(data)}}, map[string]Move{
+			"requests": {Version: "2.32.3", Hashes: []string{hx('8'), hx('9')}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "r.txt:") {
+			t.Fatalf("error = %v, want a refusal naming r.txt", err)
+		}
+	})
+}
+
+func TestRewriteRefusesAMoveKeyedByAName(t *testing.T) {
+	t.Run("refuses a move keyed by a name that is not normalized, naming it", func(t *testing.T) {
+		for _, key := range []string{"Requests", "zope_interface", "a..b", ""} {
+			_, err := Rewrite([]File{{Name: "r.txt", Data: []byte("requests==2.31.0\n")}}, map[string]Move{
+				key: {Version: "2.32.3"},
+			})
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", key)) {
+				t.Errorf("key %q: error = %v, want a refusal naming it", key, err)
+			}
+		}
+	})
+}
+
+func TestRewriteDropsTheOptionsPast300FilesCountingThoseWithoutASha256(t *testing.T) {
+	t.Run("drops the options of a release of 299 files with a sha256 and 2 without", func(t *testing.T) {
+		got := rewriteOne(t, File{Name: "r.txt", Data: []byte("requests==2.31.0 " + opt('3') + "\n")}, map[string]Move{
+			"requests": {Version: "2.32.3", Hashes: hashes300(1)[:299], Missing: 2},
+		})
+		if string(got.Text) != "requests==2.32.3\n" || got.Changes[0].Hashes != HashesDropped {
+			t.Fatalf("%d bytes written, hashes %q, want the options dropped", len(got.Text), got.Changes[0].Hashes)
+		}
+	})
+	t.Run("keeps a release of 299 files with a sha256 and 1 without", func(t *testing.T) {
+		got := rewriteOne(t, File{Name: "r.txt", Data: []byte("requests==2.31.0 " + opt('3') + "\n")}, map[string]Move{
+			"requests": {Version: "2.32.3", Hashes: hashes300(1)[:299], Missing: 1},
+		})
+		if got.Changes[0].Hashes != HashesPartial {
+			t.Fatalf("hashes = %q, want partial", got.Changes[0].Hashes)
+		}
+	})
+}
+
+func TestRewriteReturnsTwoRewrittenFilesSortedByName(t *testing.T) {
+	got, err := Rewrite([]File{
+		{Name: "b.txt", Data: []byte("-r a.txt\nurllib3==2.2.2\n")},
+		{Name: "a.txt", Data: []byte("requests==2.31.0\n")},
+	}, map[string]Move{"requests": {Version: "2.32.3"}, "urllib3": {Version: "2.2.3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "a.txt" || got[1].Name != "b.txt" {
+		t.Fatalf("rewritten = %+v, want a.txt then b.txt", got)
+	}
+}
+
+func TestRewriteCountsAByteOrderMarkInTheFileBound(t *testing.T) {
+	build := func(size int) []byte {
+		head := byteOrderMark + "requests==2.31.0\n"
+		var b strings.Builder
+		b.WriteString(head)
+		for b.Len() < size {
+			n := min(size-b.Len(), 1000)
+			b.WriteString("#" + strings.Repeat("x", n-2) + "\n")
+		}
+		if b.Len() != size {
+			t.Fatalf("built %d bytes, want %d", b.Len(), size)
+		}
+		return []byte(b.String())
+	}
+	move := map[string]Move{"requests": {Version: "2.31.10"}}
+	if _, err := Rewrite([]File{{Name: "r.txt", Data: build(MaxFileBytes - 1)}}, move); err != nil {
+		t.Errorf("a rewrite of exactly %d bytes, its byte order mark included: %v", MaxFileBytes, err)
+	}
+	if _, err := Rewrite([]File{{Name: "r.txt", Data: build(MaxFileBytes)}}, move); err == nil || !strings.Contains(err.Error(), fmt.Sprint(MaxFileBytes)) {
+		t.Errorf("a rewrite one byte past, its byte order mark included: error = %v", err)
+	}
+}
+
+func TestRewriteChecksTheLineBoundWithOneOldHashPerLine(t *testing.T) {
+	// The rewritten pin's raw bytes: the pin's line with its padding and
+	// " \\", then two options of 4 + 78 bytes, the first with " \\".
+	build := func(pad int) []byte {
+		return []byte("requests==2.31.0" + strings.Repeat(" ", pad) + " \\\n    " + opt('3') + " \\\n    " + opt('4') + "\n")
+	}
+	fixed := len("requests==2.31.10") + 2 + 4 + 78 + 2 + 4 + 78
+	move := map[string]Move{"requests": {Version: "2.31.10", Hashes: []string{hx('8'), hx('9')}}}
+	if _, err := Rewrite([]File{{Name: "r.txt", Data: build(MaxLineBytes - fixed)}}, move); err != nil {
+		t.Errorf("a pin of exactly %d bytes: %v", MaxLineBytes, err)
+	}
+	if _, err := Rewrite([]File{{Name: "r.txt", Data: build(MaxLineBytes - fixed + 1)}}, move); err == nil || !strings.Contains(err.Error(), "r.txt:1") {
+		t.Errorf("a pin one byte past: error = %v", err)
+	}
+}
+
+func TestRewriteStopsOnAProblemOnlyTheWholeSetShows(t *testing.T) {
+	t.Run("refuses a set whose include is missing, naming its line", func(t *testing.T) {
+		_, err := Rewrite([]File{{Name: "r.txt", Data: []byte("-r other.txt\nrequests==2.31.0\n")}}, map[string]Move{
+			"requests": {Version: "2.32.3"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "r.txt:1") {
+			t.Fatalf("error = %v, want a refusal naming r.txt:1", err)
+		}
+	})
+}
+
+func TestReadsBackRefusesASpanThatDoesNotHoldTheMove(t *testing.T) {
+	for _, tc := range []struct{ name, span, version string }{
+		{"another version", "requests==2.32.2 " + opt('8'), "2.32.3"},
+		{"another hash", "requests==2.32.3 " + opt('9'), "2.32.3"},
+		{"two pins", "requests==2.32.3 " + opt('8') + "\nurllib3==2.2.3", "2.32.3"},
+		{"no pin", "# requests==2.32.3", "2.32.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if readsBack(tc.span, "requests", tc.version, []string{hx('8')}) == "" {
+				t.Errorf("readsBack accepted %q", tc.span)
+			}
+		})
+	}
+	if reason := readsBack("requests==2.32.3 "+opt('8'), "requests", "2.32.3", []string{hx('8')}); reason != "" {
+		t.Errorf("readsBack refused the move it holds: %s", reason)
+	}
+}
+
+// FuzzRewrite moves every pin a file holds: the rewrite refuses, or gives
+// text the parser reads back with the new versions, every line outside the
+// moved pins unchanged.
+func FuzzRewrite(f *testing.F) {
+	for _, seed := range []string{
+		"requests==2.31.0\n",
+		"\xef\xbb\xbfa==1\r\nb==2 \\\r\n  " + opt('3') + "\r\n",
+		"Requests[socks]==2.31.0 ; python_version >= \"3.8\" \\\n    " + opt('3') + " \\\n    " + opt('4') + "  # c\n",
+		"-c c.txt\na \\\n  == 1.0 \\\n  " + opt('3') + "  # c\n",
+		"a==1 \\  # c\nb==2\n",
+	} {
+		f.Add([]byte(seed), "2.0.1", uint8(2))
+	}
+	f.Fuzz(func(t *testing.T, data []byte, to string, n uint8) {
+		files := []File{{Name: "r.txt", Data: data}, {Name: "c.txt", Data: []byte("")}}
+		set, probs := ParseFiles(files)
+		if len(probs) > 0 {
+			if _, err := Rewrite(files, map[string]Move{"a": {Version: "1"}}); err == nil {
+				t.Fatalf("Rewrite accepted a file the parser refuses: %v", probs[0])
+			}
+			return
+		}
+		moves := map[string]Move{}
+		hashes := make([]string, int(n)%4)
+		for i := range hashes {
+			hashes[i] = fmt.Sprintf("%064x", i+1)
+		}
+		for _, p := range set.Requirements {
+			moves[p.Key] = Move{Version: to, Hashes: hashes}
+		}
+		out, err := Rewrite(files, moves)
+		if err != nil {
+			return
+		}
+		for _, r := range out {
+			after, probs := ParseFiles([]File{{Name: r.Name, Data: r.Text}, {Name: "c.txt", Data: []byte("")}})
+			if len(probs) > 0 {
+				t.Fatalf("rewritten %q does not parse: %v", r.Text, probs[0])
+			}
+			for _, p := range after.Requirements {
+				if !SameVersion(p.Version, to) && moves[p.Key].Version != "" && p.File == r.Name {
+					t.Errorf("%s reads %s, want %s", p.Key, p.Version, to)
+				}
+			}
+			old := splitLines(strings.TrimPrefix(string(data), byteOrderMark))
+			got := splitLines(strings.TrimPrefix(string(r.Text), byteOrderMark))
+			i, j := 0, 0
+			for _, c := range r.Changes {
+				for ; i < c.Line-1; i, j = i+1, j+1 {
+					if old[i] != got[j] {
+						t.Fatalf("line %d changed outside the moved pins: %q to %q", i+1, old[i], got[j])
+					}
+				}
+				i, j = i+len(c.Before), j+len(c.After)
+			}
+			if !slices.Equal(old[i:], got[j:]) {
+				t.Fatalf("lines after the last moved pin changed: %q to %q", old[i:], got[j:])
+			}
+		}
+	})
 }

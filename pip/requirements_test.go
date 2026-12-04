@@ -489,3 +489,17 @@ func TestLogicalLinesGiveEachLineItsPhysicalSpan(t *testing.T) {
 		t.Fatalf("spans = %+v\nwant %+v", got, want)
 	}
 }
+
+func TestParseFilesReadsABackslashBeforeACommentAsPipDoes(t *testing.T) {
+	for _, tc := range []struct{ name, data string }{
+		{"joins no line after a backslash followed by a comment", "a==1 \\  # c\nb==2\n"},
+		{"joins no line after a backslash followed by spaces", "a==1 \\  \nb==2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, probs := ParseFiles(one(tc.data))
+			if len(probs) != 1 || probs[0].Line != 1 {
+				t.Fatalf("problems = %+v, want one on line 1", probs)
+			}
+		})
+	}
+}

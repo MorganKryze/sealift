@@ -418,8 +418,13 @@ func logicalLines(lines []string) []logicalLine {
 				part = commentRE.ReplaceAllString(part, "")
 			}
 			part = strings.TrimRight(part, " \t")
-			cont := strings.HasSuffix(part, `\`) && i+1 < len(lines)
-			part = strings.TrimSuffix(part, `\`)
+			// pip continues a line only when its last byte is the backslash:
+			// one followed by spaces or a comment ends the line.
+			joined := strings.HasSuffix(clean, `\`) && strings.HasSuffix(part, `\`)
+			cont := joined && i+1 < len(lines)
+			if joined {
+				part = strings.TrimSuffix(part, `\`)
+			}
 			pieces = append(pieces, part)
 			parts = append(parts, len(part))
 			if !cont {

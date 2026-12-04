@@ -8,8 +8,9 @@ import (
 	"unicode"
 )
 
-// maxReleaseHashes bounds the --hash options written for one pin: a release
-// listing more files keeps its pin without hashes.
+// maxReleaseHashes bounds the files of a release, with or without a sha256,
+// whose --hash options a pin gets: a release listing more keeps its pin
+// without hashes.
 const maxReleaseHashes = 300
 
 const hashOption = "--hash=sha256:"
@@ -37,7 +38,7 @@ type HashState string
 const (
 	HashesRewritten HashState = "rewritten"
 	HashesPartial   HashState = "partial" // some file of the release had no sha256
-	HashesDropped   HashState = "dropped" // no file had one, or the release lists over 300
+	HashesDropped   HashState = "dropped" // no file had one, or the release lists over 300 files
 )
 
 // Change is one moved pin in a rewritten file.
@@ -89,6 +90,9 @@ func checkMoves(moves map[string]Move) (map[string]Move, error) {
 	checked := make(map[string]Move, len(moves))
 	for _, key := range slices.Sorted(maps.Keys(moves)) {
 		m := moves[key]
+		if key == "" || !ValidName(key) || Normalize(key) != key {
+			return nil, fmt.Errorf("move of %q: the key is not a normalized project name", cleanText(key))
+		}
 		if !IsExactVersion(m.Version) {
 			return nil, fmt.Errorf("move of %s: %q is not an exact version", cleanText(key), cleanText(m.Version))
 		}
@@ -305,7 +309,7 @@ func (s pinSpan) plan(pin Pin, m Move) (Change, []edit, error) {
 	}
 	first, last := opts[0], opts[len(opts)-1]
 	before := len(strings.TrimRightFunc(text[:first[0]], unicode.IsSpace))
-	if len(m.Hashes) == 0 || len(m.Hashes) > maxReleaseHashes {
+	if len(m.Hashes) == 0 || len(m.Hashes)+m.Missing > maxReleaseHashes {
 		c.Hashes = HashesDropped
 		return c, append(edits, edit{from: s.past(before), to: s.past(last[1])}), nil
 	}
