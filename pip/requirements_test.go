@@ -3,6 +3,7 @@ package pip
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -499,6 +500,32 @@ func TestParseFilesReadsABackslashBeforeACommentAsPipDoes(t *testing.T) {
 			_, probs := ParseFiles(one(tc.data))
 			if len(probs) != 1 || probs[0].Line != 1 {
 				t.Fatalf("problems = %+v, want one on line 1", probs)
+			}
+		})
+	}
+}
+
+func TestParseFilesJoinsALineWhoseCommentEndsInABackslash(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       []string
+	}{
+		{"folds the next line into the comment", "a==1  # c \\\nb==2\nc==3\n", []string{"a==1 line 1", "c==3 line 3"}},
+		{"folds every continued line into the comment", "a==1 # c \\\nb==2 \\\nd==4\ne==5\n", []string{"a==1 line 1", "e==5 line 4"}},
+		{"joins no line after a whole-line comment", "# c \\\nb==2\n", []string{"b==2 line 2"}},
+		{"ends the fold on a whole-line comment", "a==1 # c \\\n  # d\nb==2\n", []string{"a==1 line 1", "b==2 line 3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, probs := ParseFiles(one(tc.data))
+			if len(probs) != 0 {
+				t.Fatalf("problems = %+v", probs)
+			}
+			var got []string
+			for _, p := range s.Requirements {
+				got = append(got, fmt.Sprintf("%s==%s line %d", p.Key, p.Version, p.Line))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("pins = %v, want %v", got, tc.want)
 			}
 		})
 	}

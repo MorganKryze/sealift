@@ -410,21 +410,29 @@ func logicalLines(lines []string) []logicalLine {
 	for i := 0; i < len(lines); i++ {
 		l := logicalLine{first: i}
 		pieces = pieces[:0]
+		folded := false // a comment ended an earlier physical line of this one
 		for ; i < len(lines); i++ {
 			clean := strings.ReplaceAll(strings.TrimSuffix(lines[i], "\n"), "\r", "")
 			l.raw += len(clean)
-			part := clean
+			part, commented := clean, false
 			if strings.IndexByte(part, '#') >= 0 {
 				part = commentRE.ReplaceAllString(part, "")
+				commented = len(part) < len(clean)
 			}
 			part = strings.TrimRight(part, " \t")
-			// pip continues a line only when its last byte is the backslash:
-			// one followed by spaces or a comment ends the line.
-			joined := strings.HasSuffix(clean, `\`) && strings.HasSuffix(part, `\`)
+			// pip joins every physical line whose last byte is the
+			// backslash, unless the whole line is a comment, and only then
+			// drops comments: one followed by spaces or a comment ends the
+			// line, and a comment that ends in one takes the next line in.
+			joined := strings.HasSuffix(clean, `\`) && !strings.HasPrefix(strings.TrimLeft(clean, " \t"), "#")
 			cont := joined && i+1 < len(lines)
-			if joined {
+			switch {
+			case folded:
+				part = ""
+			case joined && !commented:
 				part = strings.TrimSuffix(part, `\`)
 			}
+			folded = folded || commented
 			pieces = append(pieces, part)
 			parts = append(parts, len(part))
 			if !cont {
