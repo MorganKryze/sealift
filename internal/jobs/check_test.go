@@ -303,3 +303,52 @@ func TestCheckNamesAPipReasonThatCoversNothing(t *testing.T) {
 		t.Errorf("QueueExport = %v, want %q", err, check.ReasonProblems[0])
 	}
 }
+
+// expressUpdate is an npm update of express 4.17.1 that asks no reason
+// of its own.
+func expressUpdate() Result {
+	return Result{Dependencies: []DependencyResult{{Name: "express", Current: "4.17.1", Candidates: []Candidate{{Version: "4.20.0"}}}}}
+}
+
+// analysisWith stores r as a done npm analysis, with each of files at its
+// path under the analysis directory.
+func analysisWith(t *testing.T, r Result, files map[string]string) (*Service, store.Project, string) {
+	t.Helper()
+	svc, p, id := doneNpmAnalysis(t, r)
+	for name, body := range files {
+		path := filepath.Join(p.Dir, "analyses", id, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return svc, p, id
+}
+
+// assertQueueRefuses checks that the export refuses req with want among
+// its problems.
+func assertQueueRefuses(t *testing.T, svc *Service, projectID, analysisID string, req ExportRequest, want string) {
+	t.Helper()
+	_, err := svc.QueueExport(projectID, analysisID, req)
+	var invalid *ErrInvalidReasons
+	if !errors.As(err, &invalid) || !slices.Contains(invalid.Problems, want) {
+		t.Errorf("QueueExport = %v, want the problem %q", err, want)
+	}
+}
+
+func TestCheckAndExportRefuseAListedPackageWhenTheAnalysisRecordsNoSignal(t *testing.T) {
+	r := expressUpdate()
+	r.Malicious = []Malicious{{Name: "evil", Version: "1.0.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z"}}
+	svc, p, id := analysisWith(t, r, map[string]string{
+		"candidates/express@4.20.0/pnpm-lock.yaml": lockfileOf([]string{"express@4.20.0", "evil@1.0.0"}),
+	})
+	req := ExportRequest{Selection: map[string][]string{"express": {"4.20.0"}}}
+	want := "OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it"
+	check, err := svc.CheckExport(p.ID, id, req)
+	if err != nil || !slices.Equal(check.Refusals, []string{want}) || check.Ready() {
+		t.Errorf("CheckExport = %+v, %v, want the refusal %q", check, err, want)
+	}
+	assertQueueRefuses(t, svc, p.ID, id, req, want)
+}
