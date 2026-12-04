@@ -149,12 +149,12 @@ The other four inform:
 
 ## Supply-chain signals
 
-A supply-chain signal is a fact about a package entering the project that says who published it or what it runs, whatever its CVEs. The analysis reads them once, for every package the archive would ship that the last sealed crossing did not hold at that version.
+A supply-chain signal is a fact about a package entering the project that says who published it or what it runs, whatever its CVEs. The analysis reads them once. An npm analysis reads them for every package a candidate's tree holds that the project's own resolve does not. A pip analysis reads them for every package of the set, with a wheel, that the last sealed crossing did not hold at that version.
 
 | Signal | Meaning | Source |
 | --- | --- | --- |
 | `new-publisher` | An account that published no earlier version published this one. On pip, an account gained a role on the project | The registry's packument, or the index's project roles |
-| `provenance-gone` | The earlier version carried a provenance attestation; this one carries none | The registry's attestation address |
+| `provenance-gone` | The earlier version carried a provenance attestation and this one carries none, or both carry one and their provenance names another repository | The registry's attestation address |
 | `look-alike` | Its name is close to a popular package's name, or equals a name the project already holds once `-`, `.` and `_` are ignored | A popular-names list, dated by its version, or the project |
 | `new-package` | Its first version is less than 30 days old, or it has fewer than 3 versions, by default; `review.newPackage` in the policy sets both | The registry or index |
 | `install-script` | It runs an install script the earlier version did not | The registry's packument |
@@ -163,7 +163,7 @@ The analysis and the signed review list the packages with a signal by their numb
 
 A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. Keep, offered on a direct dependency, holds the version the project already has, as Leave out does, and asks no reason.
 
-A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The analysis asks OSV about every package a tree holds, the project's own tree included, so a version the project already held and OSV listed since blocks each candidate that keeps it, and the check refuses a selection that ships it, naming the project's tree. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
+A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The analysis asks OSV about every package a tree holds, the project's own tree included, so a version the project already held and OSV listed since blocks each candidate that keeps it, and the check refuses a selection that ships it and names the project's tree. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
 
 ## The minimum release age
 
@@ -207,7 +207,7 @@ sealift 0.7.0 proposed 5.1.0 here, a major jump. `review.proposeOtherMajors: tru
 
 ## After the choice
 
-Step 9 of the analysis resolves the whole project with every proposed version at once. A peer dependency the proposals leave unmet, and the project as given does not, also counts as a conflict, even though pnpm only warns about it. When they conflict, the analysis still finishes: the review shows the warning above the summary, and the log holds pnpm's output. Each proposal stays selectable. The export packs each selected version as the analysis resolved it, on its own, so it does not catch the conflict either: the install on the air-gapped side does. The members of a family are no exception: the export does not resolve their jumps together. When the log shows one, choose another version for one of the conflicting dependencies, or keep its current one.
+Step 10 of the analysis resolves the whole project with every proposed version at once. A peer dependency the proposals leave unmet, and the project as given does not, also counts as a conflict, even though pnpm only warns about it. When they conflict, the analysis still finishes: the review shows the warning above the summary, and the log holds pnpm's output. Each proposal stays selectable. The export packs each selected version as the analysis resolved it, on its own, so it does not catch the conflict either: the install on the air-gapped side does. The members of a family are no exception: the export does not resolve their jumps together. When the log shows one, choose another version for one of the conflicting dependencies, or keep its current one.
 
 ## Terms
 
