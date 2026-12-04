@@ -137,7 +137,9 @@ A done analysis that left dependencies out lists them in `result.without`, in th
 
 An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
 
-A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed` or `not-available`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
+A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed`, `not-available` or `refused`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
+
+A lookup also answers `signals`, the signals read on the version taken in the shape an analysis records ([Supply-chain signals](#supply-chain-signals)), and `checkedAt`, the UTC instant OSV and the registry were read. Both are absent when a source did not answer or left a fact unread, and `signals` is absent for a refused version. The state `refused` comes with `refused`. Its `kind` is `malicious`, with `entries`, at most 3 OSV entries naming the version, or `no-wheel`, with the target's `python` and `platform`. A `no-wheel` refusal adds `alternative` when the index holds a `<name>-binary` package at that version with a wheel for the target.
 
 Both contracts, `api/openapi.yaml` and `api/import.yaml`, stay at version `1`: adds changed them only by addition, so the 0.8.0 web and clients keep working.
 
@@ -188,6 +190,18 @@ A done npm update or add carries three more fields in `result`, and a done pip a
 | `signals` | Each entering package with a signal, worst first: `name`, `version`, `direct`, `path` (from a direct dependency to its parent), `published`, `dates` (earlier versions' UTC days), `notRead` and `signals`. Each signal has `kind` (`new-publisher`, `provenance-gone`, `look-alike`, `new-package` or `install-script`), `seen` (UTC day), `source` (`kind`, `host`, `list`, `project`, `crossing`) and `facts`, the kind's raw facts. Absent when none was found or the signals were not read. |
 | `malicious` | The OSV malicious-packages entries that name an entering version: `name`, `version`, `id`, `published`, `modified` and `summary`. Withdrawn entries are left out. |
 | `signalsChecked` | When and against what the signals were read: `day`, `registry`, `osv`, `lists` and `count`, the signalled packages found past the ones `signals` keeps (at most 10,000 within 16 MiB). `count` is absent when `signals` holds them all. |
+
+Each kind sets its own `facts`, and leaves the others absent:
+
+| Kind | `facts` |
+| --- | --- |
+| `new-publisher` | npm: `publisher`, `published`, `earlier`, the newest 20 runs of earlier versions by one publisher (`from`, `to`, `count`, `firstDate`, `lastDate`, `publisher`, `repository`, `workflow`), and `earlierCount`, the number of runs. pip: `roles` and `recorded`. |
+| `provenance-gone` | `attested`, `repository` and `before`, the earlier version's attestation: `version`, `published`, `repository`, `workflow`, `ref`, `builtBy`, `statement` (the sha256 of its statement) and `logIndex`. |
+| `look-alike` | `like`, the name it resembles, with `rule` when the names match once `-`, `.` and `_` are ignored, or `edits`, the distance between them. A popular name adds its `rank` on npm's list, or its `downloads` over `period` on PyPI's. |
+| `new-package` | `created`, the first version's date, and `versions`, the number published. |
+| `install-script` | `script`, its `command` cut to 200 characters, and `previous`, the version compared. |
+
+A signal's `notRead` names the facts it could not read, such as the earlier version's attestation.
 
 A pip package also carries `roles`, the accounts with a role on its project (`role`, `user`). A package the last sealed crossing held at its version, or whose roles the index did not serve, carries the roles that crossing recorded; a pip New publisher's `facts.recorded` names them, and `facts.notRead` says when this analysis read none. An analysis written before sealift read signals has none of these fields.
 
@@ -337,10 +351,10 @@ A done pip export signs the reasons into the `review` of `manifest.json`. [Archi
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `ephemeral` and `idleMinutes`. |
+| `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `signals`, `ephemeral` and `idleMinutes`. |
 | `GET /api/instance/logo` | The logo the policy file names, as read at start, with its type. 404 when the policy names none. |
 
-`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
+`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `review.newPackage` says when an entering package counts as new: its first version is younger than `days`, or it has fewer than `versions` published, and 0 turns that half off. `signals` says what the signals are read against: `lists`, each popular-name list in the binary with its `ecosystem`, `date`, `period` and `sha256`, and `osv`, the host OSV is asked at. An instance older than the signals has neither. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
 
 <!-- run -->
 <!-- expect: "ready":true -->
