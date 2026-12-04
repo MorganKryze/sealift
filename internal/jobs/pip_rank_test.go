@@ -39,15 +39,15 @@ func aloneOf(in runner.CompileInput) (name, version string, ok bool) {
 	return pip.Normalize(name), strings.TrimSpace(version), ok
 }
 
-// rankScenario builds an update of four pins: requests with --hash, a
-// urllib3 constraint, a date-like certifi and django, each with newer
-// releases; numpy is pinned for Windows only. extra adds releases.
+// rankScenario builds an update of four pins: requests with an extra and
+// --hash, a urllib3 constraint, a date-like certifi and django, each with
+// newer releases; numpy is pinned for Windows only. extra adds releases.
 func rankScenario(t *testing.T, extra func(ix *piptest.Index)) (*PipAnalysis, *store.Store, *fakeUv) {
 	t.Helper()
 	probe := piptest.NewIndex(t)
 	reqHash := probe.Add(piptest.Dist{Name: "requests", Version: "2.31.0", Tag: "py3-none-any", Uploaded: released}).Sha256
 	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget,
-		reqFile("requirements.txt", "-c constraints.txt\nrequests==2.31.0 --hash=sha256:"+reqHash+"\ncertifi==2023.7.22\ndjango==4.2.8\nnumpy==1.26.4 ; sys_platform == \"win32\"\n"),
+		reqFile("requirements.txt", "-c constraints.txt\nrequests[socks]==2.31.0 --hash=sha256:"+reqHash+"\ncertifi==2023.7.22\ndjango==4.2.8\nnumpy==1.26.4 ; sys_platform == \"win32\"\n"),
 		reqFile("constraints.txt", "urllib3==1.26.18\n"))
 	a.Settings.MinReleaseAgeDays = 7
 	main := resolved("certifi", "2023.7.22", "django", "4.2.8", "requests", "2.31.0", "urllib3", "1.26.18")
@@ -287,6 +287,26 @@ func TestPipRanking(t *testing.T) {
 		}
 		if n == 0 {
 			t.Error("no candidate was resolved alone")
+		}
+	})
+	t.Run("resolves a candidate alone with its extras kept", func(t *testing.T) {
+		n := 0
+		for _, in := range uv.Calls() {
+			name, version, ok := aloneOf(in)
+			if !ok {
+				continue
+			}
+			want := name + "==" + version
+			if name == "requests" {
+				n++
+				want = "requests[socks]==" + version
+			}
+			if got := strings.TrimSpace(string(in.Requirements)); got != want {
+				t.Errorf("requirements.in = %q, want %q", got, want)
+			}
+		}
+		if n == 0 {
+			t.Error("requests was never resolved alone")
 		}
 	})
 }
