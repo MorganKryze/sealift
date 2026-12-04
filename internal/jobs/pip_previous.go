@@ -2,9 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -107,48 +105,7 @@ func sealedResult(s *store.Store, c *PipPreviousCrossing) (PipResult, error) {
 	return result, nil
 }
 
-// calendarSegment is the first release segment from which a version reads
-// as a date, such as 2023.11.17, whose first segment moves every year.
-const calendarSegment = 1000
-
-// pipMajorJump reports whether going from one exact version to another
-// changes the epoch or the first release segment, unless either segment
-// is calendarSegment or more. Python makes no semver promise; the first
-// segment is what PEP 440 users read as the major.
-func pipMajorJump(from, to string) bool {
-	fromEpoch, fromMajor, err := majorOf(from)
-	if err != nil {
-		return false
-	}
-	toEpoch, toMajor, err := majorOf(to)
-	if err != nil {
-		return false
-	}
-	if fromEpoch != toEpoch {
-		return true
-	}
-	if fromMajor >= calendarSegment || toMajor >= calendarSegment {
-		return false
-	}
-	return fromMajor != toMajor
-}
-
-// majorOf reads the epoch and the first release segment of a version.
-func majorOf(v string) (epoch, major uint64, err error) {
-	v = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
-	if e, rest, ok := strings.Cut(v, "!"); ok {
-		if epoch, err = strconv.ParseUint(e, 10, 64); err != nil {
-			return 0, 0, err
-		}
-		v = rest
-	}
-	end := strings.IndexFunc(v, func(r rune) bool { return r < '0' || r > '9' })
-	if end < 0 {
-		end = len(v)
-	}
-	if end == 0 {
-		return 0, 0, errors.New("no release segment")
-	}
-	major, err = strconv.ParseUint(v[:end], 10, 64)
-	return epoch, major, err
-}
+// pipMajorJump reports whether going from one version to another leaves
+// its line, as pip.SameLine reads a line. Python makes no semver promise;
+// the first segment is what PEP 440 users read as the major.
+func pipMajorJump(from, to string) bool { return !pip.SameLine(from, to) }

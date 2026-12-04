@@ -73,6 +73,9 @@ type PipResult struct {
 	Signals        []Signalled     `json:"signals,omitempty"`
 	Malicious      []Malicious     `json:"malicious,omitempty"`
 	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+	// Pins holds each ranked pin with its newer releases and the proposal;
+	// absent for an add, and before sealift ranked pip pins.
+	Pins []PipPin `json:"pins,omitempty"`
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -280,6 +283,9 @@ func (r *pipRun) resolveAndScan() error {
 		return err
 	}
 	if err := r.stepScan(); err != nil {
+		return err
+	}
+	if err := r.stepCandidates(); err != nil {
 		return err
 	}
 	return r.stepReadSignals()
