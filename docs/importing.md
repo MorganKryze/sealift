@@ -212,7 +212,7 @@ The report names the importer once and no one else. It dates no reason.
 | Refused | A red band, `Refused` and `0 packages published`. `Not read` once for the figures, the cause on the check that failed, `not checked` on the checks not reached, and the received sha256 with **Compare** when the attempt measured it |
 | Queued or running | A neutral band with the packages in Nexus so far. The page reads the import again every 5 seconds while the state lasts |
 | No signed review | `Not carried by this archive` for an archive sealed before 0.8.0, `Not recorded by this import` otherwise, once, with no figure in its place |
-| Recorded by 0.8.0 | The figures, and `Not recorded by this import` in place of the CVEs left, the jumps and the changes |
+| Recorded by 0.8.0 | The figures with `Not recorded` under `Signals`, and `Not recorded by this import` in place of the CVEs left, the jumps and the changes. A kept review that can no longer be read shows the same |
 | Review kept out | `The signed review could not be read` and the problem the import recorded, which names the field and repeats no value |
 | A check of 0.4.0 or earlier | `not recorded`, never passed |
 

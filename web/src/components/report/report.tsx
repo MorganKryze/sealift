@@ -55,8 +55,11 @@ function Section({ title, children, aside }: { title: string; children: ReactNod
   )
 }
 
-/** The known CVEs before and after, in total and by severity, and the packages the major jumps move: one table, a column per severity. */
-function Figures({ figures, signals }: { figures: NonNullable<ImportReport["review"]["figures"]>; signals: { checked: boolean; count: number; unread: number } }) {
+/**
+ * The known CVEs before and after, in total and by severity, the packages the major jumps move, and the signals: one table, a
+ * column per severity. The figures carry no count of signals, so without the signed review Signals reads Not recorded.
+ */
+function Figures({ figures, signals }: { figures: NonNullable<ImportReport["review"]["figures"]>; signals?: { checked: boolean; count: number; unread: number } }) {
   const after = figures.cvesAfter
   const unknown = (figures.cvesBefore[4] ?? 0) > 0 || (after?.[4] ?? 0) > 0
   const shown = SEVERITIES.filter((s) => s !== "unknown" || unknown)
@@ -120,7 +123,7 @@ function Figures({ figures, signals }: { figures: NonNullable<ImportReport["revi
             })}
             <td className={cn(td, "border-l border-rule text-[19px] font-semibold tabular-nums", figures.jumps > 0 ? "text-info" : "text-ink")}>{COUNT.format(figures.jumps)}</td>
             <td data-signals-figure className={cn(td, "border-l border-rule text-[19px] font-semibold tabular-nums")}>
-              <SignalsFigure {...signals} />
+              {signals ? <SignalsFigure {...signals} /> : <span className="text-[13px] font-normal text-muted">Not recorded</span>}
             </td>
           </tr>
         </tbody>
@@ -218,7 +221,7 @@ export function Report({ report, viewer }: { report: ImportReport; viewer?: stri
       <Section title="Result">
         <div className="overflow-hidden rounded-xl border border-rule-2 bg-bg">
           <ResultBand report={report} viewer={viewer} />
-          {figures ? <Figures figures={figures} signals={{ checked: Boolean(signed?.signalsChecked), count, unread }} /> : null}
+          {figures ? <Figures figures={figures} signals={signed ? { checked: Boolean(signed.signalsChecked), count, unread } : undefined} /> : null}
           <ReviewAbsent review={report.review} />
         </div>
         {report.missing.length > 0 ? <MissingPackages missing={report.missing} ecosystem={report.ecosystem} /> : null}

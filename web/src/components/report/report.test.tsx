@@ -663,6 +663,14 @@ describe("signals in the report", () => {
     expect(screen.queryByRole("region", { name: /signals? in/ })).toBeNull()
   })
 
+  it("says Not recorded under Signals when the record holds the figures alone", () => {
+    const figures = report().review.figures
+    render(<Report report={report({ sealedBy: "0.12.0", importedBy: "0.12.0", review: { state: "figures", figures } })} />)
+    expect(text(signalsFigure())).toBe("Not recorded")
+    expect(screen.queryByText(/sealed before signals/)).toBeNull()
+    expect(screen.getAllByText("Not recorded by this import")).toHaveLength(1)
+  })
+
   it("shows 0 for a checked archive with no signal", () => {
     render(<Report report={withSignals({})} />)
     expect(text(signalsFigure())).toBe("0")
