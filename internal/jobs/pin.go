@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -183,6 +184,34 @@ func askingRanges(name string, in pinInput) ([]*semver.Constraints, string) {
 	return out, ""
 }
 
+// pinsHold words why a pin no longer fits the trees in read, or "": the
+// trees still ask for each pinned name, never at a root, and every range
+// that asks for it accepts the pinned version.
+func pinsHold(pins []PinChoice, in pinInput) string {
+	for _, p := range pins {
+		var cause string
+		if in.rooted[p.Name] {
+			cause = "a resolved tree names " + p.Name + " as a direct dependency"
+		} else {
+			var ranges []*semver.Constraints
+			ranges, cause = askingRanges(p.Name, in)
+			to, err := semver.StrictNewVersion(p.To)
+			if err != nil {
+				cause = "sealift cannot read the pinned version"
+			}
+			for i, c := range ranges {
+				if cause == "" && !c.Check(to) {
+					cause = fmt.Sprintf("%s asks for %s with a range %s does not meet", in.askers[p.Name][i], p.Name, p.To)
+				}
+			}
+		}
+		if cause != "" {
+			return fmt.Sprintf("the pin of %s at %s no longer holds: %s; start an update", p.Name, p.To, cause)
+		}
+	}
+	return ""
+}
+
 // fixedAbove is the ids of the CVEs held carries that no fix at or below
 // pin closes, sorted.
 func fixedAbove(r Result, name, held string, pin *semver.Version) []string {
@@ -239,6 +268,11 @@ func (r *run) pinFacts(ctx context.Context, signalled []Signalled, outcomes []ca
 		if !s.Direct && len(s.Path) > 0 {
 			hidden[s.Name] = true
 		}
+	}
+	// A pin is read again in the new trees: they must still ask for it,
+	// with ranges its version meets.
+	for _, p := range r.a.Pins {
+		hidden[p.Name] = true
 	}
 	if len(hidden) == 0 {
 		return in
@@ -421,7 +455,27 @@ func (s *Service) pinsFor(project store.Project, retry string, req []PinRequest)
 			return nil, fmt.Errorf("%w: the project names %s itself, and a pin holds a hidden dependency only", ErrPin, p.Name)
 		}
 	}
+	// The offers and each pin's From come from the trees of the files the
+	// retried analysis read.
+	if !filesRead(project, info.ID) {
+		return nil, fmt.Errorf("%w: the project's files changed since analysis %s, whose pins hold for its files alone; start an update", ErrPin, info.ID)
+	}
 	return list, nil
+}
+
+// filesRead reports whether project's stored package.json is the one the
+// analysis id read.
+func filesRead(project store.Project, id string) bool {
+	stored := filepath.Join(project.Dir, "package.json")
+	if read, err := readAllRegular(filepath.Join(project.Dir, "analyses", id, "package.json")); err == nil {
+		now, err := readAllRegular(stored)
+		return err == nil && bytes.Equal(read, now)
+	}
+	// An analysis stopped before it read the files keeps no copy: it would
+	// have read the file stored when it was queued.
+	created, err := store.JobCreatedAt(id)
+	fi, serr := os.Stat(stored)
+	return err == nil && serr == nil && !fi.ModTime().After(created)
 }
 
 // namedBy is the names project's package.json lists, of every kind.

@@ -3866,7 +3866,12 @@ const pinOfferRanking = `{"target":{"os":"linux","cpu":"x64","libc":"glibc","nod
 func TestQueuesAnAnalysisWithPins(t *testing.T) {
 	srv, h := newTestServer(t)
 	p := newWithoutProject(t, h)
-	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking})
+	// An analysis keeps a copy of the package.json it read.
+	read, err := os.ReadFile(filepath.Join(p.Dir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking, "package.json": string(read)})
 	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.1.0","reason":"The earlier maintainer's line."}]}`)
 	if status != http.StatusAccepted {
 		t.Fatalf("status = %d (%v), want 202", status, body)

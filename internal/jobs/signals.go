@@ -352,6 +352,9 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	r.result.Signals, checked.Count = keepSignalled(all)
 	if r.a.Add == nil {
 		r.pin = r.pinFacts(ctx, r.result.Signals, outcomes, byName, parallel)
+		if cause := pinsHold(r.a.Pins, r.pin); cause != "" {
+			return errors.New(cause)
+		}
 	}
 	r.result.SignalsChecked = checked
 	return nil

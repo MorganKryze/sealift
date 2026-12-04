@@ -172,7 +172,7 @@ func writeRanking(t *testing.T, f missingFixture, id string, extra ...string) {
 	if err := os.MkdirAll(dir, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinRanking}
+	files := map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinRanking, "package.json": missingProject}
 	for i := 0; i+1 < len(extra); i += 2 {
 		files[extra[i]] = extra[i+1]
 	}
@@ -385,5 +385,81 @@ func TestPinRefusesPinsThatNameNoAnalysisToRetry(t *testing.T) {
 	}
 	if after := f.analyses(t); !slices.Equal(after, before) {
 		t.Errorf("analyses = %v, want %v: nothing queued", after, before)
+	}
+}
+
+func TestPinRefusesToCarryPinsOntoFilesThatChangedSinceTheRetriedAnalysis(t *testing.T) {
+	f := pinFixture(t)
+	writeRanking(t, f, "20261201T130000Z", "pins.json", `[{"name":"tiny","from":"1.3.0","to":"1.1.0","path":["react","parent"],"reason":"Held."}]`,
+		"package.json", `{"name":"shop","dependencies":{"xlsx":"0.20.2","react":"18.2.0","lodash":"4.17.21","zod":"3.23.8","dayjs":"1.11.13"}}`)
+	before := f.analyses(t)
+	want := "the project's files changed since analysis 20261201T130000Z, whose pins hold for its files alone; start an update"
+	if _, err := f.svc.RetryAnalysis(f.project.ID, "20261201T130000Z"); !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("RetryAnalysis = %v, want %q", err, want)
+	}
+	if after := f.analyses(t); !slices.Equal(after, before) {
+		t.Errorf("analyses = %v, want %v: nothing queued", after, before)
+	}
+}
+
+func TestPinFailsAnAnalysisWhoseNewTreesAskForThePinnedPackageWithAnotherRange(t *testing.T) {
+	reg := newSignalRegistry(t,
+		`{"name":"tiny","versions":{"1.0.0":{"version":"1.0.0","_npmUser":{"name":"alice"}},"1.1.0":{"version":"1.1.0","_npmUser":{"name":"alice"}}},"time":{"1.0.0":"2025-01-10T00:00:00Z","1.1.0":"2025-06-10T00:00:00Z"}}`,
+		`{"name":"parent","versions":{"1.0.0":{"version":"1.0.0","dependencies":{"tiny":"^1.0.0"},"_npmUser":{"name":"alice"}},"2.0.0":{"version":"2.0.0","dependencies":{"tiny":"^2.0.0"},"_npmUser":{"name":"alice"}}},"time":{"1.0.0":"2025-01-10T00:00:00Z","2.0.0":"2025-07-10T00:00:00Z"}}`)
+	r, project := signalRun(reg, noOSV(t), "parent@1.0.0", "tiny@1.0.0")
+	r.a.Dir = t.TempDir()
+	r.a.Pins = []PinChoice{{Name: "tiny", From: "1.3.0", To: "1.1.0", Reason: "Held."}}
+	lock := "lockfileVersion: '9.0'\nsnapshots:\n  parent@2.0.0:\n    dependencies:\n      tiny: 1.1.0\n  tiny@1.1.0: {}\n"
+	outcomes := []candidateOutcome{{pkgs: lockPkgs("parent@2.0.0", "tiny@1.1.0"), lock: []byte(lock)}}
+	err := r.stepReadSignals(project, outcomes)
+	want := "the pin of tiny at 1.1.0 no longer holds: parent@2.0.0 asks for tiny with a range 1.1.0 does not meet; start an update"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stepReadSignals = %v, want %q", err, want)
+	}
+}
+
+func TestPinHoldsWordsWhyACarriedPinNoLongerFits(t *testing.T) {
+	pins := []PinChoice{{Name: "tiny", From: "1.3.0", To: "1.1.0"}}
+	if cause := pinsHold(pins, tinyInput("^1.0.0")); cause != "" {
+		t.Errorf("pinsHold = %q, want none when every range accepts 1.1.0", cause)
+	}
+	if cause := pinsHold(pins, tinyInput()); cause != "the pin of tiny at 1.1.0 no longer holds: no package in the resolved trees asks for tiny; start an update" {
+		t.Errorf("pinsHold = %q, want the missing asker named", cause)
+	}
+	in := tinyInput("^1.0.0")
+	in.rooted = map[string]bool{"tiny": true}
+	if cause := pinsHold(pins, in); cause != "the pin of tiny at 1.1.0 no longer holds: a resolved tree names tiny as a direct dependency; start an update" {
+		t.Errorf("pinsHold = %q, want the root named", cause)
+	}
+}
+
+// Cancelled while queued, the analysis read no files and keeps no copy.
+func TestPinRetriesAnAnalysisStoppedBeforeItReadTheFilesWithItsPins(t *testing.T) {
+	f := pinFixture(t)
+	dir := filepath.Join(f.project.Dir, "analyses", "20261201T130000Z")
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"status.json": `{"state":"cancelled"}`, "pins.json": string(mustJSON([]PinChoice{tinyPin}))} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := filepath.Join(f.project.Dir, "package.json")
+	if err := os.Chtimes(stored, time.Time{}, time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	got := submittedPins(t, f)
+	if _, err := f.svc.RetryAnalysis(f.project.ID, "20261201T130000Z"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 || !slices.EqualFunc((*got)[0], []PinChoice{tinyPin}, pinEqual) {
+		t.Errorf("pins at submit = %+v, want the cancelled analysis' pin", *got)
+	}
+	if err := os.Chtimes(stored, time.Time{}, time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RetryAnalysis(f.project.ID, "20261201T130000Z"); !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), "the project's files changed since analysis 20261201T130000Z") {
+		t.Errorf("RetryAnalysis after a newer package.json = %v, want the change named", err)
 	}
 }
