@@ -230,6 +230,11 @@ func TestPipRanking(t *testing.T) {
 			t.Errorf("requests proposed %q, want 2.32.3", requests.Proposed)
 		}
 	})
+	t.Run("lists as fixed only the CVEs a candidate no longer has", func(t *testing.T) {
+		if c := candidateOf(t, django, "4.2.9"); len(c.Fixes) != 0 || !c.Analysed {
+			t.Errorf("4.2.9 = %+v, want analysed and fixing nothing, since it still has CVE-2024-24680", c)
+		}
+	})
 	t.Run("keeps a date-like pin on its line", func(t *testing.T) {
 		if certifi.Proposed != "2024.8.30" || certifi.Jump != "" {
 			t.Errorf("certifi proposed %q, jump %q, want 2024.8.30 and none", certifi.Proposed, certifi.Jump)
