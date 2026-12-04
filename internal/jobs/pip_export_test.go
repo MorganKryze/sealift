@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -128,6 +129,7 @@ func (f pipFixture) newPipExport(t *testing.T) *PipExport {
 		Trivy:    &exportTrivy{cannedTrivy: &cannedTrivy{report: pipTrivyReport()}},
 		Project:  f.project,
 		Settings: f.st.Settings(),
+		OSV:      quietOSV(t),
 		Analysis: f.ref,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
@@ -173,7 +175,7 @@ func (r *stepRecorder) progress() []progressData {
 // download runs package-list then download.
 func (e *PipExport) download(t *testing.T, rec *stepRecorder) ([]pipWheelFile, error) {
 	t.Helper()
-	pkgs, err := e.packageList(rec.emit)
+	pkgs, err := e.packageList(context.Background(), rec.emit)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +194,7 @@ func TestPipExportPackageListReadsTheRecordedSet(t *testing.T) {
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	e := f.newPipExport(t)
 	rec := &stepRecorder{}
-	pkgs, err := e.packageList(rec.emit)
+	pkgs, err := e.packageList(context.Background(), rec.emit)
 	if err != nil {
 		t.Fatalf("packageList: %v", err)
 	}
@@ -246,7 +248,7 @@ func TestPipExportRefusesAPackageWithoutAWheel(t *testing.T) {
 	f.ref.Result.Packages = pkgs
 	e := f.newPipExport(t)
 	rec := &stepRecorder{}
-	_, err := e.packageList(rec.emit)
+	_, err := e.packageList(context.Background(), rec.emit)
 	if err == nil || !strings.Contains(err.Error(), "idna==3.10") || !strings.Contains(err.Error(), "no wheel") {
 		t.Fatalf("packageList = %v, want a refusal naming idna==3.10 and its missing wheel", err)
 	}
@@ -454,7 +456,7 @@ func TestPipExportRefusesASetTheImportWouldRefuse(t *testing.T) {
 			if got := len(f.ref.Result.Packages); got != tc.count {
 				t.Fatalf("the analysis recorded %d packages, want %d", got, tc.count)
 			}
-			_, err := f.newPipExport(t).packageList(noopEmit)
+			_, err := f.newPipExport(t).packageList(context.Background(), noopEmit)
 			if err == nil || !strings.Contains(err.Error(), tc.bound) {
 				t.Fatalf("packageList = %v, want a refusal naming %q", err, tc.bound)
 			}
@@ -874,7 +876,7 @@ func TestPipExportCancelledDownloadIsNotDone(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			rec := &stepRecorder{}
-			pkgs, err := e.packageList(rec.emit)
+			pkgs, err := e.packageList(context.Background(), rec.emit)
 			if err != nil {
 				t.Fatalf("packageList: %v", err)
 			}
@@ -2145,6 +2147,10 @@ func TestPipExportSignsItsReview(t *testing.T) {
 		t.Fatalf("the import keeps no review (%q):\n%s", m.ReviewProblem, manifest)
 	}
 	after := [5]int{0, 1, 0, 0, 0}
+	checked := e.Analysis.Result.SignalsChecked
+	if checked == nil || checked.Day == "" || checked.Registry == "" {
+		t.Fatalf("the analysis recorded no signals check: %+v", checked)
+	}
 	want := archive.Review{
 		Project: f.project.Name,
 		CVEs:    archive.ReviewCVEs{Before: [5]int{}, After: &after},
@@ -2157,6 +2163,15 @@ func TestPipExportSignsItsReview(t *testing.T) {
 		Unchanged: 1,
 		Yanked: []archive.ReviewYanked{
 			{Dependency: "requests", Version: "2.32.3", IndexReason: "Broken release, use 2.32.4", Reason: "The yank concerned a wheel we do not use."},
+		},
+		// The analysis read the signals: the review signs when and where.
+		SignalsChecked: &archive.ReviewSignalsChecked{Day: checked.Day, Registry: checked.Registry, OSV: checked.OSV, Lists: checked.Lists},
+		// The test index serves no roles: each package signs them as
+		// not read, with no reason asked.
+		Signals: []archive.ReviewSignalled{
+			{Name: "certifi", Version: "2024.8.30", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
+			{Name: "idna", Version: "3.10", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
+			{Name: "requests", Version: "2.32.3", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
 		},
 	}
 	if !reflect.DeepEqual(*m.Review, want) {
@@ -2431,5 +2446,42 @@ func TestPipExportRefusesAnAddWhoseArchiveAndReviewDisagree(t *testing.T) {
 	err = e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("anyio", "4.7.0"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
 	if err != nil {
 		t.Errorf("writeManifest = %v, want the add signed: every new wheel signed, every signed one shipped", err)
+	}
+}
+
+func TestPipExportRefusesWhenOSVListsAShippedPackageSinceTheAnalysis(t *testing.T) {
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	e := f.newPipExport(t)
+	e.OSV = &osv.Client{URL: fakeMalware(t, map[string]string{"idna@3.10": "MAL-2026-8"}, nil, nil).URL}
+	err := e.Run(context.Background(), noopEmit)
+	// A pip set ships its pins whole: analysing again alone keeps idna.
+	want := "OSV malicious packages now lists idna 3.10 as MAL-2026-8: change its pin and analyse again"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Run = %v, want %q", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused export left a manifest: %v", err)
+	}
+}
+
+func TestPipExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(down.Close)
+	f := donePipAnalysis(t, piptest.NewIndex(t))
+	for _, tc := range []struct {
+		client *osv.Client
+		next   string
+	}{{&osv.Client{URL: down.URL}, "analyse again"}, {nil, "set SEALIFT_OSV_URL and restart sealift"}} {
+		e := f.newPipExport(t)
+		e.OSV = tc.client
+		err := e.Run(context.Background(), noopEmit)
+		if err == nil || !strings.HasSuffix(err.Error(), tc.next) {
+			t.Fatalf("Run with OSV %v = %v, want a refusal ending on %s", tc.client, err, tc.next)
+		}
+		if _, err := os.Stat(filepath.Join(e.Dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused export left a manifest: %v", err)
+		}
 	}
 }

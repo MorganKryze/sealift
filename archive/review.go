@@ -62,6 +62,17 @@ type Review struct {
 	// registry or index did not hold them, sorted by dependency. A review
 	// that leaves none out keeps the bytes it had before the list.
 	Missing []ReviewMissing `json:"missing,omitempty"`
+	// SignalsChecked says when and against what the supply-chain signals
+	// were read. A review written by 0.11.0 or earlier, or of an analysis
+	// that read none, has none.
+	SignalsChecked *ReviewSignalsChecked `json:"signalsChecked,omitempty"`
+	// Signals are the shipped packages with a supply-chain signal, each
+	// with the facts read and its reason, worst first, then by name and
+	// version. A review with none keeps the bytes it had before the list.
+	Signals []ReviewSignalled `json:"signals,omitempty"`
+	// Pins are the hidden dependencies held to another version than the
+	// resolve would take, each with its reason, sorted by name.
+	Pins []ReviewPin `json:"pins,omitempty"`
 	// Dropped names the optional fields the import read and dropped for
 	// breaking their rule, "review.project" and "review.cveDatabase", so
 	// the caller can log them. It is never written.
@@ -182,6 +193,16 @@ func CheckReason(text string) error {
 	return nil
 }
 
+// CheckSourceProject is the rule a signal source's project name follows
+// at import: at most 214 bytes and 100 characters, printable characters
+// only. The error repeats none of the name.
+func CheckSourceProject(name string) error {
+	if rule := textRule("the project", name, maxProjectBytes, maxProjectRunes); rule != "" {
+		return errors.New(rule)
+	}
+	return nil
+}
+
 // CheckReview reads r as the import of ecosystem e reads a signed review, so
 // a writer can tell before it signs whether the import will keep it out. The
 // error names the field and repeats no value.
@@ -281,6 +302,10 @@ type rawReview struct {
 	Added   []ReviewAdded   `json:"added"`
 	Peers   []ReviewPeer    `json:"peers"`
 	Missing []ReviewMissing `json:"missing"`
+	// SignalsChecked is raw so it is read only when the review carries it.
+	SignalsChecked *ReviewSignalsChecked `json:"signalsChecked"`
+	Signals        []ReviewSignalled     `json:"signals"`
+	Pins           []ReviewPin           `json:"pins"`
 	// Unchanged is a pointer so a negative count is told apart from none.
 	Unchanged *int `json:"unchanged"`
 }
@@ -316,7 +341,7 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 	for _, l := range []struct {
 		name string
 		n    int
-	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}, {"added", len(raw.Added)}, {"peers", len(raw.Peers)}, {"missing", len(raw.Missing)}} {
+	}{{"updates", len(raw.Updates)}, {"kept", len(raw.Kept)}, {"jumps", len(raw.Jumps)}, {"left", len(raw.Left)}, {"yanked", len(raw.Yanked)}, {"added", len(raw.Added)}, {"peers", len(raw.Peers)}, {"missing", len(raw.Missing)}, {"signals", len(raw.Signals)}, {"pins", len(raw.Pins)}} {
 		if l.n > maxReviewEntries {
 			return nil, fmt.Sprintf("review.%s holds more than %d entries", l.name, maxReviewEntries)
 		}
@@ -428,6 +453,24 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 		}
 	}
 	r.Missing = raw.Missing
+	if raw.SignalsChecked != nil {
+		if problem := raw.SignalsChecked.check("review.signalsChecked"); problem != "" {
+			return nil, problem
+		}
+	}
+	r.SignalsChecked = raw.SignalsChecked
+	for i, s := range raw.Signals {
+		if problem := rules.signalled(fmt.Sprintf("review.signals[%d]", i), s); problem != "" {
+			return nil, problem
+		}
+	}
+	r.Signals = raw.Signals
+	for i, p := range raw.Pins {
+		if problem := rules.pin(fmt.Sprintf("review.pins[%d]", i), p); problem != "" {
+			return nil, problem
+		}
+	}
+	r.Pins = raw.Pins
 	return r, ""
 }
 
@@ -537,13 +580,8 @@ func (rules nameRules) missing(at string, m ReviewMissing) string {
 	if problem != "" {
 		return problem
 	}
-	switch {
-	case m.Registry == "":
-		return at + ".registry is missing"
-	case len(m.Registry) > maxRegistryBytes:
-		return fmt.Sprintf("%s.registry is longer than %d bytes", at, maxRegistryBytes)
-	case strings.IndexFunc(m.Registry, func(r rune) bool { return !hostRune(r) }) >= 0:
-		return at + ".registry is not a host name with an optional port"
+	if problem := hostRule(at+".registry", m.Registry); problem != "" {
+		return problem
 	}
 	if rule := reasonRule(m.Reason); rule != "" {
 		return at + ".reason " + rule
@@ -667,4 +705,402 @@ func firstProblem(problems ...string) string {
 		}
 	}
 	return ""
+}
+
+// ReviewSignalsChecked says when and against what the signals were read:
+// the UTC day, the registry or index host, OSV's host and each popular
+// list's version.
+type ReviewSignalsChecked struct {
+	Day      string   `json:"day"`
+	Registry string   `json:"registry"`
+	OSV      string   `json:"osv"`
+	Lists    []string `json:"lists,omitempty"`
+}
+
+// ReviewSignalled is a shipped package with its signals, the facts of it
+// that were not read, and the reason given for carrying it. Path runs
+// from a direct dependency to the package's parent; a direct dependency
+// has none. A package with no signal holds what was not read and no
+// reason: none is asked for it.
+type ReviewSignalled struct {
+	Name    string         `json:"name"`
+	Version string         `json:"version"`
+	Path    []string       `json:"path,omitempty"`
+	Signals []ReviewSignal `json:"signals"`
+	NotRead []string       `json:"notRead,omitempty"`
+	Reason  string         `json:"reason"`
+}
+
+// ReviewSignal is one signal: its kind, the UTC day it was seen, where its
+// facts were read and the facts as read.
+type ReviewSignal struct {
+	Kind   string       `json:"kind"`
+	Seen   string       `json:"seen"`
+	Source ReviewSource `json:"source"`
+	Facts  ReviewFacts  `json:"facts"`
+}
+
+// ReviewSource is where a signal's facts were read: a registry or index
+// host, a popular list's version, or a project and its last crossing.
+type ReviewSource struct {
+	Kind     string `json:"kind"`
+	Host     string `json:"host,omitempty"`
+	List     string `json:"list,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Crossing string `json:"crossing,omitempty"`
+}
+
+// ReviewFacts are a signal's raw facts: each kind sets its own fields.
+// Dates are UTC days or RFC 3339 instants in UTC to the second; no field
+// holds an age, a ratio or a score.
+type ReviewFacts struct {
+	Publisher    string          `json:"publisher,omitempty"`
+	Published    string          `json:"published,omitempty"`
+	Earlier      []ReviewRun     `json:"earlier,omitempty"`
+	EarlierCount int             `json:"earlierCount,omitempty"`
+	Attested     *bool           `json:"attested,omitempty"`
+	Repository   string          `json:"repository,omitempty"`
+	Before       *ReviewAttested `json:"before,omitempty"`
+	Like         string          `json:"like,omitempty"`
+	Rule         string          `json:"rule,omitempty"`
+	Edits        int             `json:"edits,omitempty"`
+	Rank         int             `json:"rank,omitempty"`
+	Downloads    int64           `json:"downloads,omitempty"`
+	Period       string          `json:"period,omitempty"`
+	Created      string          `json:"created,omitempty"`
+	Versions     int             `json:"versions,omitempty"`
+	Script       string          `json:"script,omitempty"`
+	Command      string          `json:"command,omitempty"`
+	Previous     string          `json:"previous,omitempty"`
+	NotRead      []string        `json:"notRead,omitempty"`
+	Roles        []ReviewRole    `json:"roles,omitempty"`
+	Recorded     []ReviewRole    `json:"recorded,omitempty"`
+}
+
+// ReviewRun is a stretch of consecutive earlier versions with one
+// publisher.
+type ReviewRun struct {
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Count      int    `json:"count"`
+	FirstDate  string `json:"firstDate"`
+	LastDate   string `json:"lastDate"`
+	Publisher  string `json:"publisher"`
+	Repository string `json:"repository,omitempty"`
+	Workflow   string `json:"workflow,omitempty"`
+}
+
+// ReviewAttested is what an earlier version's attestation said.
+type ReviewAttested struct {
+	Version    string `json:"version"`
+	Published  string `json:"published,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Workflow   string `json:"workflow,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	BuiltBy    string `json:"builtBy,omitempty"`
+	Statement  string `json:"statement,omitempty"`
+	LogIndex   int64  `json:"logIndex,omitempty"`
+}
+
+// ReviewRole is an account and its role on a PyPI project.
+type ReviewRole struct {
+	Role string `json:"role"`
+	User string `json:"user"`
+}
+
+// ReviewPin is a hidden dependency held to another version than the
+// resolve would take, with its path and reason.
+type ReviewPin struct {
+	Name   string   `json:"name"`
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Path   []string `json:"path,omitempty"`
+	Reason string   `json:"reason"`
+}
+
+// SignalKinds are the five signal kinds a review may sign, in the order a
+// package's worst signal ranks.
+var SignalKinds = []string{"new-publisher", "provenance-gone", "look-alike", "new-package", "install-script"}
+
+var sourceKinds = []string{"registry", "popular", "project"}
+
+// Bounds on what a registry or index can make a signed signal hold.
+const (
+	maxSignalsPerPackage = 7 // one of each kind, and an install script for each of preinstall, install and postinstall
+	maxPathNames         = 100
+	maxRunsSigned        = 20
+	maxNotRead           = 20
+	maxRolesSigned       = 100
+	maxLists             = 10
+	maxAccountRunes      = 100
+	maxCommandRunes      = 200
+	maxRefBytes          = 255
+)
+
+func (c *ReviewSignalsChecked) check(at string) string {
+	if !isDay(c.Day) {
+		return at + ".day is not a UTC day"
+	}
+	if problem := firstProblem(hostRule(at+".registry", c.Registry), hostRule(at+".osv", c.OSV)); problem != "" {
+		return problem
+	}
+	if len(c.Lists) > maxLists {
+		return fmt.Sprintf("%s.lists holds more than %d entries", at, maxLists)
+	}
+	for i, l := range c.Lists {
+		if problem := textRule(fmt.Sprintf("%s.lists[%d]", at, i), l, maxRefBytes, 0); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
+func (rules nameRules) signalled(at string, s ReviewSignalled) string {
+	problem := firstProblem(rules.packageName(at+".name", s.Name), rules.exactVersion(at+".version", s.Version), rules.path(at+".path", s.Path))
+	if problem != "" {
+		return problem
+	}
+	switch {
+	case len(s.Signals) == 0 && len(s.NotRead) == 0:
+		return at + ".signals is empty"
+	case len(s.Signals) > maxSignalsPerPackage:
+		return fmt.Sprintf("%s.signals holds more than %d entries", at, maxSignalsPerPackage)
+	}
+	for i, sig := range s.Signals {
+		if problem := signal(fmt.Sprintf("%s.signals[%d]", at, i), sig); problem != "" {
+			return problem
+		}
+	}
+	if problem := notRead(at+".notRead", s.NotRead); problem != "" {
+		return problem
+	}
+	if len(s.Signals) == 0 {
+		if s.Reason != "" {
+			return at + ".reason is set on a package with no signal"
+		}
+		return ""
+	}
+	if rule := reasonRule(s.Reason); rule != "" {
+		return at + ".reason " + rule
+	}
+	return ""
+}
+
+// notRead checks a list of facts not read against its bounds.
+func notRead(at string, list []string) string {
+	if len(list) > maxNotRead {
+		return fmt.Sprintf("%s holds more than %d entries", at, maxNotRead)
+	}
+	for i, n := range list {
+		if problem := textRule(fmt.Sprintf("%s[%d]", at, i), n, maxTextBytes, 0); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
+func (rules nameRules) pin(at string, p ReviewPin) string {
+	problem := firstProblem(
+		rules.packageName(at+".name", p.Name),
+		rules.exactVersion(at+".from", p.From),
+		rules.exactVersion(at+".to", p.To),
+		rules.path(at+".path", p.Path),
+	)
+	if problem != "" {
+		return problem
+	}
+	if rule := reasonRule(p.Reason); rule != "" {
+		return at + ".reason " + rule
+	}
+	return ""
+}
+
+func (rules nameRules) path(at string, names []string) string {
+	if len(names) > maxPathNames {
+		return fmt.Sprintf("%s holds more than %d entries", at, maxPathNames)
+	}
+	for i, n := range names {
+		if problem := rules.packageName(fmt.Sprintf("%s[%d]", at, i), n); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
+func signal(at string, s ReviewSignal) string {
+	if !slices.Contains(SignalKinds, s.Kind) {
+		return at + ".kind is not one of " + strings.Join(SignalKinds, ", ")
+	}
+	if !isDay(s.Seen) {
+		return at + ".seen is not a UTC day"
+	}
+	src := s.Source
+	if !slices.Contains(sourceKinds, src.Kind) {
+		return at + ".source.kind is not one of " + strings.Join(sourceKinds, ", ")
+	}
+	if src.Host != "" {
+		if problem := hostRule(at+".source.host", src.Host); problem != "" {
+			return problem
+		}
+	}
+	if src.Crossing != "" && !isDay(src.Crossing) {
+		return at + ".source.crossing is not a UTC day"
+	}
+	problem := firstProblem(
+		textRule(at+".source.list", src.List, maxRefBytes, 0),
+		textRule(at+".source.project", src.Project, maxProjectBytes, maxProjectRunes),
+	)
+	if problem != "" {
+		return problem
+	}
+	return facts(at+".facts", s.Facts)
+}
+
+func facts(at string, f ReviewFacts) string {
+	problem := firstProblem(
+		textRule(at+".publisher", f.Publisher, 0, maxAccountRunes),
+		instantRule(at+".published", f.Published),
+		countRule(at+".earlierCount", int64(f.EarlierCount)),
+		textRule(at+".repository", f.Repository, maxRefBytes, 0),
+		// A popular name may be one npm no longer accepts, such as an
+		// upper-case one: it is text here.
+		textRule(at+".like", f.Like, maxTextBytes, 0),
+		textRule(at+".rule", f.Rule, maxTextBytes, 0),
+		countRule(at+".edits", int64(f.Edits)),
+		countRule(at+".rank", int64(f.Rank)),
+		countRule(at+".downloads", f.Downloads),
+		textRule(at+".period", f.Period, maxTextBytes, 0),
+		instantRule(at+".created", f.Created),
+		countRule(at+".versions", int64(f.Versions)),
+		textRule(at+".script", f.Script, maxTextBytes, 0),
+		textRule(at+".command", f.Command, 0, maxCommandRunes),
+		textRule(at+".previous", f.Previous, maxVersionBytes, 0),
+	)
+	if problem != "" {
+		return problem
+	}
+	if len(f.Earlier) > maxRunsSigned {
+		return fmt.Sprintf("%s.earlier holds more than %d entries", at, maxRunsSigned)
+	}
+	for i, r := range f.Earlier {
+		if problem := runRule(fmt.Sprintf("%s.earlier[%d]", at, i), r); problem != "" {
+			return problem
+		}
+	}
+	if f.Before != nil {
+		if problem := attestedRule(at+".before", *f.Before); problem != "" {
+			return problem
+		}
+	}
+	if problem := notRead(at+".notRead", f.NotRead); problem != "" {
+		return problem
+	}
+	for _, l := range []struct {
+		name  string
+		roles []ReviewRole
+	}{{"roles", f.Roles}, {"recorded", f.Recorded}} {
+		if len(l.roles) > maxRolesSigned {
+			return fmt.Sprintf("%s.%s holds more than %d entries", at, l.name, maxRolesSigned)
+		}
+		for i, r := range l.roles {
+			field := fmt.Sprintf("%s.%s[%d]", at, l.name, i)
+			if problem := firstProblem(textRule(field+".role", r.Role, 0, maxAccountRunes), textRule(field+".user", r.User, 0, maxAccountRunes)); problem != "" {
+				return problem
+			}
+		}
+	}
+	return ""
+}
+
+func runRule(at string, r ReviewRun) string {
+	switch {
+	case r.FirstDate == "" && r.LastDate == "":
+		// A version the project held that the registry does not date is
+		// a run of its own with no dates.
+	case !isDay(r.FirstDate):
+		return at + ".firstDate is not a UTC day"
+	case !isDay(r.LastDate):
+		return at + ".lastDate is not a UTC day"
+	}
+	return firstProblem(
+		textRule(at+".from", r.From, maxVersionBytes, 0),
+		textRule(at+".to", r.To, maxVersionBytes, 0),
+		countRule(at+".count", int64(r.Count)),
+		textRule(at+".publisher", r.Publisher, 0, maxAccountRunes),
+		textRule(at+".repository", r.Repository, maxRefBytes, 0),
+		textRule(at+".workflow", r.Workflow, maxRefBytes, 0),
+	)
+}
+
+func attestedRule(at string, a ReviewAttested) string {
+	if a.Statement != "" && !isDigest(a.Statement) {
+		return at + ".statement is not 64 lowercase hex digits"
+	}
+	return firstProblem(
+		textRule(at+".version", a.Version, maxVersionBytes, 0),
+		instantRule(at+".published", a.Published),
+		textRule(at+".repository", a.Repository, maxRefBytes, 0),
+		textRule(at+".workflow", a.Workflow, maxRefBytes, 0),
+		textRule(at+".ref", a.Ref, maxRefBytes, 0),
+		textRule(at+".builtBy", a.BuiltBy, maxRefBytes, 0),
+		countRule(at+".logIndex", a.LogIndex),
+	)
+}
+
+// textRule names the rule a fact's text breaks, or returns "": at most
+// maxBytes bytes and maxRunes characters where each is set, printable
+// characters only. An empty text passes: the field was not read.
+func textRule(field, text string, maxBytes, maxRunes int) string {
+	switch {
+	case maxBytes > 0 && len(text) > maxBytes:
+		return fmt.Sprintf("%s is longer than %d bytes", field, maxBytes)
+	case maxRunes > 0 && (len(text) > utf8.UTFMax*maxRunes || utf8.RuneCountInString(text) > maxRunes):
+		return fmt.Sprintf("%s is longer than %d characters", field, maxRunes)
+	case !utf8.ValidString(text) || strings.IndexFunc(text, func(r rune) bool { return !reasonRune(r) }) >= 0:
+		return field + " holds a control, line-separating, bidirectional or format character"
+	}
+	return ""
+}
+
+func countRule(field string, n int64) string {
+	if n < 0 {
+		return field + " is negative"
+	}
+	return ""
+}
+
+// instantRule passes an empty text or an RFC 3339 instant in UTC to the
+// second, written as Go writes it.
+func instantRule(field, text string) string {
+	if text == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, text); err != nil || t.UTC().Format(time.RFC3339) != text {
+		return field + " is not a UTC instant to the second"
+	}
+	return ""
+}
+
+func hostRule(field, host string) string {
+	switch {
+	case host == "":
+		return field + " is missing"
+	case len(host) > maxRegistryBytes:
+		return fmt.Sprintf("%s is longer than %d bytes", field, maxRegistryBytes)
+	case strings.IndexFunc(host, func(r rune) bool { return !hostRune(r) }) >= 0:
+		return field + " is not a host name with an optional port"
+	}
+	return ""
+}
+
+func isDay(text string) bool {
+	if len(text) != len(time.DateOnly) {
+		return false
+	}
+	_, err := time.Parse(time.DateOnly, text)
+	return err == nil
+}
+
+func isDigest(text string) bool {
+	return len(text) == 64 && strings.IndexFunc(text, func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }) < 0
 }

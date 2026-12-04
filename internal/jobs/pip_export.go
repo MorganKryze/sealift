@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -71,7 +72,10 @@ type PipExport struct {
 	Settings store.Settings
 	Analysis PipAnalysisRef
 	Reasons  []Reason // as CheckPipReasons accepted them; the signed review carries them
-	Dir, ID  string
+	// OSV is asked once more about every package the export ships; nil
+	// refuses the export.
+	OSV     *osv.Client
+	Dir, ID string
 
 	beforeArchive func() // a test's hook between the download and archive steps
 }
@@ -131,7 +135,7 @@ func (e *PipExport) Run(ctx context.Context, emit func(Event)) (err error) {
 		emitFailedStep(record, "package-list", 0, err)
 		return err
 	}
-	pkgs, err := e.packageList(record)
+	pkgs, err := e.packageList(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -179,13 +183,26 @@ var wheelSha256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // refused when a package has no wheel, the analysis blocked one, or the
 // import would refuse the archive. Every name, file and sha256 is
 // checked here, before any path joins them.
-func (e *PipExport) packageList(emit func(Event)) ([]PipPackage, error) {
+func (e *PipExport) packageList(ctx context.Context, emit func(Event)) ([]PipPackage, error) {
 	start := time.Now()
 	emitStep(emit, "package-list", store.Running, 0)
 	pkgs := e.Analysis.Result.Packages
 	err := checkPipSet(pkgs)
 	if b := e.Analysis.Result.Blocking; err == nil && len(b) > 0 {
 		err = fmt.Errorf("jobs: %s==%s has no wheel for the target", b[0].Name, b[0].Version)
+	}
+	if err == nil {
+		asked := make([]osv.Package, len(pkgs))
+		for i, p := range pkgs {
+			asked[i] = osv.Package{Ecosystem: "PyPI", Name: p.Name, Version: p.Version}
+		}
+		// A pip set ships its pins whole: every hit needs its pin changed.
+		err = recheckMalicious(ctx, e.OSV, asked, func(osv.Package) bool { return true }, func(kept []string) string {
+			if len(kept) == 1 {
+				return ": change its pin and analyse again"
+			}
+			return ": change their pins and analyse again"
+		}, e.Settings.ResolveParallelism)
 	}
 	if err != nil {
 		emitFailedStep(emit, "package-list", time.Since(start), err)

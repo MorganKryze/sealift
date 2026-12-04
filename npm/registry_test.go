@@ -408,3 +408,77 @@ func TestVersionMetaReadsTheLicenceAsTheRegistryStatesIt(t *testing.T) {
 		})
 	}
 }
+
+// TestPackumentReadsAVersionsDependencies quotes chokidar 3.6.0 as
+// registry.npmjs.org served it on 2026-12-03; a value that is not a range
+// and the array some old packages publish decode to no range.
+func TestPackumentReadsAVersionsDependencies(t *testing.T) {
+	const doc = `{"name": "chokidar", "versions": {
+	  "3.6.0": {"version": "3.6.0",
+	    "dependencies": {"braces":"~3.0.2","is-glob":"~4.0.1","anymatch":"~3.1.2","readdirp":"~3.6.0","glob-parent":"~5.1.2","is-binary-path":"~2.1.0","normalize-path":"~3.0.0"},
+	    "optionalDependencies": {"fsevents":"~2.3.2"}},
+	  "0.1.0": {"version": "0.1.0", "dependencies": [], "optionalDependencies": {"a": 1, "b": "^1.0.0"}},
+	  "0.0.1": {"version": "0.0.1", "dependencies": null, "optionalDependencies": null}
+	}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(doc))
+	}))
+	defer srv.Close()
+
+	p, err := testClient(srv.URL).Packument(context.Background(), "chokidar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := p.Versions["3.6.0"]
+	if len(v.Dependencies) != 7 || v.Dependencies["readdirp"] != "~3.6.0" || v.Dependencies["normalize-path"] != "~3.0.0" {
+		t.Errorf("3.6.0 dependencies = %v", v.Dependencies)
+	}
+	if !reflect.DeepEqual(map[string]string(v.OptionalDependencies), map[string]string{"fsevents": "~2.3.2"}) {
+		t.Errorf("3.6.0 optional dependencies = %v", v.OptionalDependencies)
+	}
+	old := p.Versions["0.1.0"]
+	if len(old.Dependencies) != 0 || !reflect.DeepEqual(map[string]string(old.OptionalDependencies), map[string]string{"b": "^1.0.0"}) {
+		t.Errorf("0.1.0 = %v, %v; want no dependencies and b only", old.Dependencies, old.OptionalDependencies)
+	}
+	if v := p.Versions["0.0.1"]; len(v.Dependencies) != 0 || len(v.OptionalDependencies) != 0 {
+		t.Errorf("0.0.1 = %v, %v; want none", v.Dependencies, v.OptionalDependencies)
+	}
+}
+
+// TestPackumentCreatedDatesAPackageFromTimeCreatedElseItsFirstVersion quotes
+// chokidar's time.created as registry.npmjs.org served it on 2026-12-03.
+func TestPackumentCreatedDatesAPackageFromTimeCreatedElseItsFirstVersion(t *testing.T) {
+	versions := map[string]VersionMeta{"0.1.0": {}, "3.6.0": {}}
+	for _, c := range []struct {
+		name string
+		time string
+		want time.Time
+		ok   bool
+	}{
+		{"time.created", `{"created":"2012-04-26T01:32:10.158Z","modified":"2026-11-05T00:20:43.166Z","0.1.0":"2012-04-26T01:32:11.000Z","3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2012, 4, 26, 1, 32, 10, 158e6, time.UTC), true},
+		{"the earliest dated version", `{"modified":"2011-01-01T00:00:00.000Z","3.6.0":"2024-02-06T22:57:34.159Z","0.1.0":"2012-04-26T01:32:11.000Z","9.9.9":"2001-01-01T00:00:00.000Z"}`,
+			time.Date(2012, 4, 26, 1, 32, 11, 0, time.UTC), true},
+		{"an unreadable created", `{"created":{"at":1},"3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+		{"no date at all", `{"modified":"2026-11-05T00:20:43.166Z"}`, time.Time{}, false},
+		{"a null created", `{"created":null,"3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+		{"a null version date", `{"0.1.0":null,"3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+		{"null dates only", `{"created":null,"0.1.0":null}`, time.Time{}, false},
+		{"a zero created", `{"created":"0001-01-01T00:00:00Z","3.6.0":"2024-02-06T22:57:34.159Z"}`,
+			time.Date(2024, 2, 6, 22, 57, 34, 159e6, time.UTC), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := Packument{Versions: versions}
+			if err := json.Unmarshal([]byte(c.time), &p.Time); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := p.Created()
+			if ok != c.ok || !got.Equal(c.want) {
+				t.Errorf("Created() = %v, %v; want %v, %v", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

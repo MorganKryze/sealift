@@ -247,6 +247,8 @@ func (r *run) rankDependency(dr *DependencyResult, d depInfo, group []candidateO
 		hits := rank.Signals(currentFacts, facts, policy)
 		if o.err != nil {
 			hits = append([]rank.Hit{{Signal: rank.Unresolvable, Evidence: cause(r.root, o.err)}}, hits...)
+		} else {
+			hits = append(r.maliciousHits(o.pkgs), hits...)
 		}
 
 		var vec Vector

@@ -19,6 +19,10 @@ const (
 	maxMultipartBodyBytes = (maxCreateParts + 1) << 20
 	// maxNameBytes is npm's own limit on a package name.
 	maxNameBytes = 214
+	// maxVersionBytes is the archive's limit on a version.
+	maxVersionBytes = 256
+	// maxKeyBytes bounds the name@version a signal reason names.
+	maxKeyBytes = maxNameBytes + 1 + maxVersionBytes
 )
 
 // boundBodies caps the body of every /api request that has one, whatever
@@ -83,6 +87,12 @@ func exportRequestBound(body ExportRequest) string {
 			return fmt.Sprintf("reason %d holds more than %d dependencies", i+1, maxRequestEntries)
 		}
 		for _, name := range r.Dependencies {
+			if r.Kind == ReasonKindSignal {
+				if len(name) > maxKeyBytes {
+					return fmt.Sprintf("reason %d names a package longer than %d bytes", i+1, maxKeyBytes)
+				}
+				continue
+			}
 			if len(name) > maxNameBytes {
 				return fmt.Sprintf("reason %d names a dependency longer than %d bytes", i+1, maxNameBytes)
 			}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -27,6 +28,7 @@ type Analysis struct {
 	Pnpm     runner.Pnpm
 	Trivy    runner.Trivy
 	Registry *npm.Client
+	OSV      *osv.Client // nil stops the analysis at read-signals
 	Project  store.Project
 	Settings store.Settings
 	Review   policy.Review
@@ -36,6 +38,9 @@ type Analysis struct {
 	// Without lists the dependencies of the set this update leaves out,
 	// as without.json holds them; nil when it leaves none out.
 	Without []MissingDependency
+	// Pins holds hidden dependencies at an earlier publisher's version in
+	// every resolve, as pins.json holds them; nil when it pins none.
+	Pins []PinChoice
 
 	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 
@@ -54,6 +59,17 @@ type Result struct {
 	Advisories   map[string]Advisory `json:"advisories,omitempty"` // by CVE id; a result without the key predates advisories
 	Add          *AddResult          `json:"add,omitempty"`        // an add's; absent for an update and before adds
 	Without      []MissingDependency `json:"without,omitempty"`    // the dependencies left out; absent when none, and before sealift could leave one out
+	// The signals of the packages an update brings, the MAL- entries OSV
+	// lists for them, and when and against what they were read; absent
+	// when not read, and before sealift read them.
+	Signals        []Signalled     `json:"signals,omitempty"`
+	Malicious      []Malicious     `json:"malicious,omitempty"`
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+	// The version Pin offers for each hidden signalled package, by
+	// name@version, and the pins every resolve held; absent when none,
+	// and before sealift could pin.
+	PinOffers map[string]PinOffer `json:"pinOffers,omitempty"`
+	Pins      []PinChoice         `json:"pins,omitempty"`
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -276,6 +292,10 @@ type run struct {
 	// missing is what the registry lacks, once the project's resolve
 	// failed on it.
 	missing *Missing
+	// malicious holds OSV's entries by name@version, once read.
+	malicious map[string][]Malicious
+	// pin is what the pin offers read, gathered with the signals.
+	pin pinInput
 }
 
 // warn records msg as one of the result's warnings, cleaned as a failure
@@ -469,11 +489,17 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 		return err
 	}
 
+	if err := r.stepReadSignals(projectPkgs, outcomes); err != nil {
+		return err
+	}
+
 	if err := r.stepRank(deps, outcomes, combinedIndex); err != nil {
 		return err
 	}
 
 	r.stepCheckCombined(manifest)
+	r.result.PinOffers = pinOffers(*r.result, r.pin)
+	r.result.Pins = a.Pins
 
 	if werr := a.Store.WriteJSON(filepath.Join(a.Dir, "ranking.json"), r.result); werr != nil {
 		return fmt.Errorf("jobs: write ranking.json: %w", werr)

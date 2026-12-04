@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -517,6 +518,8 @@ func TestQueueExportMultiVersionSelectionReachesTheJobWithBoth(t *testing.T) {
 	q := jobs.NewQueue(nil)
 	defer q.Close()
 	h := newTestHandlersWithTrivy(t, q)
+	// The export asks OSV once more about what it ships.
+	h.Service.SetOSV(quietOSV(t))
 	srv := httptest.NewServer(Routes(h, testStatic()))
 	defer srv.Close()
 
@@ -2362,6 +2365,7 @@ func donePipServer(t *testing.T, review policy.Review) (*Handlers, *httptest.Ser
 	h.Tools.PipIndex = ix.URL
 	h.Tools.Arch = "amd64"
 	h.Service.SetPip(fakeUv{}, &pip.Client{Index: ix.URL})
+	h.Service.SetOSV(quietOSV(t))
 	project, err := h.Store.CreatePipProject("Data tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("certifi==2024.8.30\nrequests==2.32.3\n")}}, store.DefaultPipTarget)
 	if err != nil {
 		t.Fatal(err)
@@ -2378,8 +2382,24 @@ func donePipServer(t *testing.T, review policy.Review) (*Handlers, *httptest.Ser
 	return h, srv, project, analysis
 }
 
+// clearSignals drops the signals the test index's fresh packages raise,
+// so a test of another rule asks no signal reason.
+func clearSignals(t *testing.T, h *Handlers, project store.Project, analysisID string) {
+	t.Helper()
+	path := filepath.Join(project.Dir, "analyses", analysisID, "pip-result.json")
+	var result map[string]any
+	if err := json.Unmarshal(readTestFile(t, path), &result); err != nil {
+		t.Fatal(err)
+	}
+	result["signals"] = []any{}
+	if err := h.Store.WriteJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueExportForAPipProject(t *testing.T) {
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	clearSignals(t, h, project, analysis.ID)
 
 	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"requests":["2.32.3"]}}`)
 	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "takes no selection") {
@@ -2453,6 +2473,7 @@ func TestPipExportAnswersEachReasonRule(t *testing.T) {
 	const withReason = `{"selection":{},"reasons":[{"kind":"yanked","dependencies":["requests"],"text":"The yank concerned a wheel we do not use."}]}`
 
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
+	clearSignals(t, h, project, analysis.ID)
 	markYanked(t, h, project, analysis.ID)
 	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)
 	if p := decodeProblem(t, body); status != http.StatusBadRequest || deref(p.Detail) != "requests 2.32.3 is yanked on the index and needs a reason" {
@@ -2887,6 +2908,8 @@ func TestQueueExportAcceptsTheReasonsItNeeds(t *testing.T) {
 	q := jobs.NewQueue(nil)
 	defer q.Close()
 	h := newTestHandlersWithTrivy(t, q)
+	// The export asks OSV once more about what it ships.
+	h.Service.SetOSV(quietOSV(t))
 	srv := httptest.NewServer(Routes(h, testStatic()))
 	defer srv.Close()
 	project, resp := createProject(t, srv, `{"name":"pads","dependencies":{"left-pad":"1.3.0","is-even":"1.0.0"}}`)
@@ -3075,6 +3098,8 @@ func TestQueueExportBoundsTheRequest(t *testing.T) {
 			ExportRequest{Selection: map[string][]string{long: {"1.0.0"}}}},
 		{"a reason's name of 215 bytes", "reason 1 names a dependency longer than 214 bytes",
 			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindMajorJump, Dependencies: []string{long}, Text: "x"}}}},
+		{"a signal reason's name@version of 472 bytes", "reason 1 names a package longer than 471 bytes",
+			ExportRequest{Selection: map[string][]string{}, Reasons: &[]Reason{{Kind: ReasonKindSignal, Dependencies: []string{long + "@" + strings.Repeat("1", maxVersionBytes)}, Text: "x"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3733,4 +3758,142 @@ func mustJSONString(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// getStoredAnalysis writes ranking as a done analysis's ranking.json, as
+// the store keeps it, and answers GET on it.
+func getStoredAnalysis(t *testing.T, ranking string) (string, Analysis) {
+	t.Helper()
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "analyses", "20261203T101502Z")
+	for name, body := range map[string]string{"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan} {
+		if err := os.MkdirAll(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := http.Get(fmt.Sprintf("%s/api/projects/%s/analyses/20261203T101502Z", srv.URL, project.Id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", resp.StatusCode, data)
+	}
+	var got Analysis
+	if err := json.Unmarshal(data, &got); err != nil || got.Result == nil {
+		t.Fatalf("decode: %v, body: %s", err, data)
+	}
+	return string(data), got
+}
+
+const rankingBefore = `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":null,"dependencies":[],"warnings":[]`
+
+func TestGetAnalysisAnswersAnAnalysisWithItsSignals(t *testing.T) {
+	ranking := rankingBefore + `,"signals":[{"name":"tar-fs","version":"3.0.9","path":["puppeteer","@puppeteer/browsers"],"published":"2026-11-02T10:00:00Z","dates":["2026-10-01"],` +
+		`"signals":[{"kind":"new-publisher","seen":"2026-12-03","source":{"kind":"registry","host":"registry.npmjs.org"},"facts":{"publisher":"mallory","published":"2026-11-02T10:00:00Z","earlier":[{"from":"1.0.0","to":"3.0.8","count":40,"firstDate":"2017-01-01","lastDate":"2026-10-01","publisher":"mafintosh"}],"earlierCount":1}},` +
+		`{"kind":"look-alike","seen":"2026-12-03","source":{"kind":"popular","list":"2026-12-03 sha256:ab"},"facts":{"like":"tar","edits":2,"rank":40}}]}],` +
+		`"malicious":[{"name":"tar-fs","version":"3.0.9","id":"MAL-2026-1","published":"2026-11-03T00:00:00Z","modified":"2026-11-04T00:00:00Z","summary":"Malicious code in tar-fs (npm)"}],` +
+		`"signalsChecked":{"day":"2026-12-03","registry":"registry.npmjs.org","osv":"api.osv.dev","lists":["2026-12-03 sha256:ab"]}}`
+	_, got := getStoredAnalysis(t, ranking)
+	r := got.Result
+	if r.Signals == nil || len(*r.Signals) != 1 || r.Malicious == nil || len(*r.Malicious) != 1 || r.SignalsChecked == nil {
+		t.Fatalf("result = %+v, want the signals, the malicious entry and the check", r)
+	}
+	s := (*r.Signals)[0]
+	if s.Name != "tar-fs" || len(s.Signals) != 2 || s.Signals[0].Kind != NewPublisher || *s.Signals[0].Facts.Publisher != "mallory" ||
+		(*s.Signals[0].Facts.Earlier)[0].Count != 40 || *s.Signals[1].Facts.Rank != 40 || (*s.Path)[1] != "@puppeteer/browsers" {
+		t.Errorf("signalled = %+v, want the stored facts carried through", s)
+	}
+	if m := (*r.Malicious)[0]; m.Id != "MAL-2026-1" || r.SignalsChecked.Osv != "api.osv.dev" {
+		t.Errorf("malicious = %+v, checked %+v", m, r.SignalsChecked)
+	}
+}
+
+func TestGetAnalysisReadsA0110AnalysisWithNoSignalsAsBefore(t *testing.T) {
+	body, got := getStoredAnalysis(t, rankingBefore+`}`)
+	if got.Result.Signals != nil || got.Result.Malicious != nil || got.Result.SignalsChecked != nil {
+		t.Errorf("result = %+v, want no signals, malicious or check on an analysis written before them", got.Result)
+	}
+	for _, key := range []string{`"signals"`, `"malicious"`, `"signalsChecked"`} {
+		if strings.Contains(body, key) {
+			t.Errorf("body holds %s, want it absent: %s", key, body)
+		}
+	}
+}
+
+func TestOpenAPIKeepsTheContractsVersion1(t *testing.T) {
+	spec, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^info:\n(?:  .*\n)*?  version: "1"$`).Match(spec) {
+		t.Error(`api/openapi.yaml's info.version is not "1"`)
+	}
+}
+
+// A signal reason names name@version: a name at npm's bound and a version
+// at the archive's pass the bound, on the export and on review-check alike.
+func TestASignalReasonNamingAPackageAtItsBoundsPassesTheBound(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"pads","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	reasonsAnalysis(t, h, project.Id)
+	key := strings.Repeat("a", maxNameBytes) + "@" + strings.Repeat("1", maxVersionBytes)
+	body := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.0"}}, Reasons: &[]Reason{{Kind: ReasonKindSignal, Dependencies: []string{key}, Text: "x"}}}
+	if bound := exportRequestBound(body); bound != "" {
+		t.Errorf("the bound refused a signal reason at its bounds: %s", bound)
+	}
+	data, _ := io.ReadAll(queueExportWith(t, srv, project.Id, body).Body)
+	if strings.Contains(string(data), "longer than") {
+		t.Errorf("the export refused a signal reason at its bounds: %s", data)
+	}
+}
+
+const pinOfferRanking = `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"dependencies":[],"warnings":[],` +
+	`"signals":[{"name":"tiny","version":"1.3.0","path":["react","parent"],"signals":[{"kind":"new-publisher","seen":"2026-12-03","source":{"kind":"registry","host":"registry.npmjs.org"},"facts":{"publisher":"mallory"}}]}],` +
+	`"pinOffers":{"tiny@1.3.0":{"version":"1.1.0","held":"1.0.0"}}}`
+
+func TestQueuesAnAnalysisWithPins(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	// An analysis keeps a copy of the package.json it read.
+	read, err := os.ReadFile(filepath.Join(p.Dir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking, "package.json": string(read)})
+	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.1.0","reason":"The earlier maintainer's line."}]}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("status = %d (%v), want 202", status, body)
+	}
+	id, _ := body["id"].(string)
+	waitForTerminalState(t, h, p.ID, "analysis", id)
+	info, err := h.Store.AnalysisInfo(p.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pins []jobs.PinChoice
+	if err := json.Unmarshal(info.Pins, &pins); err != nil || len(pins) != 1 || pins[0].Name != "tiny" || pins[0].From != "1.3.0" || pins[0].To != "1.1.0" {
+		t.Errorf("pins.json = %s (%v), want tiny 1.3.0 held at 1.1.0", info.Pins, err)
+	}
+}
+
+func TestAnswers400WithTheCauseForAPinNotOffered(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking})
+	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.2.0","reason":"A newer one."}]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "does not offer tiny 1.2.0") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
 }

@@ -3,17 +3,21 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/popular"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 )
@@ -271,7 +275,8 @@ func TestInstanceReportsThePolicy(t *testing.T) {
 	want := Policy{
 		Target: targetToAPI(npmTarget), PipTarget: pipTargetToAPI(pipTarget),
 		MinReleaseAgeDays: 30, ResolveParallelism: 2, DownloadParallelism: 5,
-		Review: ReviewPolicy{ProposeOtherMajors: false, MajorJump: RuleReason, CveWithoutFix: RuleReason, Yanked: RuleReason, PeerMismatch: ptr(RuleReason)},
+		Review: ReviewPolicy{ProposeOtherMajors: false, MajorJump: RuleReason, CveWithoutFix: RuleReason, Yanked: RuleReason, PeerMismatch: ptr(RuleReason),
+			NewPackage: &NewPackagePolicy{Days: h.Policy.Review.NewPackage.Days, Versions: h.Policy.Review.NewPackage.Versions}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("policy = %+v, want %+v", got, want)
@@ -289,6 +294,7 @@ func TestInstanceReportsTheFourReviewRules(t *testing.T) {
 	} {
 		srv, h := newTestServer(t)
 		h.Policy.Review = c.review
+		c.want.NewPackage = &NewPackagePolicy{}
 		if got := getInstance(t, srv.URL).Policy.Review; !reflect.DeepEqual(got, c.want) {
 			t.Errorf("review for %+v = %+v, want %+v", c.review, got, c.want)
 		}
@@ -419,5 +425,30 @@ func TestInstanceKeepsAnsweringWhenAToolFolderCannotBeRead(t *testing.T) {
 	got.TrivyDbDate = nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tools = %+v, want %+v", got, want)
+	}
+}
+
+func TestInstanceAnswersTheNewPackageThresholdsAndTheListsDates(t *testing.T) {
+	srv, h := newTestServer(t)
+	h.Policy.Review.NewPackage = policy.NewPackage{Days: 10, Versions: 2}
+	h.Service.SetOSV(&osv.Client{URL: "https://osv.example:8443"})
+	in := getInstance(t, srv.URL)
+	if got := in.Policy.Review.NewPackage; got == nil || *got != (NewPackagePolicy{Days: 10, Versions: 2}) {
+		t.Errorf("newPackage = %+v, want 10 days and 2 versions", got)
+	}
+	if in.Signals == nil || in.Signals.Osv == nil || *in.Signals.Osv != "osv.example:8443" {
+		t.Fatalf("signals = %+v, want OSV's host", in.Signals)
+	}
+	var got []string
+	for _, l := range in.Signals.Lists {
+		got = append(got, fmt.Sprintf("%s %s %s", l.Ecosystem, l.Date, l.Sha256))
+	}
+	var want []string
+	for _, eco := range []store.Ecosystem{store.NPM, store.Pip} {
+		l := popular.Of(eco)
+		want = append(want, fmt.Sprintf("%s %s %s", eco, l.Date, l.Sha256))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("lists = %q, want %q", got, want)
 	}
 }

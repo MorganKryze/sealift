@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
+	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/popular"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
 	"github.com/MorganKryze/sealift/pip"
@@ -61,7 +64,17 @@ const (
 	LookupTooNew       LookupState = "too-new"
 	LookupMalformed    LookupState = "malformed"
 	LookupNotAvailable LookupState = "not-available"
+	LookupRefused      LookupState = "refused"
 )
+
+// Refusal says why the version a lookup takes cannot cross.
+type Refusal struct {
+	Kind        string      // "malicious" or "no-wheel"
+	Entries     []Malicious // OSV's entries naming the version, for malicious
+	Python      string      // the target's Python, for no-wheel
+	Platform    string      // the target's platform, for no-wheel
+	Alternative string      // "<name>-binary" when the index holds it with a wheel
+}
 
 // Publisher is who published a version: State is "named",
 // "no-attestation" or "not-available".
@@ -83,8 +96,11 @@ type Lookup struct {
 	State                                    LookupState
 	Publisher                                Publisher
 	Licence                                  Licence
-	Majors                                   []string // the newest accepted version of each major, newest first, at most 20
-	Tree                                     *Tree    // nil when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree did not resolve in time
+	Majors                                   []string        // the newest accepted version of each major, newest first, at most 20
+	Tree                                     *Tree           // nil when pnpm, uv or the CVE database is not ready, when the resolve, a packument or the scan fails, or when the tree did not resolve in time
+	Signals                                  []PackageSignal // nil when the facts were not checked
+	Refused                                  *Refusal
+	CheckedAt                                string // RFC 3339 in UTC; "" when the facts were not checked
 }
 
 const notAvailable = "not-available"
@@ -189,9 +205,9 @@ func (s *Service) Lookup(ctx context.Context, req LookupRequest) (Lookup, error)
 
 	cut := s.ageCut()
 	if req.Ecosystem == store.NPM {
-		s.lookupNPM(ctx, req, cut, &out)
+		s.lookupNPM(ctx, req, project, cut, &out)
 	} else {
-		s.lookupPip(ctx, req, cut, &out)
+		s.lookupPip(ctx, req, project, cut, &out)
 	}
 	// The tree, and the project's set it reads, share the lookup's slot
 	// and time: past either, or when the set cannot be read, the
@@ -244,7 +260,7 @@ func lookupRule(req LookupRequest) string {
 	return ""
 }
 
-func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, cut time.Time, out *Lookup) {
+func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, project *store.Project, cut time.Time, out *Lookup) {
 	p, err := s.reg.Packument(ctx, req.Name)
 	if errors.Is(err, npm.ErrNotFound) {
 		out.State = LookupUnknown
@@ -267,16 +283,93 @@ func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, cut time.Tim
 		out.Publisher = Publisher{State: "named", Name: name}
 	}
 	out.Licence = statedLicence(meta.Licence())
+	s.lookupSignals(ctx, req, project, p, out)
 }
 
-func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Time, out *Lookup) {
+// lookupSignals asks OSV about the version a lookup takes, refusing it
+// when the malicious-packages list names it, then reads its signals from
+// p. A source that does not answer, or a fact the read leaves unread,
+// leaves the facts unchecked, with no check time: Analyse stays open, and
+// the add's analysis asks again.
+func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project *store.Project, p npm.Packument, out *Lookup) {
+	s.mu.Lock()
+	client := s.osv
+	s.mu.Unlock()
+	if client == nil {
+		return
+	}
+	pkg := osv.Package{Ecosystem: "npm", Name: out.Name, Version: out.Version}
+	listed, err := client.Malicious(ctx, []osv.Package{pkg}, 1)
+	if err != nil {
+		logNoAnswer(req, "osv", err)
+		return
+	}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	at := now().UTC()
+	if entries := maliciousOf(pkg, listed[pkg], false); len(entries) > 0 {
+		out.State, out.Refused, out.CheckedAt = LookupRefused, &Refusal{Kind: "malicious", Entries: entries}, instant(at)
+		return
+	}
+	held := map[string][]string{}
+	name := ""
+	if project != nil {
+		set, err := s.projectSet(*project)
+		if err != nil {
+			logNoAnswer(req, "signals", err)
+			return
+		}
+		for n, v := range set.Versions {
+			held[n] = append(held[n], v)
+		}
+		name = project.Name
+	}
+	read := signalReader{
+		reg: s.reg, rule: s.Review.NewPackage, project: name,
+		day: at.Format(time.DateOnly), now: at, list: popular.Of(store.NPM), held: held,
+		registry: Source{Kind: "registry", Host: hostOf(s.reg.Registry)},
+	}
+	found, err := read.one(ctx, out.Name, out.Version, p)
+	if err != nil {
+		logNoAnswer(req, "signals", err)
+		return
+	}
+	// A lookup has no field to name what was not read, and signals read
+	// without it would pass for the whole answer.
+	if found != nil && len(found.NotRead) > 0 {
+		return
+	}
+	out.Signals = []PackageSignal{}
+	if found != nil {
+		out.Signals = found.Signals
+	}
+	out.CheckedAt = instant(at)
+}
+
+// OSVHost is the host the service asks OSV at, "" with no client.
+func (s *Service) OSVHost() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.osv == nil {
+		return ""
+	}
+	return hostOf(cmp.Or(s.osv.URL, osv.DefaultURL))
+}
+
+func (s *Service) lookupPip(ctx context.Context, req LookupRequest, project *store.Project, cut time.Time, out *Lookup) {
 	s.mu.Lock()
 	index := s.index
 	s.mu.Unlock()
 	if index == nil {
 		return
 	}
-	releases, err := index.Releases(ctx, req.Name)
+	page, err := index.Page(ctx, req.Name)
+	var releases []pip.Release
+	if err == nil {
+		releases = page.Releases()
+	}
 	if errors.Is(err, pip.ErrNotFound) {
 		out.State = LookupUnknown
 		return
@@ -301,7 +394,13 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 		}
 		versions = append(versions, r.Version)
 		files[r.Version] = r.Files
-		if t, ok := firstUpload(slices.DeleteFunc(slices.Clone(r.Files), func(f pip.IndexFile) bool { return !isWheel(f) })); ok {
+		// A release with no wheel dates from its first file, so Check can
+		// take it and refuse it.
+		dated := slices.DeleteFunc(slices.Clone(r.Files), func(f pip.IndexFile) bool { return !isWheel(f) })
+		if len(dated) == 0 {
+			dated = r.Files
+		}
+		if t, ok := firstUpload(dated); ok {
 			dates[r.Version] = t
 		}
 	}
@@ -340,6 +439,45 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, cut time.Tim
 			break
 		}
 	}
+	if out.State != LookupFound {
+		return
+	}
+	target := s.addPipTarget()
+	if project != nil {
+		target = project.PipTarget
+	}
+	platform := platformOfPip(target)
+	wheel, kind := pip.ChooseWheel(chosen, platform)
+	s.lookupPipSignals(ctx, req, project, page, wheel, kind == "", out)
+	if out.State != LookupFound {
+		return
+	}
+	if kind != "" {
+		out.State = LookupRefused
+		out.Refused = &Refusal{Kind: "no-wheel", Python: target.Python, Platform: target.OS + " " + target.CPU,
+			Alternative: binaryOf(ctx, index, out.Name, out.Version, platform)}
+	}
+}
+
+// binaryOf is "<name>-binary" when the index holds it at version with a
+// wheel platform installs, "" otherwise or when the index does not answer.
+func binaryOf(ctx context.Context, index *pip.Client, name, version string, platform pip.Platform) string {
+	alt := pip.Normalize(name) + "-binary"
+	if len(alt) > maxLookupName || !pip.ValidName(alt) {
+		return ""
+	}
+	releases, err := index.Releases(ctx, alt)
+	if err != nil {
+		return ""
+	}
+	for _, r := range releases {
+		if pip.SameVersion(r.Version, version) {
+			if _, kind := pip.ChooseWheel(r.Files, platform); kind == "" {
+				return alt
+			}
+		}
+	}
+	return ""
 }
 
 // logNoAnswer records why a step of a lookup gave no answer, by kind. It

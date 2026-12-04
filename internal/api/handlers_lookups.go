@@ -60,6 +60,27 @@ func lookupToAPI(l jobs.Lookup) Lookup {
 			out.Tree = &tree
 		}
 	}
+	// The signals and the entries carry the contract's field names too.
+	// checkedAt says the signals were read, so signals that do not map
+	// leave it out with them.
+	mapped := l.Signals == nil
+	if l.Signals != nil {
+		var signals []PackageSignal
+		if raw, err := json.Marshal(l.Signals); err == nil && json.Unmarshal(raw, &signals) == nil {
+			out.Signals, mapped = &signals, true
+		}
+	}
+	if r := l.Refused; r != nil {
+		refusal := LookupRefusal{Kind: LookupRefusalKind(r.Kind), Python: nonEmpty(r.Python), Platform: nonEmpty(r.Platform), Alternative: nonEmpty(r.Alternative)}
+		var entries []MaliciousEntry
+		if raw, err := json.Marshal(r.Entries); err == nil && json.Unmarshal(raw, &entries) == nil && len(entries) > 0 {
+			refusal.Entries = &entries
+		}
+		out.Refused = &refusal
+	}
+	if t, err := time.Parse(time.RFC3339, l.CheckedAt); err == nil && mapped {
+		out.CheckedAt = &t
+	}
 	return out
 }
 

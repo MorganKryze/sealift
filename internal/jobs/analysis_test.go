@@ -48,14 +48,15 @@ type fakePnpm struct {
 	// can prove which of Project.Target and Settings.Target actually
 	// reached pnpm.
 	targets []store.Target
-	// ages records, in call order, the manifest of each Resolve call and
-	// the minimum release age it asked for.
+	// ages records, in call order, the manifest of each Resolve call, the
+	// minimum release age and the overrides it asked for.
 	ages []resolvedAge
 }
 
 type resolvedAge struct {
-	manifest string
-	days     int
+	manifest  string
+	days      int
+	overrides map[string]string
 }
 
 func (f *fakePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.ResolveResult, error) {
@@ -63,7 +64,7 @@ func (f *fakePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.
 	f.calls++
 	f.dirs = append(f.dirs, in.Dir)
 	f.targets = append(f.targets, in.Target)
-	f.ages = append(f.ages, resolvedAge{string(in.Manifest), in.MinReleaseAgeDays})
+	f.ages = append(f.ages, resolvedAge{string(in.Manifest), in.MinReleaseAgeDays, in.Overrides})
 	if info, statErr := os.Stat(in.Dir); statErr == nil {
 		f.dirModes = append(f.dirModes, info.Mode().Perm())
 	}
@@ -401,6 +402,7 @@ func TestAnalysis_HappyPathAndCandidateFailure(t *testing.T) {
 		Pnpm:     pnpm,
 		Trivy:    trivy,
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -452,7 +454,7 @@ loop:
 	}
 	wantSteps := []string{
 		"validate", "prepare-tools", "resolve-project", "scan-project",
-		"list-candidates", "resolve-candidates", "scan-candidates", "rank", "check-combined",
+		"list-candidates", "resolve-candidates", "scan-candidates", "read-signals", "rank", "check-combined",
 	}
 	if !equalStrings(steps, wantSteps) {
 		t.Fatalf("steps = %v, want %v", steps, wantSteps)
@@ -555,6 +557,7 @@ func TestAnalysis_UsesProjectTargetNotSettingsTarget(t *testing.T) {
 		Pnpm:     pnpm,
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -600,6 +603,7 @@ func TestAnalysis_EveryResolutionHoldsToTheReleaseAge(t *testing.T) {
 		Pnpm:     pnpm,
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: settings,
 		Dir:      pending.Path(),
@@ -648,6 +652,7 @@ func TestAnalysis_CandidateWriteFailureFailsTheJob(t *testing.T) {
 		Pnpm:     &fakePnpm{},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -715,6 +720,7 @@ func TestAnalysis_CombinedCheckConflictLeavesAfterNil(t *testing.T) {
 		Pnpm:     pnpm,
 		Trivy:    trivy,
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -768,6 +774,7 @@ func TestAnalysis_RegistryUnreachable(t *testing.T) {
 		Pnpm:     &fakePnpm{},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: unreachable.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -812,6 +819,7 @@ func TestAnalysis_NoWarningsOrCandidatesSerialiseAsEmptyArrays(t *testing.T) {
 		Pnpm:     &fakePnpm{},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -862,6 +870,7 @@ func TestAnalysis_CancelledRunLeavesDirectory(t *testing.T) {
 		Pnpm:     &fakePnpm{block: true},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -992,6 +1001,7 @@ func TestAnalysisNeverWritesThroughALink(t *testing.T) {
 					"foo@1.0.0": {{id: "CVE-2020-1", severity: "HIGH", fixed: "1.1.0"}},
 				}},
 				Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+				OSV:      quietOSV(t),
 				Project:  proj,
 				Settings: st.Settings(),
 				Dir:      pending.Path(),
@@ -1018,6 +1028,7 @@ func TestAnalysisResolvesANameListedInTwoGroups(t *testing.T) {
 		Pnpm:     &fakePnpm{},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -1074,6 +1085,7 @@ func TestAnalysisCopiesNoLinkedLockfile(t *testing.T) {
 		Pnpm:     runner.NewPnpmCLI(t.TempDir(), "", nil),
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -1130,6 +1142,7 @@ func TestAnalysisRunsThePnpmOfTheProjectTarget(t *testing.T) {
 		Pnpm:     runner.NewPnpmCLI(t.TempDir(), "", nil),
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -1189,6 +1202,7 @@ func TestAnalysisWritesNoLockfileItCannotParse(t *testing.T) {
 					"foo@1.0.0": {{id: "CVE-2020-1", severity: "HIGH", fixed: "1.1.0"}},
 				}},
 				Registry: &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+				OSV:      quietOSV(t),
 				Project:  proj,
 				Settings: st.Settings(),
 				Dir:      pending.Path(),
@@ -1212,6 +1226,7 @@ func TestAnalysisReadsNoFIFOTheToolsAccountLeft(t *testing.T) {
 			Pnpm:     &fakePnpm{},
 			Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 			Registry: &npm.Client{Registry: "http://127.0.0.1:1", Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+			OSV:      quietOSV(t),
 			Project:  proj,
 			Settings: st.Settings(),
 			Dir:      pending.Path(),
@@ -1271,6 +1286,7 @@ func TestAnalysis_WarningDropsRegistryCredentials(t *testing.T) {
 				Pnpm:     &fakePnpm{},
 				Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 				Registry: &npm.Client{Registry: strings.Replace(c.registry, "://", "://alice:s3cret@", 1), Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+				OSV:      quietOSV(t),
 				Project:  proj,
 				Settings: st.Settings(),
 				Dir:      pending.Path(),
@@ -1340,6 +1356,7 @@ func TestAnalysis_WarningsAndEvidenceNameDataPathsRelative(t *testing.T) {
 			updateErr: &fs.PathError{Op: "open", Path: filepath.Join(root, "tools", "trivy", "db", "metadata.json"), Err: fs.ErrPermission},
 		},
 		Registry: &npm.Client{Registry: registryServer(t, map[string]string{"foo": fooDoc, "bar": barDoc, "qux": quxDoc}).URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),
@@ -1411,6 +1428,7 @@ func TestAnalysis_UnresolvableEvidenceHoldsNoURLCredentials(t *testing.T) {
 		Pnpm:     &credentialPnpm{},
 		Trivy:    &fakeTrivy{},
 		Registry: &npm.Client{Registry: registryServer(t, map[string]string{"bar": barDoc}).URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }},
+		OSV:      quietOSV(t),
 		Project:  proj,
 		Settings: st.Settings(),
 		Dir:      pending.Path(),

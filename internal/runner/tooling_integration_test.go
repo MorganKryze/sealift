@@ -86,6 +86,49 @@ func TestPnpmResolvesThreeDependencyProject(t *testing.T) {
 	}
 }
 
+// chalk 4.1.2 asks for supports-color ^7.1.0, which resolves to 7.2.0
+// unless an override holds it. pnpm 11 stopped reading package.json's pnpm
+// field, so the override must hold through the workspace file. pnpm 12
+// ships no pnpm.cjs, so no target runs it.
+func TestPnpmHoldsAnOverrideInEveryVersion(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not found on PATH: install Node.js to run this test")
+	}
+	dataDir := t.TempDir()
+	mgr := tools.NewManager(testVolume{root: dataDir}, &http.Client{Timeout: 2 * time.Minute}, slog.Default())
+	cli := NewPnpmCLI(filepath.Join(dataDir, "cache", "pnpm"), "", nil)
+	for _, version := range []string{"10.34.5", "11.29.0"} {
+		t.Run(version, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			pnpmBin, err := mgr.EnsurePnpm(ctx, version)
+			if err != nil {
+				t.Fatalf("EnsurePnpm: %v", err)
+			}
+			target := testTarget()
+			target.PnpmVer = version
+			res, err := cli.Resolve(ctx, ResolveInput{Dir: t.TempDir(), PnpmCJS: pnpmBin, Manifest: []byte(`{"name":"probe","private":true,"dependencies":{"chalk":"4.1.2"}}`),
+				Target: target, Overrides: map[string]string{"supports-color": "7.1.0"}})
+			if err != nil {
+				t.Fatalf("Resolve: %v\noutput:\n%s", err, res.Output)
+			}
+			pkgs, err := npm.ParseLockfile(bytes.NewReader(res.Lockfile))
+			if err != nil {
+				t.Fatalf("ParseLockfile: %v", err)
+			}
+			var held []string
+			for _, p := range pkgs {
+				if p.Name == "supports-color" {
+					held = append(held, p.Version)
+				}
+			}
+			if len(held) != 1 || held[0] != "7.1.0" {
+				t.Errorf("supports-color held at %v, want 7.1.0 alone\noutput:\n%s", held, res.Output)
+			}
+		})
+	}
+}
+
 func TestTrivyScansResolvedProject(t *testing.T) {
 	trivyBin, err := exec.LookPath("trivy")
 	if err != nil {

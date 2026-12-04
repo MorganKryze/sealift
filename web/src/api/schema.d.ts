@@ -465,10 +465,10 @@ export interface components {
             name: string;
             ecosystem: components["schemas"]["Ecosystem"];
             /**
-             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases
+             * @description found; unknown when the source has no package of this name, or not the named version; too-new when the named version is younger than the minimum release age, or, with a name alone, when every stable release is; malformed when the name or the version breaks the ecosystem's rule; not-available when the source did not answer in time, when the instance has no pip index, when the named version has no date, or when the name alone has only pre-releases or undated releases; refused when the version taken cannot cross, as refused says. Absent from an instance older than the signals: refused.
              * @enum {string}
              */
-            state: "found" | "unknown" | "too-new" | "malformed" | "not-available";
+            state: "found" | "unknown" | "too-new" | "malformed" | "not-available" | "refused";
             /** @description The rule a malformed name or version breaks, present only then */
             rule?: string;
             /** @description The version taken, or the named one; absent when none is known */
@@ -485,6 +485,27 @@ export interface components {
             publisher: components["schemas"]["LookupPublisher"];
             licence: components["schemas"]["LookupLicence"];
             tree?: components["schemas"]["LookupTree"];
+            /** @description The signals read on the version taken, in the order New publisher, Provenance gone, Look-alike name, New package, Install script; empty when none. Absent when the facts were not checked: OSV or the registry did not answer, the version was refused, or the instance is older than the signals. Absent too when the registry answered but left a fact unread: its document gives a version no date, or the version taken and the one before both carry an attestation and either statement did not answer. */
+            signals?: components["schemas"]["PackageSignal"][];
+            refused?: components["schemas"]["LookupRefusal"];
+            /**
+             * Format: date-time
+             * @description When OSV and the registry were read for the signals, in UTC. Absent when they were not, when the registry left a fact unread as signals says, and from an instance older than the signals.
+             */
+            checkedAt?: string;
+        };
+        /** @description Why the version taken cannot cross: malicious when OSV's malicious-packages list names it, no-wheel when a pip release has no wheel for the target. Present only when the state is refused. */
+        LookupRefusal: {
+            /** @enum {string} */
+            kind: "malicious" | "no-wheel";
+            /** @description The list's entries naming the version, withdrawn ones left out, sorted by id, at most 3. Present only for malicious. */
+            entries?: components["schemas"]["MaliciousEntry"][];
+            /** @description The target's Python version. Present only for no-wheel. */
+            python?: string;
+            /** @description The target's platform. Present only for no-wheel. */
+            platform?: string;
+            /** @description The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one. */
+            alternative?: string;
         };
         /** @description A package at an exact version. */
         Pin: {
@@ -664,6 +685,7 @@ export interface components {
             ephemeral: boolean;
             /** @description Present in ephemeral mode only. */
             idleMinutes?: number;
+            signals?: components["schemas"]["InstanceSignals"];
             /** @description Whether every item of the preparation is ready. */
             ready: boolean;
             /** @description A database refresh that failed while an older database stays in use, with its cause. */
@@ -673,6 +695,23 @@ export interface components {
             brand: components["schemas"]["Brand"];
             policy: components["schemas"]["Policy"];
             tools: components["schemas"]["InstanceTools"];
+        };
+        /** @description What the signals are read against. Absent from an instance older than the signals. */
+        InstanceSignals: {
+            /** @description The popular-name lists in the binary, npm then PyPI. */
+            lists: components["schemas"]["PopularList"][];
+            /** @description The host OSV is asked at. Absent when the instance has no OSV address. */
+            osv?: string;
+        };
+        /** @description One popular-name list in the binary. */
+        PopularList: {
+            ecosystem: components["schemas"]["Ecosystem"];
+            /** @description The UTC day its sources were read. */
+            date: string;
+            /** @description The period of its download counts; absent for a list of ranks. */
+            period?: string;
+            /** @description The sha256 of the list's file. */
+            sha256: string;
         };
         /** @description One thing an analysis needs, as the start prepares it. */
         PreparingItem: {
@@ -742,6 +781,12 @@ export interface components {
             yanked: components["schemas"]["ReviewRule"];
             /** @description What an add needs when a package it brings names a peer range that excludes the project's version. Absent from an instance older than adds. */
             peerMismatch?: components["schemas"]["ReviewRule"];
+            newPackage?: components["schemas"]["NewPackagePolicy"];
+        };
+        /** @description When an entering package counts as new: its first version younger than days, or fewer than versions published; 0 turns that half off. Absent from an instance older than the signals. */
+        NewPackagePolicy: {
+            days: number;
+            versions: number;
         };
         /**
          * @description reason lets the selection cross with a reason written for it; refuse stops it.
@@ -832,9 +877,31 @@ export interface components {
             message: string;
             missing?: components["schemas"]["Missing"];
         };
-        /** @description The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. */
+        /** @description The dependencies the analysis leaves out, by name, or the hidden dependencies it pins; a body names one of the two, and a request with a body names the analysis it retries. Each dependency left out must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. Each pin names a hidden npm dependency of an update and the version the retried analysis offers for it in pinOffers, with its reason; at most 20 with the pins the retried analysis held, which the new one keeps. A body without pins was the only form before sealift could pin. */
         QueueAnalysisRequest: {
-            without: string[];
+            without?: string[];
+            pins?: components["schemas"]["PinRequest"][];
+        };
+        /** @description One hidden dependency to hold at the version offered, with its reason. */
+        PinRequest: {
+            name: string;
+            version: string;
+            reason: string;
+        };
+        /** @description What Pin offers for a hidden dependency: version, the newest version by an account that published the earlier versions that every range asking for the package accepts and the minimum release age allows; held, the version the project held (absent when it held none); cves, the held version's CVEs whose fix lies above version; or cause, why no version fits. */
+        PinOffer: {
+            version?: string;
+            held?: string;
+            cves?: string[];
+            cause?: string;
+        };
+        /** @description A hidden dependency every resolve of the analysis held at to, where the resolve took from, with path from a direct dependency to its parent and the reason given. */
+        PinChoice: {
+            name: string;
+            from: string;
+            to: string;
+            path?: string[];
+            reason: string;
         };
         /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer. */
         Missing: {
@@ -937,10 +1004,135 @@ export interface components {
             families?: components["schemas"]["Family"][];
             /** @description The dependencies this analysis left out, sorted by name, each with the registry that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
             without?: components["schemas"]["MissingDependency"][];
+            /** @description Each package an update or an add brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a version a tree of the analysis holds, the project's own included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description What Pin offers for each hidden package of an npm update that carries a signal, keyed by name@version. Absent when none, and from an analysis written before sealift could pin. */
+            pinOffers?: {
+                [key: string]: components["schemas"]["PinOffer"];
+            };
+            /** @description The hidden dependencies every resolve of this analysis held, sorted by name. Absent when it pinned none, and from an analysis written before sealift could pin. */
+            pins?: components["schemas"]["PinChoice"][];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
             };
+        };
+        /** @description A package an update or an add brings, with the signals read on it. */
+        Signalled: {
+            name: string;
+            version: string;
+            /** @description Absent when a direct dependency does not pull it in itself. */
+            direct?: boolean;
+            /** @description The shortest path of names from a direct dependency to the package that pulls this one in, first in name order on a tie. Absent for a direct dependency. */
+            path?: string[];
+            /** @description The version's publication, RFC 3339 in UTC. */
+            published?: string;
+            /** @description The UTC days of the earlier versions, oldest first, the newest 500. */
+            dates?: string[];
+            signals: components["schemas"]["PackageSignal"][];
+            /** @description Facts the registry did not answer, which raised no signal, such as `roles`. A pip package whose roles were read, held by the last sealed crossing at another version that recorded none, lists `roles: no earlier record`. Absent when every fact was read. */
+            notRead?: string[];
+        };
+        /** @description One signal, with the day it was read, its source and its raw facts. */
+        PackageSignal: {
+            /** @enum {string} */
+            kind: "new-publisher" | "provenance-gone" | "look-alike" | "new-package" | "install-script";
+            /** @description The UTC day the facts were read. */
+            seen: string;
+            source: components["schemas"]["SignalSource"];
+            facts: components["schemas"]["SignalFacts"];
+        };
+        SignalSource: {
+            /** @description registry, popular or project. */
+            kind: string;
+            host?: string;
+            /** @description The popular list's version, its date and the sha256 of its file. */
+            list?: string;
+            project?: string;
+            crossing?: string;
+        };
+        /** @description The raw facts of a signal; each kind sets its own fields, the others are absent. */
+        SignalFacts: {
+            publisher?: string;
+            published?: string;
+            earlier?: components["schemas"]["PublisherRun"][];
+            earlierCount?: number;
+            attested?: boolean;
+            repository?: string;
+            before?: components["schemas"]["AttestedVersion"];
+            like?: string;
+            rule?: string;
+            edits?: number;
+            /** @description The popular name's rank on npm's list. */
+            rank?: number;
+            /**
+             * Format: int64
+             * @description The popular name's download count over period, on PyPI's list only.
+             */
+            downloads?: number;
+            period?: string;
+            created?: string;
+            versions?: number;
+            script?: string;
+            command?: string;
+            previous?: string;
+            notRead?: string[];
+            /** @description pip's New publisher: each account with a role on the project that the last sealed crossing did not record, sorted by account, then role. */
+            roles?: components["schemas"]["PipRole"][];
+            /** @description pip's New publisher: the accounts the last sealed crossing recorded, sorted by account, then role. */
+            recorded?: components["schemas"]["PipRole"][];
+        };
+        /** @description An account with a role on a pip project, as the index lists it. */
+        PipRole: {
+            /** @example Owner */
+            role: string;
+            user: string;
+        };
+        /** @description Consecutive earlier versions by one publisher. A version the project held that the registry does not date is a run of its own, last, with firstDate and lastDate empty. */
+        PublisherRun: {
+            from: string;
+            to: string;
+            count: number;
+            firstDate: string;
+            lastDate: string;
+            publisher: string;
+            repository?: string;
+            workflow?: string;
+        };
+        /** @description What the attestation of the version before said, as the registry served it. */
+        AttestedVersion: {
+            version: string;
+            published?: string;
+            repository?: string;
+            workflow?: string;
+            ref?: string;
+            builtBy?: string;
+            statement?: string;
+            /** Format: int64 */
+            logIndex?: number;
+        };
+        /** @description An entry of OSV's malicious-packages list naming a version. */
+        MaliciousEntry: {
+            name: string;
+            version: string;
+            id: string;
+            published?: string;
+            modified: string;
+            summary?: string;
+            /** @description True when the project already held the version: npm's own tree, or pip's last sealed crossing. Analysing again keeps such a version, so the refusal names the step that removes it. Absent otherwise, and from a lookup. */
+            held?: boolean;
+        };
+        /** @description When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them. */
+        SignalsChecked: {
+            day: string;
+            registry: string;
+            osv: string;
+            lists: string[];
+            /** @description Signalled packages found beyond those kept: at most 10,000, and at most 16 MiB of them as stored. Absent when none. */
+            count?: number;
         };
         /** @description What one CVE does, as the Trivy report words it, cleaned and bounded. Each field is absent when the report does not give it. */
         Advisory: {
@@ -984,6 +1176,11 @@ export interface components {
             /** @description The pins this analysis left out, sorted by name, each with the index that did not hold it. Absent when it left none out, and from an analysis written before sealift could leave one out. */
             without?: components["schemas"]["MissingDependency"][];
             missing?: components["schemas"]["Missing"];
+            /** @description Each package the last sealed crossing did not hold at its version (every package with none) that carries a signal or a fact not read, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1012,6 +1209,8 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
+            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
+            roles?: components["schemas"]["PipRole"][];
         };
         /** @description A line of a requirements file that pins a package */
         PipPlace: {
@@ -1117,11 +1316,11 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group. `pin` names one hidden dependency the analysis pinned; absent before sealift could pin. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing";
-            /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. */
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing" | "signal" | "pin";
+            /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. A signal reason names each package it covers as name@version, at most 471 bytes: one package, or every package of one group. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
             text: string;
@@ -1137,9 +1336,9 @@ export interface components {
             reasonProblems: string[];
             signed: components["schemas"]["ReviewSigned"];
         };
-        /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes. */
+        /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch and missing. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
             kind: string;
             dependencies: string[];
             version: string;
@@ -1147,6 +1346,7 @@ export interface components {
             cves?: string[];
             peer?: string;
             peerVersion?: string;
+            group?: string;
             covered: boolean;
         };
         /** @description The lists the seal would sign. added holds each package an add names, without via, and each hidden one under the via it ships with. moves holds each version change, jump marking one that leaves its line. */

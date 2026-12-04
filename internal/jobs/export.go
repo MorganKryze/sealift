@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/report"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -65,8 +66,11 @@ type Export struct {
 	Analysis AnalysisRef
 	Request  ExportRequest
 	Review   policy.Review // the review rules the request was checked against
-	Dir      string
-	ID       string
+	// OSV is asked once more about every package the export ships; nil
+	// refuses the export.
+	OSV *osv.Client
+	Dir string
+	ID  string
 
 	beforeStrip, beforeArchive func() // a test's hooks after the download and strip steps
 }
@@ -87,6 +91,10 @@ type ExportRequest struct {
 	// ProjectHolders maps each "name@version" of the project's lockfile to
 	// the direct dependencies whose tree holds it.
 	ProjectHolders map[string][]string `json:"-"`
+	// Shipped holds each "name@version" the archive would carry: the
+	// selected versions' lockfiles, and the project's when it ships, kept
+	// to the packages the target's platform installs.
+	Shipped map[string]bool `json:"-"`
 }
 
 // Kind identifies this job to the queue and in its events.
@@ -158,7 +166,7 @@ func (e *Export) Run(ctx context.Context, emit func(Event)) (err error) {
 		emitFailedStep(record, "package-list", 0, err)
 		return err
 	}
-	pkgs, err := e.packageList(record)
+	pkgs, err := e.packageList(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -236,7 +244,7 @@ func (e *Export) pruneWorkingFiles() error {
 // packageList is step 1: the union of the lockfiles of every selected
 // version of every dependency, plus the project lockfile when the flag is
 // on, platform filtered and deduped by name and version.
-func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
+func (e *Export) packageList(ctx context.Context, emit func(Event)) ([]npm.LockPackage, error) {
 	start := time.Now()
 	emitStep(emit, "package-list", store.Running, 0)
 
@@ -276,6 +284,8 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 			return nil, err
 		}
 	}
+	// The versions the project's tree ships: a new analysis keeps them.
+	projectKeys := map[string]bool{}
 	if e.Request.IncludeProject {
 		lock, err := e.readLockfile(filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml"))
 		if err != nil {
@@ -283,6 +293,9 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 			return nil, err
 		}
 		add(lock)
+		for _, p := range lock {
+			projectKeys[p.Key()] = true
+		}
 	}
 
 	keys := make([]string, 0, len(byKey))
@@ -291,8 +304,20 @@ func (e *Export) packageList(emit func(Event)) ([]npm.LockPackage, error) {
 	}
 	sort.Strings(keys)
 	pkgs := make([]npm.LockPackage, len(keys))
+	asked := make([]osv.Package, len(keys))
+	// The review signs the signals of what this list ships, whatever
+	// the request carried.
+	e.Request.Shipped = make(map[string]bool, len(keys))
 	for i, k := range keys {
 		pkgs[i] = byKey[k]
+		asked[i] = osv.Package{Ecosystem: "npm", Name: pkgs[i].Name, Version: pkgs[i].Version}
+		e.Request.Shipped[k] = true
+	}
+	if err := recheckMalicious(ctx, e.OSV, asked, func(p osv.Package) bool { return projectKeys[p.Name+"@"+p.Version] }, func(kept []string) string {
+		return ", and the project's own tree holds " + andList(kept) + ": replace package.json and analyse again"
+	}, e.Settings.ResolveParallelism); err != nil {
+		emitFailedStep(emit, "package-list", time.Since(start), err)
+		return nil, err
 	}
 	emitStep(emit, "package-list", store.Done, time.Since(start))
 	return pkgs, nil
@@ -1272,4 +1297,49 @@ func emitFailedStep(emit func(Event), name string, d time.Duration, err error) {
 // export's download step calls this.
 func progressEvent(done, total, cacheHits int) Event {
 	return Event{Kind: "progress", Data: mustJSON(progressData{Step: "download", Done: done, Total: total, CacheHits: &cacheHits})}
+}
+
+// recheckMalicious asks OSV once more about every package an export
+// ships, and refuses the export on a MAL- entry that names one, or when
+// OSV does not answer: an unread list must never read as a clean one. It
+// is the one read at seal, and it can only refuse. held reports a version
+// the project's own files hold, which analysing again keeps: heldStep
+// words the step that removes those it is given.
+func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package, held func(osv.Package) bool, heldStep func([]string) string, parallel int) error {
+	if c == nil {
+		// Analysing again meets the same missing address.
+		return fmt.Errorf("jobs: %w: set SEALIFT_OSV_URL and restart sealift", errNoOSV)
+	}
+	listed, err := c.Malicious(ctx, shipped, max(parallel, 1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("jobs: OSV did not answer the malware check (%w): analyse again", err)
+	}
+	var hits, kept []string
+	for _, p := range shipped {
+		for _, e := range listed[p] {
+			hits = append(hits, fmt.Sprintf("%s %s as %s", p.Name, p.Version, e.ID))
+		}
+		if len(listed[p]) > 0 && held(p) {
+			kept = append(kept, p.Name+" "+p.Version)
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	step := ": analyse again"
+	if len(kept) > 0 {
+		step = heldStep(shown(kept))
+	}
+	return fmt.Errorf("jobs: OSV malicious packages now lists %s%s", andList(shown(hits)), step)
+}
+
+// shown is list cut to shownProblems, with a count of the rest.
+func shown(list []string) []string {
+	if n := len(list); n > shownProblems {
+		return append(list[:shownProblems:shownProblems], fmt.Sprintf("%d more", n-shownProblems))
+	}
+	return list
 }

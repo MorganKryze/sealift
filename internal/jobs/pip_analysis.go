@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
+	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
@@ -29,8 +31,10 @@ type PipAnalysis struct {
 	Uv       runner.Uv
 	Trivy    runner.Trivy
 	Index    *pip.Client
+	OSV      *osv.Client // nil stops the analysis at read-signals
 	Project  store.Project
 	Settings store.Settings
+	Review   policy.Review
 	Dir, ID  string // the pending analyses/<id> directory and its id
 	Add      *Add   // the add this analysis takes; nil for an update
 	// Without lists the pins of the set this update leaves out, as
@@ -63,6 +67,12 @@ type PipResult struct {
 	Add        *AddResult           `json:"add,omitempty"`        // an add's; absent for an update and before adds
 	Without    []MissingDependency  `json:"without,omitempty"`    // the pins left out; absent when none, and before sealift could leave one out
 	Missing    *Missing             `json:"missing,omitempty"`    // the pins not on the index, with the offer; absent when none, and before sealift recorded it
+	// The signals of the packages the previous sealed crossing did not
+	// hold, OSV's entries naming them, and when they were read; absent
+	// before sealift read them.
+	Signals        []Signalled     `json:"signals,omitempty"`
+	Malicious      []Malicious     `json:"malicious,omitempty"`
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -77,6 +87,11 @@ type PipPackage struct {
 	CVEs     []PipFinding `json:"cves"`               // sorted by severity, then id
 	Yanked   *PipYanked   `json:"yanked,omitempty"`   // absent when the index keeps the release
 	Previous *PipPrevious `json:"previous,omitempty"` // absent for a new package and with no previous crossing
+	// Roles are as the index served them at this analysis. A package held
+	// at the same version, or whose roles were not read (its Signalled
+	// entry lists "roles" in NotRead), carries those the last sealed
+	// crossing recorded.
+	Roles []PipRole `json:"roles,omitempty"`
 }
 
 // PipPrevious is a package as the previous crossing held it.
@@ -159,6 +174,10 @@ type pipRun struct {
 	uvBin      string
 	resolved   []runner.Resolved    // with each blocked pin at its version
 	indexFiles map[string]indexPage // by name@version, each page read once
+	// sealed maps each name the last sealed crossing held to its version,
+	// read once by choose-wheels; nil until then.
+	sealed     map[string]string
+	crossing   *crossingRead        // the previous crossing, read once per run; nil until then
 	wheels     map[string]PipWheel  // by normalized name
 	yanked     map[string]PipYanked // by normalized name
 	blocking   []PipBlocking        // every package with no wheel the target can install
@@ -168,6 +187,7 @@ type pipRun struct {
 	warnings   []string
 	before     Set                 // the set an add starts from; empty for an update
 	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
+	result     *PipResult          // what scan built and read-signals completes, written last
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -259,7 +279,10 @@ func (r *pipRun) resolveAndScan() error {
 	if err := r.stepChooseWheels(r.resolved); err != nil {
 		return err
 	}
-	return r.stepScan()
+	if err := r.stepScan(); err != nil {
+		return err
+	}
+	return r.stepReadSignals()
 }
 
 // stepValidate parses the stored files and copies them under
@@ -509,8 +532,8 @@ func (r *pipRun) resolveVias(dir string, constraints []pip.Pin, exempt []string)
 
 // stepScan scans the resolved set with Trivy, together with each version
 // the previous crossing held, keeping the report as project.trivy.json,
-// and writes pip-result.json. A scan failure stops the job, so a done
-// analysis never stands for a scan that did not run.
+// and builds the result read-signals completes. A scan failure stops the
+// job, so a done analysis never stands for a scan that did not run.
 func (r *pipRun) stepScan() error {
 	return r.runStep("scan", func() error {
 		previous, earlier := r.previousCrossing()
@@ -605,7 +628,8 @@ func (r *pipRun) stepScan() error {
 		if len(outside) > 0 {
 			result.Warnings = append(result.Warnings, causeText(r.root, outsideWarning(outsideFindings, outside)))
 		}
-		return r.a.Store.WriteJSON(r.resultPath(), result)
+		r.result = &result
+		return nil
 	})
 }
 
@@ -613,7 +637,7 @@ func (r *pipRun) stepScan() error {
 // name, and logs what it found. One that does not read adds a warning and
 // counts as none.
 func (r *pipRun) previousCrossing() (*PipPreviousCrossing, []runner.Resolved) {
-	previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt)
+	previous, earlier, err := r.readCrossing()
 	switch {
 	case err != nil:
 		r.log(causeText(r.root, err.Error()))
@@ -628,6 +652,24 @@ func (r *pipRun) previousCrossing() (*PipPreviousCrossing, []runner.Resolved) {
 		len(earlier), plural(len(earlier), "package", "packages")))
 	slices.SortStableFunc(earlier, func(a, b runner.Resolved) int { return strings.Compare(a.Name, b.Name) })
 	return previous, earlier
+}
+
+// crossingRead is the store's answer for the previous crossing.
+type crossingRead struct {
+	previous *PipPreviousCrossing
+	earlier  []runner.Resolved
+	err      error
+}
+
+// readCrossing reads the previous crossing once per run, so choose-wheels
+// and scan compare with the same one even when an export ends between
+// them. Callers get their own copy of the set.
+func (r *pipRun) readCrossing() (*PipPreviousCrossing, []runner.Resolved, error) {
+	if r.crossing == nil {
+		previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt)
+		r.crossing = &crossingRead{previous: previous, earlier: earlier, err: err}
+	}
+	return r.crossing.previous, slices.Clone(r.crossing.earlier), r.crossing.err
 }
 
 // outsideWarning tells how many findings matched no package of the set,

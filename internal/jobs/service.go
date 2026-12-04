@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -39,6 +40,12 @@ var ErrNothingToExport = errors.New("jobs: the export selects no version and lea
 // An add asks reasons only for what it brings, so the project's own
 // packages would cross unchecked.
 var ErrAddProjectTree = errors.New("jobs: an add's export packs the packages the add brings and their trees, never the project tree")
+
+// ErrTargetChanged reports an export of an npm analysis whose project now
+// targets another platform. The analysis read signals and asked OSV only
+// of the builds its own platform installs, so the export would ship
+// builds nothing checked.
+var ErrTargetChanged = errors.New("jobs: the project's target platform changed after the analysis")
 
 // ErrInvalidSelection reports a QueueExport call whose selection names one
 // or more versions the analysis did not resolve. Bad holds every
@@ -115,6 +122,7 @@ type Service struct {
 	mu          sync.Mutex
 	uv          runner.Uv   // nil until SetPip
 	index       *pip.Client // nil until SetPip
+	osv         *osv.Client // nil until SetOSV
 	byQueueID   map[string]*trackedJob
 	byJobKey    map[jobKey]*trackedJob
 	byProjectID map[string]*trackedJob // the one job Service is tracking for a project, queued or running
@@ -177,26 +185,35 @@ func (s *Service) SetPip(uv runner.Uv, index *pip.Client) {
 	s.uv, s.index = uv, index
 }
 
+// SetOSV gives the Service the client that asks OSV which packages its
+// malicious-packages list names.
+func (s *Service) SetOSV(c *osv.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.osv = c
+}
+
 // QueueAnalysis reserves a directory for a new analysis of project and
 // submits it to the queue, returning its queued state at once. The
 // project's ecosystem picks the job. The analysis job itself owns
 // committing that directory, on every path including failure and
 // cancellation.
 func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, "", nil)
+	return s.queueAnalysis(projectID, "", nil, nil)
 }
 
 // RetryAnalysis queues the analysis analysisID of project again: its add,
 // moves included, when it is an add that stopped, an update otherwise,
 // leaving out what that update left out.
 func (s *Service) RetryAnalysis(projectID, analysisID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, analysisID, nil)
+	return s.queueAnalysis(projectID, analysisID, nil, nil)
 }
 
 // queueAnalysis queues an update of project, or the analysis retry names
 // again. names, when not nil, are the dependencies the update leaves out
-// (see AnalyseWithout).
-func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.AnalysisInfo, error) {
+// (see AnalyseWithout); pins, when not nil, the hidden dependencies it
+// holds (see AnalyseWithPins). A retry keeps the retried analysis' pins.
+func (s *Service) queueAnalysis(projectID, retry string, names []string, pins []PinRequest) (store.AnalysisInfo, error) {
 	unlock := s.lockProject(projectID)
 	defer unlock()
 	s.queueing.RLock()
@@ -212,7 +229,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
 		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
 	}
-	if retry != "" && names == nil {
+	if retry != "" && names == nil && pins == nil {
 		add, err := s.stoppedAdd(projectID, retry)
 		if err != nil {
 			return store.AnalysisInfo{}, err
@@ -221,7 +238,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			return s.queueAddLocked(project, *add)
 		}
 	}
-	if names != nil {
+	if names != nil || pins != nil {
 		s.mu.Lock()
 		_, busy := s.byProjectID[projectID]
 		s.mu.Unlock()
@@ -230,6 +247,10 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 		}
 	}
 	without, err := s.withoutFor(project, retry, names)
+	if err != nil {
+		return store.AnalysisInfo{}, err
+	}
+	pinned, err := s.pinsFor(project, retry, pins)
 	if err != nil {
 		return store.AnalysisInfo{}, err
 	}
@@ -255,6 +276,12 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			return store.AnalysisInfo{}, fmt.Errorf("jobs: write without.json: %w", err)
 		}
 	}
+	if len(pinned) > 0 {
+		if err := s.store.WriteJSON(filepath.Join(pending.Path(), "pins.json"), pinned); err != nil {
+			_ = pending.Discard()
+			return store.AnalysisInfo{}, fmt.Errorf("jobs: write pins.json: %w", err)
+		}
+	}
 	createdAt, _ := store.JobCreatedAt(pending.ID())
 	if err := s.seedPending(pending, createdAt, project); err != nil {
 		_ = pending.Discard()
@@ -267,12 +294,14 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 		Pnpm:     s.pnpm,
 		Trivy:    s.trivy,
 		Registry: s.reg,
+		OSV:      s.osv,
 		Project:  project,
 		Settings: settings,
 		Review:   s.Review,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 		Without:  without,
+		Pins:     pinned,
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{
@@ -281,8 +310,10 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			Uv:       uv,
 			Trivy:    s.trivy,
 			Index:    index,
+			OSV:      s.osv,
 			Project:  project,
 			Settings: settings,
+			Review:   s.Review,
 			Dir:      pending.Path(),
 			ID:       pending.ID(),
 			Without:  without,
@@ -372,6 +403,7 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 		Analysis: AnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
 		Request:  req,
 		Review:   s.Review,
+		OSV:      s.osv,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 	}
@@ -405,6 +437,7 @@ func (s *Service) queuePipExport(project store.Project, analysisID string, req E
 		Settings: s.store.Settings(),
 		Analysis: PipAnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
 		Reasons:  req.Reasons,
+		OSV:      s.osv,
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 	}
@@ -425,6 +458,11 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 	var result Result
 	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
 		return Result{}, req, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
+	}
+	// An analysis from before the signals read none for any build, so
+	// another platform opens no gap there and it exports as it did.
+	if result.SignalsChecked != nil && platformOf(project.Target) != platformOf(result.Target) {
+		return Result{}, req, fmt.Errorf("%w, from %s to %s: analyse again", ErrTargetChanged, platformWords(result.Target), platformWords(project.Target))
 	}
 	if result.Add != nil && req.IncludeProject {
 		return Result{}, req, ErrAddProjectTree
@@ -453,6 +491,13 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 			}
 			req.ProjectHolders = holders
 		}
+	}
+	if len(result.Signals) > 0 || len(result.Malicious) > 0 {
+		shipped, err := shippedKeys(filepath.Join(project.Dir, "analyses", analysisID), platformOf(project.Target), req)
+		if err != nil {
+			return Result{}, req, err
+		}
+		req.Shipped = shipped
 	}
 	return result, req, nil
 }
@@ -865,4 +910,38 @@ func projectHolders(analysisDir string, keys []string) (map[string][]string, err
 		return nil, nil
 	}
 	return holders, nil
+}
+
+// platformWords words t's platform as the export summary does, such as
+// "linux/x64 glibc".
+func platformWords(t store.Target) string {
+	return cleanName(strings.TrimSpace(t.OS + "/" + t.CPU + " " + t.Libc))
+}
+
+// shippedKeys reads the lockfiles the export packs into the "name@version"
+// keys the archive would carry: those platform accepts, as the export's
+// package list keeps. An unreadable lockfile fails the check, as it would
+// fail the package list.
+func shippedKeys(analysisDir string, platform npm.Platform, req ExportRequest) (map[string]bool, error) {
+	e := &Export{Analysis: AnalysisRef{Dir: analysisDir}}
+	paths := []string{}
+	for _, name := range sortedKeys(req.Selection) {
+		for _, version := range req.Selection[name] {
+			paths = append(paths, e.candidateLockfilePath(name, version))
+		}
+	}
+	if req.IncludeProject {
+		paths = append(paths, filepath.Join(analysisDir, "project", "pnpm-lock.yaml"))
+	}
+	shipped := map[string]bool{}
+	for _, path := range paths {
+		pkgs, err := e.readLockfile(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range platform.Filter(pkgs) {
+			shipped[p.Key()] = true
+		}
+	}
+	return shipped, nil
 }

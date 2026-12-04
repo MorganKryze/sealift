@@ -335,7 +335,7 @@ func TestPipTargetFromThePolicy(t *testing.T) {
 }
 
 func TestReviewDefaults(t *testing.T) {
-	want := Review{ProposeOtherMajors: false, MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}
+	want := Review{ProposeOtherMajors: false, MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}
 	if got := DefaultReview(); got != want {
 		t.Errorf("DefaultReview() = %+v, want %+v", got, want)
 	}
@@ -361,11 +361,11 @@ func TestPolicyReadsTheReviewRules(t *testing.T) {
 		body string
 		want Review
 	}{
-		{"review:\n  proposeOtherMajors: true\n  majorJump: refuse\n  cveWithoutFix: refuse\n", Review{ProposeOtherMajors: true, MajorJump: Refuse, CVEWithoutFix: Refuse, Yanked: AskReason, PeerMismatch: AskReason}},
-		{"review:\n  proposeOtherMajors: false\n  majorJump: reason\n  cveWithoutFix: reason\n", Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}},
-		{"review:\n  proposeOtherMajors: true\n", Review{ProposeOtherMajors: true, MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}},
-		{"review:\n  majorJump: refuse\n", Review{MajorJump: Refuse, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason}},
-		{"review:\n  cveWithoutFix: refuse\n", Review{MajorJump: AskReason, CVEWithoutFix: Refuse, Yanked: AskReason, PeerMismatch: AskReason}},
+		{"review:\n  proposeOtherMajors: true\n  majorJump: refuse\n  cveWithoutFix: refuse\n", Review{ProposeOtherMajors: true, MajorJump: Refuse, CVEWithoutFix: Refuse, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}},
+		{"review:\n  proposeOtherMajors: false\n  majorJump: reason\n  cveWithoutFix: reason\n", Review{MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}},
+		{"review:\n  proposeOtherMajors: true\n", Review{ProposeOtherMajors: true, MajorJump: AskReason, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}},
+		{"review:\n  majorJump: refuse\n", Review{MajorJump: Refuse, CVEWithoutFix: AskReason, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}},
+		{"review:\n  cveWithoutFix: refuse\n", Review{MajorJump: AskReason, CVEWithoutFix: Refuse, Yanked: AskReason, PeerMismatch: AskReason, NewPackage: NewPackage{Days: 30, Versions: 3}}},
 	} {
 		p, err := Load(writePolicy(t, c.body), store.Settings{}, false)
 		if err != nil {
@@ -479,4 +479,80 @@ func TestPolicyRefusesAnUnknownReviewRule(t *testing.T) {
 	refused(t, "review:\n  majorJumps: refuse\n", "review.majorJumps", "unknown key", "line 2")
 	refused(t, "review:\n  proposeOtherMajors: sometimes\n", "line 2", "wrong type")
 	refused(t, "review:\n  majorJump: [reason]\n", "line 2", "wrong type")
+}
+
+func TestPolicyReadsReviewNewPackageDaysAndVersions(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want NewPackage
+	}{
+		{"review:\n  newPackage:\n    days: 60\n    versions: 5\n", NewPackage{Days: 60, Versions: 5}},
+		{"review:\n  newPackage:\n    days: 7\n", NewPackage{Days: 7, Versions: 3}},
+		{"review:\n  newPackage:\n    versions: 10\n", NewPackage{Days: 30, Versions: 10}},
+		{"review:\n  newPackage:\n    days: 3650\n    versions: 1000\n", NewPackage{Days: 3650, Versions: 1000}},
+	} {
+		p, err := Load(writePolicy(t, c.body), store.Settings{}, false)
+		if err != nil {
+			t.Errorf("Load(%q): %v", c.body, err)
+			continue
+		}
+		if p.Review.NewPackage != c.want {
+			t.Errorf("Load(%q).Review.NewPackage = %+v, want %+v", c.body, p.Review.NewPackage, c.want)
+		}
+	}
+}
+
+func TestNewPackageDefaultsTo30DaysAnd3Versions(t *testing.T) {
+	want := NewPackage{Days: 30, Versions: 3}
+	if got := DefaultReview().NewPackage; got != want {
+		t.Errorf("DefaultReview().NewPackage = %+v, want %+v", got, want)
+	}
+	for name, path := range map[string]string{
+		"no file":                 "",
+		"a review without it":     writePolicy(t, "review:\n  majorJump: refuse\n"),
+		"an empty newPackage":     writePolicy(t, "review:\n  newPackage: {}\n"),
+		"a newPackage with nulls": writePolicy(t, "review:\n  newPackage:\n    days:\n    versions: ~\n"),
+	} {
+		p, err := Load(path, stored070, true)
+		if err != nil {
+			t.Errorf("%s: Load: %v", name, err)
+			continue
+		}
+		if p.Review.NewPackage != want {
+			t.Errorf("%s: NewPackage = %+v, want %+v", name, p.Review.NewPackage, want)
+		}
+	}
+}
+
+func TestNewPackageKeepsZeroAsThatHalfOff(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want NewPackage
+	}{
+		{"review:\n  newPackage:\n    days: 0\n", NewPackage{Days: 0, Versions: 3}},
+		{"review:\n  newPackage:\n    versions: 0\n", NewPackage{Days: 30, Versions: 0}},
+		{"review:\n  newPackage: {days: 0, versions: 0}\n", NewPackage{}},
+	} {
+		p, err := Load(writePolicy(t, c.body), store.Settings{}, false)
+		if err != nil {
+			t.Errorf("Load(%q): %v", c.body, err)
+			continue
+		}
+		if p.Review.NewPackage != c.want {
+			t.Errorf("Load(%q).Review.NewPackage = %+v, want %+v", c.body, p.Review.NewPackage, c.want)
+		}
+	}
+}
+
+func TestPolicyRefusesANewPackageValueOutsideItsBoundWithTheKeyAndTheRule(t *testing.T) {
+	for _, c := range []struct{ body, want string }{
+		{"review:\n  newPackage:\n    days: 3651\n", "review.newPackage.days must be between 0 and 3650, not 3651"},
+		{"review:\n  newPackage:\n    days: -1\n", "review.newPackage.days must be between 0 and 3650, not -1"},
+		{"review:\n  newPackage:\n    versions: 1001\n", "review.newPackage.versions must be between 0 and 1000, not 1001"},
+		{"review:\n  newPackage:\n    versions: -3\n", "review.newPackage.versions must be between 0 and 1000, not -3"},
+		{"review:\n  newPackage:\n    weeks: 4\n", "review.newPackage.weeks is an unknown key"},
+		{"review:\n  newPackage:\n    days: thirty\n", "wrong type"},
+	} {
+		refused(t, c.body, c.want)
+	}
 }

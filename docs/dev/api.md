@@ -21,7 +21,7 @@ A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc
 | 400 | An invalid body: a manifest or a requirements file sealift refuses, a selection it did not resolve, an empty export, an export whose reasons fall short, a target or limit out of range |
 | 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404). On a server with no package index, a pip project's export answers its 409 first and `review-check` its refusal, even for an unknown analysis. |
 | 405 | A method the route does not serve; the `Allow` header lists the methods it serves |
-| 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running |
+| 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running; an npm export of an analysis that read signals, once its project targets another platform |
 | 410 | A route a past release served; [Removed routes](#removed-routes) names what replaces it |
 | 500 | Anything else; the server log has the cause |
 
@@ -51,7 +51,7 @@ A project is a session: one `package.json` and its history, or the requirements 
 | `POST /api/projects` | Create a project from a `multipart/form-data` upload, field `manifest`, optional `name`, and queue its analysis. 201 with the project. 400 when the manifest is refused, 409 when the tools are not ready. With the field `ecosystem` set to `pip`, it creates a [pip project](#pip-projects). |
 | `GET /api/projects/{projectId}` | The project, its target, its analyses and its exports. |
 | `DELETE /api/projects/{projectId}` | Delete the project directory and everything in it. 204, or 409 while one of its jobs is queued or running. |
-| `PUT /api/projects/{projectId}/target` | Change an npm project's target platform and toolchain. 400 for a pip project, whose target is set at creation. |
+| `PUT /api/projects/{projectId}/target` | Change an npm project's target platform and toolchain. 400 for a pip project, whose target is set at creation. An analysis reads signals and asks OSV only of the builds its own platform installs, so once the platform changes, the export of an earlier analysis that read signals answers 409 and names both platforms: analyse again. A Node or pnpm change alone keeps earlier analyses exportable. |
 | `GET /api/projects/{projectId}/manifest` | The `package.json` the project was created from, byte for byte. |
 
 <!-- run -->
@@ -135,9 +135,20 @@ The server takes each name only from the retried analysis's offered record, or f
 
 A done analysis that left dependencies out lists them in `result.without`, in the same shape. The export asks one `missing` reason for each, and asks the registry again before it signs.
 
+A done npm update offers Pin for each hidden package with a signal, in `result.pinOffers`, keyed by `name@version`. An offer holds `version`, the newest version by an account that published the earlier versions, which every range asking for the package accepts and the minimum release age allows; `held`, the version the project held, absent when it held none; `cves`, the held version's CVEs whose fix lies above `version`; or `cause`, why no version fits. `pinOffers` is absent when there is no offer, and from an analysis written before sealift could pin. The client may queue the project again with pins in place of `without`:
+
+```
+POST /api/projects/{projectId}/analyses?retry={analysisId}
+{"pins":[{"name":"xlsx","version":"0.20.2","reason":"Held to the version before the new publisher."}]}
+```
+
+The server takes each pin only as the retried analysis offers it, and keeps the pins the retried analysis held, at most 20 together. A pin's `reason` follows the reason rule of the export below. The server answers 400 with the cause for a body that names both `without` and `pins`, a body without `retry`, a pip project, a retried add, a name the project names itself, a direct dependency, a name pinned twice, a name or version npm refuses, a version the retried analysis does not offer, more than 20 pins, or files that changed since the retried analysis; and 409 while one of the project's jobs is queued or running. Every resolve of the new analysis holds each pin, and the analysis fails when a lockfile holds another version, or when a pin no longer holds for its trees, with `start an update`. A done analysis lists its pins in `result.pins`: `name`, `from`, the version the offering analysis resolved, `to`, the version held, `path` and `reason`, sorted by name, absent when it pinned none. The export asks one `pin` reason for each pin, whatever the selection, and signs it in the review's `pins`.
+
 An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
 
-A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed` or `not-available`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
+A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed`, `not-available` or `refused`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
+
+A lookup also answers `signals`, the signals read on the version taken in the shape an analysis records ([Supply-chain signals](#supply-chain-signals)), and `checkedAt`, the UTC instant OSV and the registry were read. Both are absent when a source did not answer or left a fact unread, and `signals` is absent for a refused version. The state `refused` comes with `refused`. Its `kind` is `malicious`, with `entries`, at most 3 OSV entries naming the version, or `no-wheel`, with the target's `python` and `platform`. A `no-wheel` refusal adds `alternative` when the index holds a `<name>-binary` package at that version with a wheel for the target.
 
 Both contracts, `api/openapi.yaml` and `api/import.yaml`, stay at version `1`: adds changed them only by addition, so the 0.8.0 web and clients keep working.
 
@@ -155,6 +166,7 @@ A pip analysis runs these steps:
 | `resolve` | Resolves every file together with uv, at the target's exact Python version and platform, with `--no-build`, and writes `project/requirements.lock`. The files' pins keep their versions; every other package is held to the minimum release age. |
 | `choose-wheels` | Records, for every package of the set, the wheel the target's installer prefers, with the index's sha256 and upload time. A package with none stays in the set without a wheel and joins `blocking`. It reads index pages only and downloads no file. For a package no file pins, it chooses among the files uploaded before the minimum release age, as uv does. A wheel added later to an older release, or a file with no upload date, is never recorded. |
 | `scan` | Scans the set and each version the previous crossing held for known CVEs, in one Trivy run. |
+| `read-signals` | Reads the supply-chain signals of each package with a wheel that the previous crossing did not hold at that version, and asks OSV about every package of the set. A page or OSV that does not answer stops the step with the cause. |
 
 A done pip analysis carries `pipResult` in place of `result`, and `uvVersion` in place of `pnpmVersion`:
 
@@ -178,6 +190,30 @@ uv stops at the first package with no usable wheel, so such a package that no fi
 When uv stops on a package no file pins because the index does not hold it ("there is no version of", "was not found in the package registry" in uv 0.13's words), `failure.missing` names it with the version asked, `direct` false and no offer.
 
 A done pip analysis is exported as a whole: see [pip exports](#pip-exports).
+
+### Supply-chain signals
+
+A done npm update or add carries three more fields in `result`, and a done pip analysis the same three in `pipResult`:
+
+| Field | Content |
+| --- | --- |
+| `signals` | Each entering package with a signal, worst first: `name`, `version`, `direct`, `path` (from a direct dependency to its parent), `published`, `dates` (earlier versions' UTC days), `notRead` and `signals`. Each signal has `kind` (`new-publisher`, `provenance-gone`, `look-alike`, `new-package` or `install-script`), `seen` (UTC day), `source` (`kind`, `host`, `list`, `project`, `crossing`) and `facts`, the kind's raw facts. Absent when none was found or the signals were not read. |
+| `malicious` | The OSV malicious-packages entries that name a version a tree holds, the project's own included: `name`, `version`, `id`, `published`, `modified`, `summary` and `held`, true when the project already held the version (npm's own tree, pip's last sealed crossing). Withdrawn entries are left out. |
+| `signalsChecked` | When and against what the signals were read: `day`, `registry`, `osv`, `lists` and `count`, the signalled packages found past the ones `signals` keeps (at most 10,000 within 16 MiB). `count` is absent when `signals` holds them all. |
+
+Each kind sets its own `facts`, and leaves the others absent:
+
+| Kind | `facts` |
+| --- | --- |
+| `new-publisher` | npm: `publisher`, `published`, `earlier`, the newest 20 runs of earlier versions by one publisher (`from`, `to`, `count`, `firstDate`, `lastDate`, `publisher`, `repository`, `workflow`), and `earlierCount`, the number of runs. pip: `roles` and `recorded`. |
+| `provenance-gone` | `attested`, `repository` and `before`, the earlier version's attestation: `version`, `published`, `repository`, `workflow`, `ref`, `builtBy`, `statement` (the sha256 of its statement) and `logIndex`. |
+| `look-alike` | `like`, the name it resembles, with `rule` when the names match once `-`, `.` and `_` are ignored, or `edits`, the distance between them. A popular name adds its `rank` on npm's list, or its `downloads` over `period` on PyPI's. |
+| `new-package` | `created`, the first version's date, and `versions`, the number published. |
+| `install-script` | `script`, its `command` cut to 200 characters, and `previous`, the version compared. |
+
+A signal's `notRead` names the facts it could not read, such as the earlier version's attestation. A pip package's `notRead` lists `roles` when the index served none, and `roles: no earlier record` when the last sealed crossing held it at another version and recorded no roles to compare with.
+
+A pip package also carries `roles`, the accounts with a role on its project (`role`, `user`). A package the last sealed crossing held at its version, or whose roles the index did not serve, carries the roles that crossing recorded. Only a package held at its version is sure to carry them: `signals` keeps a bounded number of entries, so the one that lists `roles` under `notRead` may be left out. A pip New publisher's `facts.recorded` names them, and `facts.notRead` says when this analysis read none. An analysis written before sealift read signals has none of these fields.
 
 ## Exports
 
@@ -208,8 +244,8 @@ An npm export that takes a version outside its dependency's line, or whose archi
 
 | Field | Content |
 | --- | --- |
-| `kind` | `major-jump` for a jump out of the line, `cve-without-fix` for CVEs that no version fixes, `peer-mismatch` for a package an add brings that does not accept the project's version of its peer, `missing` for a dependency the analysis left out because the registry did not hold it |
-| `dependencies` | The dependencies the reason covers, by name, at least one. A family needs one `major-jump` reason naming its members. A `cve-without-fix` reason covers every such CVE of the dependencies it names. |
+| `kind` | `major-jump` for a jump out of the line, `cve-without-fix` for CVEs that no version fixes, `peer-mismatch` for a package an add brings that does not accept the project's version of its peer, `missing` for a dependency the analysis left out because the registry did not hold it, `signal` for a shipped package with a supply-chain signal |
+| `dependencies` | The dependencies the reason covers, by name, at least one. A family needs one `major-jump` reason naming its members. A `cve-without-fix` reason covers every such CVE of the dependencies it names. A `signal` reason names packages as `name@version`: one package, or every package of a need's `group`. |
 | `text` | 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character; at most 1,200 characters before trimming. The manifest signs the trimmed text. |
 
 The versions the archive holds count for CVEs: each selected version, and the current one when `includeProject` is true. A dependency the selection leaves out keeps its current version on the air-gapped side, so its CVEs without fix need a reason too, and the policy never refuses them. A CVE with no `fixedIn` counts as one without fix.
@@ -230,7 +266,16 @@ The server checks the reasons after the selection, whatever the client sends. A 
 | `review.peerMismatch is refuse: drei 10.0.0 does not accept react 18.3.1` | The policy refuses peer conflicts, whatever the reasons. With no release that accepts the project's version it reads `no drei release accepts react 18.3.1`. |
 | `reason 2 (peer-mismatch) names 2 packages, and a peer-mismatch reason covers one` | A `peer-mismatch` reason names more than one package |
 | `xlsx 0.20.3 is not on registry.npmjs.org and needs a reason` | The analysis left the dependency out and no `missing` reason names it |
-| `reason 1 has an unknown kind` | `kind` is none of `major-jump`, `cve-without-fix`, `peer-mismatch` and `missing` |
+| `left-pad 1.3.1 has Install script, and needs a reason` | The archive ships a package with a signal and no `signal` reason names it. A package kept at the version the project already ships asks nothing. |
+| `2 packages of @corp with New publisher mallory need one reason` | Two or more packages of one npm scope whose only signal is New publisher, naming one account, form a group; one reason names them all. A package with another signal asks on its own. |
+| `xlsx held at 0.20.2 in place of 0.20.3 needs a reason` | The analysis pinned a hidden dependency and no `pin` reason names it |
+| `reason 2 (pin) names 2 dependencies, and a pin reason covers one` | A `pin` reason names more than one dependency |
+| `OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it` | The archive ships a version OSV lists as malicious. No reason and no policy key lifts it. When the project's own tree ships and holds it, the cause reads `, and the project's own tree holds it: replace package.json and analyse again`; a pip export reads `change its pin and analyse again`. |
+| `the analysis kept 10000 of 10042 signalled packages, and no reason can cover the rest: split the project and analyse each part` | The analysis counted signalled packages past the ones it keeps. A reason cannot name a package the analysis did not keep, so the export is refused whatever it selects. |
+| `reason 3 (signal) covers nothing the selection ships` | The reason's `name@version` set matches no need |
+| `reason 2 (signal) repeats the reason for left-pad 1.3.1` | An earlier reason covers the same need |
+| `reason 5 (signal) names no package` | The reason's `dependencies` is empty |
+| `reason 1 has an unknown kind` | `kind` is none of `major-jump`, `cve-without-fix`, `peer-mismatch`, `missing`, `signal` and `pin` |
 
 <!-- illustrative -->
 ```json
@@ -241,7 +286,7 @@ A done export signs the reasons into the `review` of `manifest.json`. [Archive f
 
 ### Checking a request before the export
 
-`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict; `refusals`, each refusal under a `refuse` rule; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404, except for a pip project on a server with no package index, which answers the refusal `this server is not set up to export pip projects` first. While the instance prepares its tools, it answers 409 `tools-missing` with `missing`, as the export does, and reads no analysis. The add's Review sends exactly the reasons `needs` lists.
+`review-check` takes the export's body and runs the export's own checks on it. Its answer holds `ready`, true when the export would take the body as it stands; `needs`, each reason the request asks, with its `kind`, its `dependencies`, the `version` that asks and `covered` once a given reason answers it, plus `from` for a major jump, `cves` for CVEs no version fixes, and `peer` and `peerVersion` for a peer conflict, and `group` (`<scope> <account>`, with an empty `version`) for a signal group; `refusals`, each refusal under a `refuse` rule, an OSV malicious entry, or signals the analysis did not keep; `reasonProblems`, each given reason the export finds wrong; and `signed`, what the seal would sign: `added` with each hidden package's `via`, `moves` with `jump` true across a major, and `peers`. Each list stops at 10,000 entries. A body the export would refuse before it reads the reasons, such as an unknown version or an analysis not done, answers 200 with the export's detail as the one refusal. An unknown project or analysis answers 404, except for a pip project on a server with no package index, which answers the refusal `this server is not set up to export pip projects` first. While the instance prepares its tools, it answers 409 `tools-missing` with `missing`, as the export does, and reads no analysis. The add's Review sends exactly the reasons `needs` lists.
 
 ### pip exports
 
@@ -318,10 +363,10 @@ A done pip export signs the reasons into the `review` of `manifest.json`. [Archi
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `ephemeral` and `idleMinutes`. |
+| `GET /api/instance` | How the instance was deployed and what it has prepared: `ready`, `preparing`, `warning`, `policy`, `brand`, `tools`, `signals`, `ephemeral` and `idleMinutes`. |
 | `GET /api/instance/logo` | The logo the policy file names, as read at start, with its type. 404 when the policy names none. |
 
-`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
+`preparing` lists the five items in order: `trivy`, `trivy-db`, `signing-key`, `pnpm` and `uv`. Each has a `state`, `preparing`, `ready` or `failed`, and a `version`: the pinned Trivy, the database's date, the public key's sha256, or the pnpm or uv version. A failed item adds `reason`, cut at 300 characters, and `nextTry`. `ready` is true once all five are ready. `warning` holds a database refresh that failed while an older database stays in use. `policy` holds both targets, the three limits and `review`, the review rules: `proposeOtherMajors`, `majorJump`, `cveWithoutFix`, `yanked` and `peerMismatch`, each `reason` or `refuse`. An instance older than adds has no `peerMismatch`. `review.newPackage` says when an entering package counts as new: its first version is younger than `days`, or it has fewer than `versions` published, and 0 turns that half off. `signals` says what the signals are read against: `lists`, each popular-name list in the binary with its `ecosystem`, `date`, `period` and `sha256`, and `osv`, the host OSV is asked at. An instance older than the signals has neither. `brand` holds the name, the side labels, the review word, `logo` (whether the logo route serves one), and `accent` and `contact` when the policy sets them. `tools` gives the Trivy version, the database's date and the pnpm and uv versions on the volume.
 
 <!-- run -->
 <!-- expect: "ready":true -->

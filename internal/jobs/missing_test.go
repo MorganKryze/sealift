@@ -176,6 +176,7 @@ func runMissing(t *testing.T, c missingCase) (*Missing, store.AnalysisInfo) {
 		Pnpm:     &outputPnpm{output: c.output, failing: c.failing},
 		Trivy:    &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: address, Attempts: 1},
+		OSV:      quietOSV(t),
 		Project:  proj, Settings: settings, Dir: pending.Path(), ID: pending.ID(),
 	}
 	if err := a.Run(context.Background(), func(Event) {}); err == nil {
@@ -495,6 +496,7 @@ func TestKeepsTheAddsBackToCheckAndMakesNoOffer(t *testing.T) {
 	r := newMissingRun(t, &Analysis{
 		Store: st, Project: proj, Settings: st.Settings(), Dir: pending.Path(), Add: &Add{},
 		Registry: &npm.Client{Registry: srv.URL, Attempts: 1},
+		OSV:      quietOSV(t),
 	})
 	m := r.findMissing(npm.Manifest{Dependencies: []npm.Dependency{
 		{Name: "xlsx", Version: "0.20.3"}, {Name: "react", Version: "18.2.0"}, {Name: "lodash", Version: "4.17.21"},
@@ -537,6 +539,7 @@ func TestResolvesAndScansTheSetWithoutTheLeftOutDependency(t *testing.T) {
 	a := &Analysis{
 		Store: st, Tools: newTestToolsManager(t, st), Pnpm: pnpm, Trivy: trivy,
 		Registry: &npm.Client{Registry: srv.URL, Attempts: 1},
+		OSV:      quietOSV(t),
 		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: xlsxLeftOut,
 	}
 	if err := a.Run(context.Background(), func(Event) {}); err != nil {
@@ -575,6 +578,7 @@ func TestRecordsEachLeftOutDependencyWithItsHost(t *testing.T) {
 	a := &Analysis{
 		Store: st, Tools: newTestToolsManager(t, st), Pnpm: &fakePnpm{}, Trivy: &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registryServer(t, nil).URL, Attempts: 1},
+		OSV:      quietOSV(t),
 		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: without,
 	}
 	if err := a.Run(context.Background(), func(Event) {}); err != nil {
@@ -848,6 +852,7 @@ func TestLeavesNothingOutWhenTheSetPinsAnotherVersion(t *testing.T) {
 	a := &Analysis{
 		Store: st, Tools: newTestToolsManager(t, st), Pnpm: pnpm, Trivy: &fakeTrivy{db: map[string][]fakeFinding{}},
 		Registry: &npm.Client{Registry: registryServer(t, nil).URL, Attempts: 1},
+		OSV:      quietOSV(t),
 		Project:  proj, Settings: st.Settings(), Dir: pending.Path(), ID: pending.ID(), Without: xlsxLeftOut,
 	}
 	if err := a.Run(context.Background(), func(Event) {}); err != nil {
@@ -1144,6 +1149,7 @@ func TestOffersNothingWhenTheCarriedListBringsTheLeftOutToHalfTheSet(t *testing.
 	r := newMissingRun(t, &Analysis{
 		Store: st, Project: proj, Settings: st.Settings(), Dir: pending.Path(),
 		Registry: &npm.Client{Registry: srv.URL, Attempts: 1},
+		OSV:      quietOSV(t),
 	})
 	r.result.Without = []MissingDependency{{Name: "ghost", Version: "1.0.0", Registry: "registry.npmjs.org", Direct: true}}
 	m := r.findMissing(npm.Manifest{Dependencies: []npm.Dependency{

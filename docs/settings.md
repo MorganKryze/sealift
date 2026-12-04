@@ -167,6 +167,9 @@ review:
   cveWithoutFix: reason
   yanked: reason
   peerMismatch: reason
+  newPackage:
+    days: 30
+    versions: 3
 ```
 
 | Key | Values | Default | What it changes |
@@ -176,8 +179,10 @@ review:
 | `review.cveWithoutFix` | `reason`, `refuse` | `reason` | An export whose archive holds a version with a CVE that no version fixes needs a reason, or is refused |
 | `review.yanked` | `reason`, `refuse` | `reason` | A pip export that carries a release its index yanked needs a reason for it, or is refused whatever reason it holds. An npm export has no yanked release. An analysis written by sealift 0.7.0 named its yanked releases in its warnings only, so its export asks no such reason and this rule never refuses it. Run a new analysis to apply the rule |
 | `review.peerMismatch` | `reason`, `refuse` | `reason` | An add that keeps a package whose peer range excludes the project's version needs a reason for that package, or is refused whatever reason it holds. The refusal states the fact, such as `no react-beautiful-dnd release accepts react 19.1.0`, and the add crosses once that package is left out. An add asks reasons only for what it brings: a conflict the project held before asks none, and a CVE without fix asks none only on a package version the project held before the add. Under `refuse`, a peer conflict of a version the add takes stops the export whatever reason it holds; with `review.cveWithoutFix: refuse`, a CVE without fix in the tree of a version the add takes stops it too, held or not |
+| `review.newPackage.days` | `0` to `3650` | `30` | A package that enters counts as new when the registry or index dates its first version fewer days ago than this. `0` turns this half off |
+| `review.newPackage.versions` | `0` to `1000` | `3` | A package that enters counts as new when it has fewer versions than this. `0` turns this half off |
 
-A key the file leaves out keeps its default. Any other value stops sealift at start with the key and the values it takes, such as `review.majorJump must be one of reason, refuse`. The rules apply to every analysis and export after the start. An analysis keeps the proposals it made under the rule of its time: a new analysis applies a changed `review.proposeOtherMajors`. `GET /api/instance` reports the five rules under `policy.review`; an instance older than adds has no `peerMismatch` there. [How sealift chooses](how-sealift-chooses.md#reasons) explains the line and the reasons.
+A key the file leaves out keeps its default. Any other value stops sealift at start with the key and the values it takes, such as `review.majorJump must be one of reason, refuse` or `review.newPackage.days must be between 0 and 3650, not 4000`. The rules apply to every analysis and export after the start. An analysis keeps the proposals it made under the rule of its time: a new analysis applies a changed `review.proposeOtherMajors`. `GET /api/instance` reports the five rules under `policy.review`; an instance older than adds has no `peerMismatch` there. [How sealift chooses](how-sealift-chooses.md#reasons) explains the line and the reasons.
 
 ## From the API
 

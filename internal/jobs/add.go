@@ -17,6 +17,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
@@ -855,6 +856,9 @@ func satisfies(rng, version string) bool {
 // a count the add cannot hold.
 var ErrAddRequest = errors.New("jobs: add")
 
+// ErrAddRefused reports an add that names a package Check refuses.
+var ErrAddRefused = errors.New("jobs: add refused")
+
 // AddRequest names the packages of an add at the versions Check took,
 // missing peers included, and the project's dependencies moved to the
 // peer version they need. ProjectID is "" for an add with no project.
@@ -917,29 +921,39 @@ func checkAdd(req AddRequest) error {
 // project, reserves the analysis directory, writes add.json there whole,
 // then queues an analysis of the add as QueueAnalysis queues an update.
 // A project with a job still queued or running answers store.ErrBusy:
-// the add starts from its latest crossing.
-func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, error) {
+// the add starts from its latest crossing. ctx bounds the checks made
+// before anything is written; a caller that leaves queues nothing.
+func (s *Service) QueueAdd(ctx context.Context, req AddRequest) (store.Project, store.AnalysisInfo, error) {
 	if err := checkAdd(req); err != nil {
+		return store.Project{}, store.AnalysisInfo{}, err
+	}
+	var target store.PipTarget
+	if req.ProjectID != "" {
+		// Read before OSV and the index are asked, so a missing project
+		// or one of another ecosystem answers first.
+		project, err := s.addProject(req)
+		if err != nil {
+			return store.Project{}, store.AnalysisInfo{}, err
+		}
+		target = project.PipTarget
+	} else if req.Ecosystem == store.Pip {
+		target = s.addPipTarget()
+	}
+	if err := s.refuseListed(ctx, req, target); err != nil {
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	add := Add{Alone: req.ProjectID == "", Packages: req.Packages, Moves: req.Moves}
 
 	if req.ProjectID != "" {
-		if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
-			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
-		}
-		// Locked before the project is read, so a delete in between
+		// Locked before the project is read again, so a delete in between
 		// cannot leave NewDir to recreate the project's directory.
 		unlock := s.lockProject(req.ProjectID)
 		defer unlock()
 		s.queueing.RLock()
 		defer s.queueing.RUnlock()
-		project, err := s.store.Project(req.ProjectID)
+		project, err := s.addProject(req)
 		if err != nil {
 			return store.Project{}, store.AnalysisInfo{}, err
-		}
-		if project.Ecosystem != req.Ecosystem {
-			return store.Project{}, store.AnalysisInfo{}, fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
 		}
 		info, err := s.queueAddLocked(project, add)
 		if err != nil {
@@ -977,6 +991,88 @@ func (s *Service) QueueAdd(req AddRequest) (store.Project, store.AnalysisInfo, e
 		return store.Project{}, store.AnalysisInfo{}, err
 	}
 	return project, info, nil
+}
+
+// addProject reads the project an add names, and refuses one of another
+// ecosystem.
+func (s *Service) addProject(req AddRequest) (store.Project, error) {
+	if len(req.ProjectID) > maxProjectID || !projectIDRE.MatchString(req.ProjectID) {
+		return store.Project{}, fmt.Errorf("%w: no project %q", store.ErrNotFound, cleanText(req.ProjectID, shownProjectID))
+	}
+	project, err := s.store.Project(req.ProjectID)
+	if err != nil {
+		return store.Project{}, err
+	}
+	if project.Ecosystem != req.Ecosystem {
+		return store.Project{}, fmt.Errorf("%w: the project is a %s project, the add names %s", ErrAddRequest, project.Ecosystem, req.Ecosystem)
+	}
+	return project, nil
+}
+
+// refuseListed refuses an add that names a package, or moves to a
+// version, that OSV's malicious-packages list names, and a pip add that
+// names a release with no wheel for target. With no client, or when
+// OSV or the index does not answer, the add queues: its analysis asks
+// again and stops there. A ctx that ends first refuses the add with its
+// cause.
+func (s *Service) refuseListed(ctx context.Context, req AddRequest, target store.PipTarget) error {
+	s.mu.Lock()
+	client, index := s.osv, s.index
+	s.mu.Unlock()
+	asked, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	if req.Ecosystem == store.Pip && index != nil {
+		if err := refuseNoWheel(asked, index, target, req.Packages); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+	}
+	if client == nil {
+		return nil
+	}
+	ecosystem := "npm"
+	if req.Ecosystem == store.Pip {
+		ecosystem = "PyPI"
+	}
+	var pkgs []osv.Package
+	for _, pin := range slices.Concat(req.Packages, req.Moves) {
+		pkgs = append(pkgs, osv.Package{Ecosystem: ecosystem, Name: pin.Name, Version: pin.Version})
+	}
+	listed, err := client.Malicious(asked, pkgs, max(s.store.Settings().ResolveParallelism, 1))
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if err != nil {
+		slog.Warn("jobs: OSV did not answer for an add; its analysis asks again", "error", err)
+		return nil
+	}
+	for _, p := range pkgs {
+		if entries := listed[p]; len(entries) > 0 {
+			return fmt.Errorf("%w: OSV lists %s@%s as malicious (%s); remove it from the add", ErrAddRefused, p.Name, p.Version, entries[0].ID)
+		}
+	}
+	return nil
+}
+
+// refuseNoWheel refuses a pip add that names a release the index lists
+// with no wheel for target, worded by what the index publishes. A pip add
+// moves nothing (checkAdd), so its packages are all it names. A page that
+// does not answer refuses nothing.
+func refuseNoWheel(ctx context.Context, index *pip.Client, target store.PipTarget, pins []Pin) error {
+	platform := platformOfPip(target)
+	for _, pin := range pins {
+		files, err := index.Files(ctx, pin.Name, pin.Version)
+		if err != nil || len(files) == 0 {
+			continue
+		}
+		if _, kind := pip.ChooseWheel(files, platform); kind != "" {
+			return fmt.Errorf("%w: %s==%s: %s, for Python %s on %s %s; remove it from the add",
+				ErrAddRefused, pin.Name, pin.Version, blockingDetail[kind], target.Python, target.OS, target.CPU)
+		}
+	}
+	return nil
 }
 
 // queueAddLocked queues add on project, whose lock and the queueing lock
@@ -1030,13 +1126,13 @@ func (s *Service) queueAddLocked(project store.Project, add Add) (store.Analysis
 	}
 	settings := s.store.Settings()
 	var job Job = &Analysis{
-		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg,
+		Store: s.store, Tools: s.tools, Pnpm: s.pnpm, Trivy: s.trivy, Registry: s.reg, OSV: s.osv,
 		Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{
-			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index,
-			Project: project, Settings: settings, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
+			Store: s.store, Tools: s.tools, Uv: uv, Trivy: s.trivy, Index: index, OSV: s.osv,
+			Project: project, Settings: settings, Review: s.Review, Dir: pending.Path(), ID: pending.ID(), Add: &add, now: s.now,
 		}
 	}
 	if s.beforeSubmit != nil {
@@ -1079,11 +1175,13 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	before := withVersions(stored, set.Versions)
 	beforeKeys := map[string]bool{}
 	var beforeIndex rank.Index
+	var held []npm.LockPackage // the project's own resolve, none for an add with no project
 	if !r.a.Add.Alone {
 		pkgs, err := r.stepResolveProject(before)
 		if err != nil {
 			return err
 		}
+		held = pkgs
 		if beforeIndex, err = r.stepScanProject(pkgs); err != nil {
 			return err
 		}
@@ -1136,6 +1234,21 @@ func (r *run) runAdd(stored npm.Manifest) error {
 	}
 	combinedIndex, err := r.stepScanCandidates(outcomes)
 	if err != nil {
+		return err
+	}
+	// OSV may have been silent when QueueAdd asked, so the add stops here
+	// on any entering package the read finds listed.
+	if err := r.runStep("read-signals", func() error {
+		if err := r.readSignalsBounded(held, outcomes); err != nil {
+			return err
+		}
+		for _, o := range outcomes {
+			if hits := r.maliciousHits(o.pkgs); len(hits) > 0 {
+				return fmt.Errorf("%s; remove it from the add", hits[0].Evidence)
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := r.runStep("rank", func() error {
