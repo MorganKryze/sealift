@@ -105,7 +105,7 @@ func reviewCheckToAPI(c jobs.ReviewCheck, ready bool) ReviewCheck {
 	}
 	for _, n := range bounded(c.Needs) {
 		need := ReasonNeed{Kind: string(n.Kind), Dependencies: n.Dependencies, Version: n.Version, Covered: n.Covered}
-		need.From, need.Peer, need.PeerVersion = optional(n.From), optional(n.Peer), optional(n.PeerVersion)
+		need.From, need.Peer, need.PeerVersion, need.Group = optional(n.From), optional(n.Peer), optional(n.PeerVersion), optional(n.Group)
 		if len(n.CVEs) > 0 {
 			need.Cves = &n.CVEs
 		}

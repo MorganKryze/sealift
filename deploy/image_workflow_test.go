@@ -657,3 +657,32 @@ func TestImageWorkflowMovesLatestToTheHighestTagOnly(t *testing.T) {
 		t.Errorf("merge-manifest moves latest on %d lines, want one per image", latest)
 	}
 }
+
+// Both binaries embed the popular-names lists, whose licences ask for
+// their notice beside every copy: each final image carries NOTICE and
+// LICENSE.
+func TestBothImagesCarryTheNoticeAndTheLicence(t *testing.T) {
+	raw, err := os.ReadFile("../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages := map[string]string{}
+	name := ""
+	for line := range strings.Lines(string(raw)) {
+		if strings.HasPrefix(line, "FROM ") {
+			fields := strings.Fields(line)
+			name = fields[len(fields)-1]
+		}
+		stages[name] += line
+	}
+	for _, stage := range []string{"importer", "exporter"} {
+		if !strings.Contains(stages[stage], "\nCOPY NOTICE LICENSE /usr/share/doc/sealift/\n") {
+			t.Errorf("the %s stage does not copy NOTICE and LICENSE to /usr/share/doc/sealift/", stage)
+		}
+	}
+	for _, f := range []string{"../NOTICE", "../LICENSE"} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+}

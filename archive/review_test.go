@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,23 @@ func TestCheckReasonRefuses(t *testing.T) {
 				t.Errorf("the error repeats the reason's text: %q", err)
 			}
 		})
+	}
+}
+
+func TestCheckSourceProjectFollowsTheImportsRule(t *testing.T) {
+	for name, want := range map[string]string{
+		"shop":                            "",
+		strings.Repeat("é", 100):          "",
+		"owned" + strings.Repeat("a", 96): "the project is longer than 100 characters",
+		"owned\tfront":                    "the project holds a control, line-separating, bidirectional or format character",
+	} {
+		got := ""
+		if err := CheckSourceProject(name); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("CheckSourceProject(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -987,7 +1005,7 @@ func TestReadsTheLeftOutDependenciesAReviewCarries(t *testing.T) {
 	}
 }
 
-// keptOut runs each edit on missingDoc through both readers and wants the
+// keptOut runs each edit on signalsDoc through both readers and wants the
 // review kept out with the problem named for that ecosystem, or kept when
 // the problem is empty. No problem repeats the planted "owned".
 func keptOut(t *testing.T, tests []struct {
@@ -996,9 +1014,19 @@ func keptOut(t *testing.T, tests []struct {
 	problem map[string]string
 }) {
 	t.Helper()
+	keptOutOf(t, signalsDoc, tests)
+}
+
+// keptOutOf is keptOut on each edit of the review doc makes.
+func keptOutOf(t *testing.T, doc func() map[string]any, tests []struct {
+	name    string
+	edit    func(review map[string]any)
+	problem map[string]string
+}) {
+	t.Helper()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			review := missingDoc()
+			review := doc()
 			tt.edit(review)
 			for eco, got := range parseBoth(t, review) {
 				want := tt.problem[eco]
@@ -1112,4 +1140,322 @@ func TestReadsAReviewWithoutTheListAsBefore(t *testing.T) {
 			t.Errorf("review = %s, holds a missing key", data)
 		}
 	}
+}
+
+// signalsDoc is missingDoc with the signals check, two signalled packages
+// and a pin, with names and versions valid in npm and pip alike.
+func signalsDoc() map[string]any {
+	review := missingDoc()
+	review["signalsChecked"] = map[string]any{
+		"day": "2026-12-03", "registry": "registry.npmjs.org", "osv": "api.osv.dev",
+		"lists": []any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)},
+	}
+	review["signals"] = []any{
+		map[string]any{
+			"name": "zod", "version": "3.23.8", "path": []any{"react-dom"},
+			"signals": []any{
+				map[string]any{
+					"kind": "new-publisher", "seen": "2026-12-03", "source": map[string]any{"kind": "registry", "host": "registry.npmjs.org"},
+					"facts": map[string]any{
+						"publisher": "mallory", "published": "2026-12-01T10:00:00Z", "earlierCount": 1,
+						"earlier": []any{map[string]any{"from": "3.0.0", "to": "3.23.7", "count": 40, "firstDate": "2021-03-07", "lastDate": "2026-11-01", "publisher": "colinhacks"}},
+					},
+				},
+				map[string]any{
+					"kind": "install-script", "seen": "2026-12-03", "source": map[string]any{"kind": "registry", "host": "registry.npmjs.org"},
+					"facts": map[string]any{"script": "postinstall", "command": "node setup.js"},
+				},
+			},
+			"reason": "The maintainer handed the package over on 2026-11-30.",
+		},
+		map[string]any{
+			"name": "expres", "version": "1.0.0",
+			"signals": []any{
+				map[string]any{
+					"kind": "look-alike", "seen": "2026-12-03", "source": map[string]any{"kind": "popular", "list": "2026-11-30 sha256:" + strings.Repeat("ab", 32)},
+					"facts": map[string]any{"like": "express", "edits": 1, "rank": 3},
+				},
+			},
+			"reason": "Our own fork, published under this name.",
+		},
+	}
+	review["pins"] = []any{
+		map[string]any{"name": "xlsx", "from": "0.20.3", "to": "0.20.2", "path": []any{"react-dom"}, "reason": "Held to the version before the new publisher."},
+	}
+	return review
+}
+
+func TestKeepsTheReviewOfAManifestWhoseReviewCarriesSignals(t *testing.T) {
+	for eco, got := range parseBoth(t, signalsDoc()) {
+		if got.review == nil || got.problem != "" {
+			t.Errorf("%s: the review was kept out: %q", eco, got.problem)
+		}
+	}
+}
+
+func TestReadsTheSignalsAReviewCarries(t *testing.T) {
+	for eco, got := range parseBoth(t, signalsDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		r := got.review
+		if r.SignalsChecked == nil || r.SignalsChecked.Day != "2026-12-03" || r.SignalsChecked.OSV != "api.osv.dev" || len(r.SignalsChecked.Lists) != 1 {
+			t.Errorf("%s: signalsChecked = %+v", eco, r.SignalsChecked)
+		}
+		if len(r.Signals) != 2 || r.Signals[0].Reason != "The maintainer handed the package over on 2026-11-30." ||
+			len(r.Signals[0].Signals) != 2 || r.Signals[0].Signals[0].Facts.Publisher != "mallory" ||
+			len(r.Signals[0].Signals[0].Facts.Earlier) != 1 || r.Signals[0].Signals[1].Facts.Command != "node setup.js" ||
+			r.Signals[1].Signals[0].Facts.Like != "express" {
+			t.Errorf("%s: signals = %+v", eco, r.Signals)
+		}
+		if len(r.Pins) != 1 || r.Pins[0].To != "0.20.2" || r.Pins[0].Reason == "" {
+			t.Errorf("%s: pins = %+v", eco, r.Pins)
+		}
+		if err := CheckReview(*r, Ecosystem(map[string]string{"npm": string(NPM), "pip": string(Pip)}[eco])); err != nil {
+			t.Errorf("%s: CheckReview refused the signals the import keeps: %v", eco, err)
+		}
+	}
+}
+
+func signalOf(r map[string]any, i, j int) map[string]any {
+	return entryOf(r, "signals", i)["signals"].([]any)[j].(map[string]any)
+}
+
+func factsOf(r map[string]any, i, j int) map[string]any {
+	return signalOf(r, i, j)["facts"].(map[string]any)
+}
+
+func TestKeepsOutASignalWhoseKindIsNotOneOfTheFive(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"another kind", func(r map[string]any) { signalOf(r, 0, 1)["kind"] = "owned" },
+			both("review.signals[0].signals[1].kind is not one of new-publisher, provenance-gone, look-alike, new-package, install-script")},
+		{"no kind", func(r map[string]any) { delete(signalOf(r, 1, 0), "kind") },
+			both("review.signals[1].signals[0].kind is not one of new-publisher, provenance-gone, look-alike, new-package, install-script")},
+		{"no signal", func(r map[string]any) { entryOf(r, "signals", 1)["signals"] = []any{} }, both("review.signals[1].signals is empty")},
+		{"no reason", func(r map[string]any) { delete(entryOf(r, "signals", 1), "reason") }, both("review.signals[1].reason is empty")},
+		{"a bad name", func(r map[string]any) { entryOf(r, "signals", 0)["name"] = "../owned" }, both("review.signals[0].name is not a valid package name")},
+		{"a bad path name", func(r map[string]any) { entryOf(r, "signals", 0)["path"] = []any{"../owned"} }, both("review.signals[0].path[0] is not a valid package name")},
+		{"a range for a pin", func(r map[string]any) { entryOf(r, "pins", 0)["to"] = ">=0.20-owned" }, both("review.pins[0].to is not an exact version")},
+		{"a pin with no reason", func(r map[string]any) { delete(entryOf(r, "pins", 0), "reason") }, both("review.pins[0].reason is empty")},
+	})
+}
+
+func TestKeepsOutASeenDayThatIsNotAUTCDay(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"an instant for a day", func(r map[string]any) { signalOf(r, 0, 0)["seen"] = "2026-12-03T10:00:00Z" }, both("review.signals[0].signals[0].seen is not a UTC day")},
+		{"no day", func(r map[string]any) { delete(signalOf(r, 0, 0), "seen") }, both("review.signals[0].signals[0].seen is not a UTC day")},
+		{"text", func(r map[string]any) { signalOf(r, 1, 0)["seen"] = "owned" }, both("review.signals[1].signals[0].seen is not a UTC day")},
+		{"a check's day", func(r map[string]any) { r["signalsChecked"].(map[string]any)["day"] = "2026-13-01" }, both("review.signalsChecked.day is not a UTC day")},
+		{"a day for an instant", func(r map[string]any) { factsOf(r, 0, 0)["published"] = "2026-12-01" },
+			both("review.signals[0].signals[0].facts.published is not a UTC instant to the second")},
+		{"an instant with an offset", func(r map[string]any) { factsOf(r, 0, 0)["published"] = "2026-12-01T10:00:00+02:00" },
+			both("review.signals[0].signals[0].facts.published is not a UTC instant to the second")},
+		{"a run's day", func(r map[string]any) {
+			factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)["lastDate"] = "owned"
+		}, both("review.signals[0].signals[0].facts.earlier[0].lastDate is not a UTC day")},
+		{"an instant for a crossing's day", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"] = map[string]any{"kind": "project", "project": "shop", "crossing": "2026-12-03T00:00:00Z"}
+		}, both("review.signals[0].signals[0].source.crossing is not a UTC day")},
+		{"a crossing's day", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"] = map[string]any{"kind": "project", "project": "shop", "crossing": "2026-11-20"}
+		}, both("")},
+		{"a run with one date", func(r map[string]any) {
+			factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)["firstDate"] = ""
+		}, both("review.signals[0].signals[0].facts.earlier[0].firstDate is not a UTC day")},
+		{"a run with no dates", func(r map[string]any) {
+			run := factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)
+			run["firstDate"], run["lastDate"] = "", ""
+		}, both("")},
+	})
+}
+
+func TestKeepsOutASourceHostThatIsNotAHostName(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"a path", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"].(map[string]any)["host"] = "registry.npmjs.org/owned"
+		},
+			both("review.signals[0].signals[0].source.host is not a host name with an optional port")},
+		{"user information", func(r map[string]any) {
+			signalOf(r, 0, 1)["source"].(map[string]any)["host"] = "owned:secret@registry.npmjs.org"
+		},
+			both("review.signals[0].signals[1].source.host is not a host name with an optional port")},
+		{"262 bytes", func(r map[string]any) {
+			signalOf(r, 0, 0)["source"].(map[string]any)["host"] = "owned" + strings.Repeat("a", 257)
+		},
+			both("review.signals[0].signals[0].source.host is longer than 261 bytes")},
+		{"another source kind", func(r map[string]any) { signalOf(r, 0, 0)["source"].(map[string]any)["kind"] = "owned" },
+			both("review.signals[0].signals[0].source.kind is not one of registry, popular, project")},
+		{"the check's OSV", func(r map[string]any) { r["signalsChecked"].(map[string]any)["osv"] = "owned host" },
+			both("review.signalsChecked.osv is not a host name with an optional port")},
+		{"the check's registry missing", func(r map[string]any) { delete(r["signalsChecked"].(map[string]any), "registry") },
+			both("review.signalsChecked.registry is missing")},
+		{"an address with a port", func(r map[string]any) { signalOf(r, 0, 0)["source"].(map[string]any)["host"] = "[::1]:4873" }, both("")},
+	})
+}
+
+func TestKeepsOutAFactPastItsBoundOrWithAControlCharacter(t *testing.T) {
+	keptOut(t, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"an account of 101 characters", func(r map[string]any) { factsOf(r, 0, 0)["publisher"] = "owned" + strings.Repeat("a", 96) },
+			both("review.signals[0].signals[0].facts.publisher is longer than 100 characters")},
+		{"a command of 201 characters", func(r map[string]any) { factsOf(r, 0, 1)["command"] = "owned" + strings.Repeat("a", 196) },
+			both("review.signals[0].signals[1].facts.command is longer than 200 characters")},
+		{"a command with a control character", func(r map[string]any) { factsOf(r, 0, 1)["command"] = "owned\x1b[31m" },
+			both("review.signals[0].signals[1].facts.command holds a control, line-separating, bidirectional or format character")},
+		{"a run's publisher with a line separator", func(r map[string]any) {
+			factsOf(r, 0, 0)["earlier"].([]any)[0].(map[string]any)["publisher"] = "owned "
+		}, both("review.signals[0].signals[0].facts.earlier[0].publisher holds a control, line-separating, bidirectional or format character")},
+		{"a repository of 256 bytes", func(r map[string]any) { factsOf(r, 0, 0)["repository"] = "owned" + strings.Repeat("a", 251) },
+			both("review.signals[0].signals[0].facts.repository is longer than 255 bytes")},
+		{"a digest that is not 64 hex digits", func(r map[string]any) {
+			factsOf(r, 0, 0)["before"] = map[string]any{"version": "3.23.7", "statement": "owned"}
+		},
+			both("review.signals[0].signals[0].facts.before.statement is not 64 lowercase hex digits")},
+		{"a negative count", func(r map[string]any) { factsOf(r, 1, 0)["edits"] = -1 }, both("review.signals[1].signals[0].facts.edits is negative")},
+		{"21 runs", func(r map[string]any) {
+			factsOf(r, 0, 0)["earlier"] = repeated(map[string]any{"from": "1.0.0", "to": "1.0.0", "count": 1, "firstDate": "2021-03-07", "lastDate": "2021-03-07", "publisher": "a"}, 21)
+		}, both("review.signals[0].signals[0].facts.earlier holds more than 20 entries")},
+		{"a list version with a control character", func(r map[string]any) { r["signalsChecked"].(map[string]any)["lists"] = []any{"owned\x00"} },
+			both("review.signalsChecked.lists[0] holds a control, line-separating, bidirectional or format character")},
+		{"8 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 8) },
+			both("review.signals[0].signals holds more than 7 entries")},
+		{"7 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 7) }, both("")},
+		{"101 roles", func(r map[string]any) {
+			factsOf(r, 0, 0)["roles"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 101)
+		},
+			both("review.signals[0].signals[0].facts.roles holds more than 100 entries")},
+		{"101 recorded roles", func(r map[string]any) {
+			factsOf(r, 0, 0)["recorded"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 101)
+		},
+			both("review.signals[0].signals[0].facts.recorded holds more than 100 entries")},
+		{"21 facts not read", func(r map[string]any) {
+			factsOf(r, 0, 0)["notRead"] = slices.Repeat([]any{"dates of earlier versions"}, 21)
+		},
+			both("review.signals[0].signals[0].facts.notRead holds more than 20 entries")},
+		{"11 list versions", func(r map[string]any) {
+			r["signalsChecked"].(map[string]any)["lists"] = slices.Repeat([]any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}, 11)
+		}, both("review.signalsChecked.lists holds more than 10 entries")},
+		{"every list at its bound", func(r map[string]any) {
+			f := factsOf(r, 0, 0)
+			f["roles"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 100)
+			f["recorded"] = repeated(map[string]any{"role": "Owner", "user": "a"}, 100)
+			f["notRead"] = slices.Repeat([]any{"dates of earlier versions"}, 20)
+			f["earlier"] = repeated(map[string]any{"from": "1.0.0", "to": "1.0.0", "count": 1, "firstDate": "2021-03-07", "lastDate": "2021-03-07", "publisher": "a"}, 20)
+			r["signalsChecked"].(map[string]any)["lists"] = slices.Repeat([]any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}, 10)
+		}, both("")},
+		{"an account of 100 characters", func(r map[string]any) { factsOf(r, 0, 0)["publisher"] = strings.Repeat("é", 100) }, both("")},
+	})
+}
+
+// The bound holds within the manifest's own cap, and the reader stops on
+// it in bounded time.
+func TestHoldsAtMost100000SignalledEntriesAndPins(t *testing.T) {
+	for list, entry := range map[string]map[string]any{
+		"signals": {"name": "a", "version": "1.0.0", "signals": []any{map[string]any{"kind": "new-package", "seen": "2026-12-03", "source": map[string]any{"kind": "registry"}, "facts": map[string]any{}}}, "reason": "r"},
+		"pins":    {"name": "a", "from": "1.0.0", "to": "1.0.1", "reason": "r"},
+	} {
+		t.Run(list, func(t *testing.T) {
+			doc := manifestDoc()
+			review := reviewDoc("react-dom", "18.3.1", "19.1.0")
+			review[list] = repeated(entry, maxReviewEntries+1)
+			doc["review"] = review
+			data := encode(t, doc)
+			if len(data) > MaxManifestSize {
+				t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
+			}
+			start := time.Now()
+			m, err := ParseManifest(data)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("reading 100,001 entries took %v, want under 10s", took)
+			}
+			if err != nil {
+				t.Fatalf("ParseManifest refused the manifest: %v", err)
+			}
+			if want := "review." + list + " holds more than 100000 entries"; m.Review != nil || m.ReviewProblem != want {
+				t.Errorf("review kept = %v, problem = %q, want it kept out with %q", m.Review != nil, m.ReviewProblem, want)
+			}
+			review[list] = repeated(entry, maxReviewEntries)
+			if m, err = ParseManifest(encode(t, doc)); err != nil || m.Review == nil || len(m.Review.Signals)+len(m.Review.Pins) != maxReviewEntries {
+				t.Errorf("a list of 100,000 was kept out: %q (%v)", m.ReviewProblem, err)
+			}
+		})
+	}
+}
+
+func TestReadsAReviewWithoutTheSignalListsAsBefore(t *testing.T) {
+	for eco, got := range parseBoth(t, reviewDoc("express", "4.17.1", "5.1.0")) {
+		if want := wantReview("express", "4.17.1", "5.1.0"); got.review == nil || !reflect.DeepEqual(got.review, want) {
+			t.Errorf("%s: review = %+v (%q), want %+v", eco, got.review, got.problem, want)
+		}
+	}
+	data, err := json.Marshal(wantReview("express", "4.17.1", "5.1.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"signalsChecked"`, `"signals"`, `"pins"`} {
+		if strings.Contains(string(data), key) {
+			t.Errorf("review = %s, holds the key %s", data, key)
+		}
+	}
+}
+
+// notReadDoc adds a shipped package whose facts were partly not read and
+// that raised no signal: no reason was asked for it.
+func notReadDoc() map[string]any {
+	review := signalsDoc()
+	review["signals"] = append(review["signals"].([]any), map[string]any{
+		"name": "idna", "version": "3.10.0", "signals": []any{}, "notRead": []any{"roles", "attestation of 3.10.0"},
+	})
+	return review
+}
+
+func TestReadsAShippedPackageWhoseFactsWereNotReadWithNoSignalAndNoReason(t *testing.T) {
+	for eco, got := range parseBoth(t, notReadDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		s := got.review.Signals
+		if len(s) != 3 || s[2].Name != "idna" || len(s[2].Signals) != 0 || s[2].Reason != "" || !slices.Equal(s[2].NotRead, []string{"roles", "attestation of 3.10.0"}) {
+			t.Errorf("%s: signals = %+v, want idna with what was not read", eco, s)
+		}
+	}
+}
+
+func TestKeepsOutANotReadPastItsBound(t *testing.T) {
+	notRead := func(r map[string]any) map[string]any {
+		return entryOf(r, "signals", 2)
+	}
+	twentyOne := make([]any, 21)
+	for i := range twentyOne {
+		twentyOne[i] = "attestation of 1.0." + strconv.Itoa(i)
+	}
+	keptOutOf(t, notReadDoc, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"21 entries", func(r map[string]any) { notRead(r)["notRead"] = twentyOne }, both("review.signals[2].notRead holds more than 20 entries")},
+		{"an entry past 256 bytes", func(r map[string]any) { notRead(r)["notRead"] = []any{strings.Repeat("a", 257)} },
+			both("review.signals[2].notRead[0] is longer than 256 bytes")},
+		{"a control character", func(r map[string]any) { notRead(r)["notRead"] = []any{"roles\n"} },
+			both("review.signals[2].notRead[0] holds a control, line-separating, bidirectional or format character")},
+		{"neither a signal nor a fact not read", func(r map[string]any) { delete(notRead(r), "notRead") }, both("review.signals[2].signals is empty")},
+		{"a reason with no signal", func(r map[string]any) { notRead(r)["reason"] = "Read by hand." },
+			both("review.signals[2].reason is set on a package with no signal")},
+	})
 }

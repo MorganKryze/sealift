@@ -32,12 +32,16 @@ type Pnpm interface {
 // least that old. The exact versions the manifest pins stay exempt: the
 // caller picked those and judges their age itself. The exemption names the
 // version, so the same package elsewhere in the tree still waits.
+//
+// Overrides holds each name, wherever it sits in the tree, at the exact
+// version given.
 type ResolveInput struct {
 	Dir               string
 	PnpmCJS           string
 	Manifest          []byte
 	Target            store.Target
 	MinReleaseAgeDays int
+	Overrides         map[string]string
 }
 
 // ResolveResult is the outcome of a resolution.
@@ -76,6 +80,7 @@ type workspaceFile struct {
 	SupportedArchitectures   supportedArchitectures `yaml:"supportedArchitectures"`
 	MinimumReleaseAge        int                    `yaml:"minimumReleaseAge,omitempty"` // minutes
 	MinimumReleaseAgeExclude []string               `yaml:"minimumReleaseAgeExclude,omitempty"`
+	Overrides                map[string]string      `yaml:"overrides,omitempty"`
 }
 
 type supportedArchitectures struct {
@@ -117,6 +122,9 @@ func (c *PnpmCLI) Resolve(ctx context.Context, in ResolveInput) (ResolveResult, 
 		}
 		ws.MinimumReleaseAge = in.MinReleaseAgeDays * 24 * 60
 		ws.MinimumReleaseAgeExclude = pinned
+	}
+	if len(in.Overrides) > 0 {
+		ws.Overrides = in.Overrides
 	}
 	wsBytes, err := yaml.Marshal(ws)
 	if err != nil {

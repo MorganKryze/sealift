@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/popular"
+	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 )
 
@@ -37,8 +39,10 @@ func (h *Handlers) GetInstance(ctx context.Context, _ GetInstanceRequestObject) 
 				CveWithoutFix:      ReviewRule(h.Policy.Review.CVEWithoutFix),
 				Yanked:             ReviewRule(h.Policy.Review.Yanked),
 				PeerMismatch:       ptr(ReviewRule(h.Policy.Review.PeerMismatch)),
+				NewPackage:         &NewPackagePolicy{Days: h.Policy.Review.NewPackage.Days, Versions: h.Policy.Review.NewPackage.Versions},
 			},
 		},
+		Signals: h.signalsToAPI(),
 	}
 	if in.Ephemeral {
 		minutes := int(h.Ephemeral / time.Minute)
@@ -52,6 +56,20 @@ func (h *Handlers) GetInstance(ctx context.Context, _ GetInstanceRequestObject) 
 	}
 	in.Tools = h.toolVersions(ctx)
 	return GetInstance200JSONResponse(in), nil
+}
+
+// signalsToAPI names the popular-name lists in the binary and the host
+// OSV is asked at.
+func (h *Handlers) signalsToAPI() *InstanceSignals {
+	out := &InstanceSignals{Lists: []PopularList{}}
+	for _, eco := range []store.Ecosystem{store.NPM, store.Pip} {
+		l := popular.Of(eco)
+		out.Lists = append(out.Lists, PopularList{Ecosystem: Ecosystem(eco), Date: l.Date, Period: nonEmpty(l.Period), Sha256: l.Sha256})
+	}
+	if h.Service != nil {
+		out.Osv = nonEmpty(h.Service.OSVHost())
+	}
+	return out
 }
 
 // GetInstanceLogo serves the logo the policy file names, as read at start.

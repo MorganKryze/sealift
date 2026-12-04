@@ -17,6 +17,7 @@ import (
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 )
 
@@ -318,5 +319,117 @@ func TestNoBodyRefusalKeepsEachRoutesTitle(t *testing.T) {
 	}
 	if got := titleOf(check.VisitCheckReviewResponse); got != "check review" {
 		t.Errorf("check title %q, want %q", got, "check review")
+	}
+}
+
+// checkSignalAnalysis stores a done npm update of left-pad 1.3.0 to 1.3.1,
+// whose candidate tree holds left-pad and the @corp packages, with the
+// signals and the OSV entries given as ranking.json stores them, and
+// returns its project's id.
+func checkSignalAnalysis(t *testing.T, srv *httptest.Server, h *Handlers, signals, malicious string) string {
+	t.Helper()
+	project, resp := createProject(t, srv, `{"name":"signals","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":[0,0,0,0,0],` +
+		`"dependencies":[{"name":"left-pad","current":"1.3.0","vector":[0,0,0,0,0],"cves":[],"candidates":[{"version":"1.3.1","vector":[0,0,0,0,0],"cves":[],"signals":[],"key":true,"resolved":true}]}],"warnings":[],` +
+		`"signals":` + signals + `,"malicious":` + malicious +
+		`,"signalsChecked":{"day":"2026-12-03","registry":"registry.npmjs.org","osv":"api.osv.dev","lists":["npm-2026-11"]}}`
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "analyses", "20260917T101502Z")
+	candidate := filepath.Join(dir, "candidates", "left-pad@1.3.1")
+	if err := os.MkdirAll(candidate, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	lockfile := "lockfileVersion: '9.0'\npackages:\n" +
+		"  left-pad@1.3.1:\n    resolution: {integrity: sha512-abc123}\n" +
+		"  '@corp/a@1.0.0':\n    resolution: {integrity: sha512-abc124}\n" +
+		"  '@corp/b@2.0.0':\n    resolution: {integrity: sha512-abc125}\n"
+	files := map[string]string{
+		"status.json": `{"state":"done"}`, "ranking.json": ranking, "project.trivy.json": emptyProjectScan,
+		filepath.Join("candidates", "left-pad@1.3.1", "pnpm-lock.yaml"): lockfile,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o664); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return project.Id
+}
+
+func signalJSON(name, version, kind, publisher string) string {
+	return fmt.Sprintf(`{"name":%q,"version":%q,"signals":[{"kind":%q,"seen":"2026-12-03","source":{"kind":"registry","host":"registry.npmjs.org"},"facts":{"publisher":%q}}]}`,
+		name, version, kind, publisher)
+}
+
+func TestReviewCheckAnswersTheSameSignalNeedsAsTheExportAsks(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkSignalAnalysis(t, srv, h, "["+signalJSON("left-pad", "1.3.1", "install-script", "")+"]",
+		`[{"name":"@corp/b","version":"2.0.0","id":"MAL-2026-7","modified":"2026-12-01T00:00:00Z"}]`)
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.1"}}}
+
+	var check ReviewCheck
+	if status := postJSON(t, base+"review-check", req, &check); status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+	want := ReasonNeed{Kind: "signal", Dependencies: []string{"left-pad@1.3.1"}, Version: "1.3.1"}
+	if check.Ready || len(check.Needs) != 1 || !reflect.DeepEqual(check.Needs[0], want) {
+		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+	refusal := "OSV malicious packages lists @corp/b 2.0.0 as MAL-2026-7: select versions whose trees do not hold it"
+	if !slices.Equal(check.Refusals, []string{refusal}) {
+		t.Errorf("refusals = %q, want %q", check.Refusals, refusal)
+	}
+	var problem Problem
+	if status := postJSON(t, base+"exports", req, &problem); status != http.StatusBadRequest {
+		t.Fatalf("export status = %d, want 400", status)
+	}
+	if want := refusal + "; left-pad 1.3.1 has Install script, and needs a reason"; problem.Detail == nil || *problem.Detail != want {
+		t.Errorf("export detail = %v, want %q", problem.Detail, want)
+	}
+
+	req.Reasons = &[]Reason{{Kind: "signal", Dependencies: []string{"left-pad@1.3.1"}, Text: "Read its install script."}}
+	if status := postJSON(t, base+"review-check", req, &check); status != http.StatusOK || check.Ready || !check.Needs[0].Covered {
+		t.Errorf("with the reason, status %d check %+v, want the need covered and the refusal kept", status, check)
+	}
+}
+
+func TestReviewCheckAnswersTheGroupOfANeed(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkSignalAnalysis(t, srv, h,
+		"["+signalJSON("@corp/a", "1.0.0", "new-publisher", "mallory")+","+signalJSON("@corp/b", "2.0.0", "new-publisher", "mallory")+"]", "[]")
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.1"}}}
+	var check ReviewCheck
+	if status := postJSON(t, base+"review-check", req, &check); status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+	group := "@corp mallory"
+	want := ReasonNeed{Kind: "signal", Dependencies: []string{"@corp/a@1.0.0", "@corp/b@2.0.0"}, Group: &group}
+	if len(check.Needs) != 1 || !reflect.DeepEqual(check.Needs[0], want) {
+		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+}
+
+func TestExportAndCheckRefuseAnAnalysisOfAnotherPlatform(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkSignalAnalysis(t, srv, h, "[]", "[]")
+	moved := store.DefaultSettings.Target
+	moved.CPU = "arm64"
+	if err := h.Store.SetProjectTarget(id, moved); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.1"}}}
+	want := "the project's target platform changed after the analysis, from linux/x64 glibc to linux/arm64 glibc: analyse again"
+
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusConflict || problem.Detail == nil || *problem.Detail != want {
+		t.Errorf("export status %d detail %v, want 409 and %q", code, problem.Detail, want)
+	}
+	var check ReviewCheck
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready || !slices.Equal(check.Refusals, []string{want}) {
+		t.Errorf("check status %d %+v, want 200 with the one refusal %q", code, check, want)
 	}
 }

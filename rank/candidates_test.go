@@ -280,3 +280,9 @@ func TestJumpIgnoresBlockedCandidates(t *testing.T) {
 		t.Errorf("jump = %s, want none: every candidate outside the line is blocked", jump.Version)
 	}
 }
+
+func TestBlocksACandidateThatCarriesTheMaliciousSignal(t *testing.T) {
+	if !Malicious.Blocking() || Malicious != "malicious" {
+		t.Errorf("Malicious = %q blocking %v, want \"malicious\" and blocking", Malicious, Malicious.Blocking())
+	}
+}

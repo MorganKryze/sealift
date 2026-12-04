@@ -84,9 +84,9 @@ func statusFor(err error) int {
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, jobs.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, jobs.ErrNothingToExport), errors.Is(err, jobs.ErrPipSelection), errors.Is(err, jobs.ErrAddProjectTree), errors.Is(err, store.ErrInvalidTarget), errors.Is(err, store.ErrInvalidRequirements), errors.Is(err, store.ErrInvalidLimits), errors.Is(err, jobs.ErrWithout):
+	case errors.Is(err, jobs.ErrNothingToExport), errors.Is(err, jobs.ErrPipSelection), errors.Is(err, jobs.ErrAddProjectTree), errors.Is(err, store.ErrInvalidTarget), errors.Is(err, store.ErrInvalidRequirements), errors.Is(err, store.ErrInvalidLimits), errors.Is(err, jobs.ErrWithout), errors.Is(err, jobs.ErrPin):
 		return http.StatusBadRequest
-	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, jobs.ErrPipNotSetUp), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut):
+	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, jobs.ErrPipNotSetUp), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut), errors.Is(err, jobs.ErrTargetChanged):
 		return http.StatusConflict
 	case errors.Is(err, tools.ErrReleaseSourceUnavailable):
 		return http.StatusBadGateway

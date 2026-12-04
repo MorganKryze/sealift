@@ -12,7 +12,7 @@ import (
 )
 
 // QueueAdd queues the analysis of packages added alone or to a project.
-func (h *Handlers) QueueAdd(_ context.Context, req QueueAddRequestObject) (QueueAddResponseObject, error) {
+func (h *Handlers) QueueAdd(ctx context.Context, req QueueAddRequestObject) (QueueAddResponseObject, error) {
 	if missing := h.notReady(); missing != nil {
 		return QueueAdddefaultApplicationProblemPlusJSONResponse(toolsMissingProblem(missing)), nil
 	}
@@ -26,8 +26,8 @@ func (h *Handlers) QueueAdd(_ context.Context, req QueueAddRequestObject) (Queue
 	if req.Body.Moves != nil {
 		in.Moves = pinsOf(*req.Body.Moves)
 	}
-	project, info, err := h.Service.QueueAdd(in)
-	if errors.Is(err, jobs.ErrAddRequest) {
+	project, info, err := h.Service.QueueAdd(ctx, in)
+	if errors.Is(err, jobs.ErrAddRequest) || errors.Is(err, jobs.ErrAddRefused) {
 		return QueueAdddefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "queue an add", err)), nil
 	}
 	if err != nil {

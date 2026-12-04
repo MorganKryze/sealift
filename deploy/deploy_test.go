@@ -292,6 +292,41 @@ func TestExamplePolicyLoads(t *testing.T) {
 	}
 }
 
+// The example states the new-package thresholds at their defaults, so an
+// operator finds the keys where the other review rules are.
+func TestExamplePolicyStatesNewPackage(t *testing.T) {
+	data, err := os.ReadFile("connected/policy/policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block []string
+scan:
+	for line := range strings.Lines(string(data)) {
+		switch {
+		case strings.HasPrefix(line, "#   newPackage:"):
+			block = append(block, strings.TrimPrefix(line, "# "))
+		case len(block) > 0 && strings.HasPrefix(line, "#     "):
+			block = append(block, strings.TrimPrefix(line, "# "))
+		case len(block) > 0:
+			break scan
+		}
+	}
+	if len(block) != 3 {
+		t.Fatalf("the example's newPackage block = %q, want the key and its two values", block)
+	}
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte("review:\n"+strings.Join(block, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(path, store.Settings{}, false)
+	if err != nil {
+		t.Fatalf("the example's newPackage block, uncommented: %v", err)
+	}
+	if want := policy.DefaultReview().NewPackage; p.Review.NewPackage != want || want.Days == 0 || want.Versions == 0 {
+		t.Errorf("the example's newPackage = %+v, want the defaults %+v", p.Review.NewPackage, want)
+	}
+}
+
 func TestExamplePolicyKeepsSavedSettings(t *testing.T) {
 	saved := store.Settings{
 		Target:              store.Target{OS: "linux", CPU: "arm64", Libc: "musl", Node: "20.19.4", PnpmVer: "9.15.9"},
@@ -426,6 +461,7 @@ func TestExamplePolicySpellsOutEveryDefault(t *testing.T) {
 		"brand", "brand.name", "brand.sides", "brand.sides.online", "brand.sides.offline", "brand.reviewWord",
 		"brand.logo", "brand.accent", "brand.contact", "brand.contact.label", "brand.contact.url",
 		"review", "review.proposeOtherMajors", "review.majorJump", "review.cveWithoutFix", "review.peerMismatch",
+		"review.newPackage", "review.newPackage.days", "review.newPackage.versions",
 	}
 	slices.Sort(got)
 	slices.Sort(want)

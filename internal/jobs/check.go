@@ -12,7 +12,8 @@ import (
 // dependencies a reason for it names, and the fact it answers for.
 // Version is the version that asks; From the version a major jump leaves;
 // CVEs the ids no version fixes; Peer and PeerVersion the peer and the
-// project's version of it a peer conflict excludes. Covered is true when
+// project's version of it a peer conflict excludes; Group the scope and
+// account a signal need's packages share. Covered is true when
 // a given reason answers it.
 type ReasonNeed struct {
 	Kind         ReasonKind
@@ -22,6 +23,7 @@ type ReasonNeed struct {
 	CVEs         []string
 	Peer         string
 	PeerVersion  string
+	Group        string // a signal group's "<scope> <account>"
 	Covered      bool
 }
 

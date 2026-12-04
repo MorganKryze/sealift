@@ -301,14 +301,18 @@ type coverage map[ReasonKind]map[string]int
 
 // cover matches the reasons to what the selection asks, and words a
 // problem for each reason that is unreadable or covers nothing.
-func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
+func cover(r Result, asks []asked, sc *signalCover, reasons []Reason) (coverage, []string) {
 	known := map[string]bool{}
 	for _, d := range r.Dependencies {
 		known[d.Name] = true
 	}
 	// A name listed under two dependency kinds has two entries: it needs
 	// what either of them needs.
-	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
+	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}, PinReason: {}}
+	for _, p := range r.Pins {
+		known[p.Name] = true
+		needs[PinReason][p.Name] = true
+	}
 	for _, w := range r.Without {
 		known[w.Name] = true
 		needs[MissingReason][w.Name] = true
@@ -318,9 +322,13 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 		needs[CVEWithoutFixReason][a.dep.Name] = needs[CVEWithoutFixReason][a.dep.Name] || a.noFix()
 		needs[PeerMismatchReason][a.dep.Name] = needs[PeerMismatchReason][a.dep.Name] || len(a.peers) > 0
 	}
-	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
+	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}, PinReason: {}}
 	var problems []string
 	for i, reason := range reasons {
+		if reason.Kind == SignalReason && sc != nil {
+			problems = append(problems, sc.take(i, reason)...)
+			continue
+		}
 		if needs[reason.Kind] == nil {
 			problems = append(problems, fmt.Sprintf("reason %d has an unknown kind", i+1))
 			continue
@@ -337,6 +345,10 @@ func cover(r Result, asks []asked, reasons []Reason) (coverage, []string) {
 		}
 		if n := len(reason.Dependencies); reason.Kind == PeerMismatchReason && n > 1 {
 			problems = append(problems, fmt.Sprintf("%s names %d packages, and a peer-mismatch reason covers one", at, n))
+			continue
+		}
+		if n := len(reason.Dependencies); reason.Kind == PinReason && n > 1 {
+			problems = append(problems, fmt.Sprintf("%s names %d dependencies, and a pin reason covers one", at, n))
 			continue
 		}
 		if n := len(reason.Dependencies); reason.Kind == MissingReason && n > 1 {
@@ -382,11 +394,24 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	if r.Add != nil {
 		asks = addAsked(r, req)
 	}
-	covered, reasonProblems := cover(r, asks, req.Reasons)
+	sc := newSignalCover(r.Signals, req.Shipped, func(name string) string { return name })
+	covered, reasonProblems := cover(r, asks, sc, req.Reasons)
 	var c ReviewCheck
 	refuse := func(words string) {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
+	}
+	// No reason lifts an OSV malicious entry, and no policy key softens it.
+	for _, m := range maliciousShipped(r.Malicious, req.Shipped) {
+		if m.Held && req.IncludeProject {
+			// Another selection keeps the project's tree, and so the entry.
+			refuse(maliciousWords(m) + ", and the project's own tree holds it: replace package.json and analyse again")
+			continue
+		}
+		refuse(maliciousWords(m) + ": select versions whose trees do not hold it")
+	}
+	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+		refuse(words)
 	}
 	// The archive never carries a left-out dependency, so its reason is
 	// asked whatever the selection, and no policy key refuses it.
@@ -394,6 +419,7 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 		_, ok := covered[MissingReason][w.Name]
 		c.need(ReasonNeed{Kind: MissingReason, Dependencies: []string{w.Name}, Version: w.Version, Covered: ok}, missingWords(w))
 	}
+	pinNeeds(r, covered, &c)
 	for _, a := range asks {
 		d := a.dep
 		for _, v := range a.jumps {
@@ -437,6 +463,7 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 			refuse(words)
 		}
 	}
+	sc.need(&c)
 	// A name listed twice may word one problem twice.
 	c.problems = append(slices.Compact(c.problems), reasonProblems...)
 	c.Refusals = slices.Compact(c.Refusals)
@@ -485,7 +512,8 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		asks = addAsked(r, req)
 	}
 	reasons := req.Reasons
-	covered, _ := cover(r, asks, reasons)
+	sc := newSignalCover(r.Signals, req.Shipped, func(name string) string { return name })
+	covered, _ := cover(r, asks, sc, reasons)
 	reasonFor := func(kind ReasonKind, name string) (int, string) {
 		i, ok := covered[kind][name]
 		if !ok {
@@ -574,6 +602,9 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		}
 	}
 	review.Missing = missingOf(r.Without, reasons)
+	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.Signals = sc.signed(r.Signals, reasons)
+	review.Pins = signedPins(r.Pins, reasonFor)
 	if r.Add != nil {
 		// The asks of an add are the packages it brings: the unchanged
 		// count is the project's packages the add leaves as they were,
@@ -690,4 +721,304 @@ func packageName(pkg string) string {
 		return pkg[:i]
 	}
 	return pkg
+}
+
+// SignalReason names, as name@version, one shipped package with a
+// supply-chain signal, or every package of one signal group.
+const SignalReason ReasonKind = "signal"
+
+// signalWords names each signal kind as the review page does.
+var signalWords = map[SignalKind]string{
+	NewPublisher:   "New publisher",
+	ProvenanceGone: "Provenance gone",
+	LookAlike:      "Look-alike",
+	NewPackage:     "New package",
+	InstallScript:  "Install script",
+}
+
+// signalAsk is one signal reason a selection asks.
+type signalAsk struct {
+	keys  []string // name@version, sorted
+	group string   // "<scope> <account>" or ""
+	words string   // the need, worded as the export refuses it
+}
+
+// signalAsks is one ask per signalled package shipped holds, except that
+// two or more packages of one npm scope whose only signal is New
+// publisher, naming one account, share one ask.
+func signalAsks(signalled []Signalled, shipped map[string]bool) []signalAsk {
+	groups := map[string][]Signalled{}
+	var asks []signalAsk
+	for _, s := range signalled {
+		if !shipped[s.Name+"@"+s.Version] || len(s.Signals) == 0 {
+			continue
+		}
+		if g := signalGroup(s); g != "" {
+			groups[g] = append(groups[g], s)
+			continue
+		}
+		asks = append(asks, singleAsk(s))
+	}
+	for g, members := range groups {
+		if len(members) < 2 {
+			asks = append(asks, singleAsk(members[0]))
+			continue
+		}
+		a := signalAsk{group: g}
+		for _, s := range members {
+			a.keys = append(a.keys, s.Name+"@"+s.Version)
+		}
+		slices.Sort(a.keys)
+		scope, account, _ := strings.Cut(g, " ")
+		a.words = fmt.Sprintf("%d packages of %s with %s %s need one reason", len(members), scope, signalWords[NewPublisher], account)
+		asks = append(asks, a)
+	}
+	slices.SortFunc(asks, func(a, b signalAsk) int { return cmp.Compare(a.keys[0], b.keys[0]) })
+	return asks
+}
+
+// signalGroup is the group a package may share an ask with, "" when its
+// signals are other than one New publisher of a scoped name.
+func signalGroup(s Signalled) string {
+	scope, _, scoped := strings.Cut(s.Name, "/")
+	if !scoped || !strings.HasPrefix(scope, "@") {
+		return ""
+	}
+	account := ""
+	for _, sig := range s.Signals {
+		if sig.Kind != NewPublisher || sig.Facts.Publisher == "" || (account != "" && account != sig.Facts.Publisher) {
+			return ""
+		}
+		account = sig.Facts.Publisher
+	}
+	return scope + " " + account
+}
+
+func singleAsk(s Signalled) signalAsk {
+	var kinds []string
+	for _, sig := range s.Signals {
+		if w := signalWords[sig.Kind]; !slices.Contains(kinds, w) {
+			kinds = append(kinds, w)
+		}
+	}
+	return signalAsk{keys: []string{s.Name + "@" + s.Version}, words: fmt.Sprintf("%s %s has %s, and needs a reason", s.Name, s.Version, andList(kinds))}
+}
+
+// maliciousShipped is each OSV entry naming a version shipped holds.
+func maliciousShipped(m []Malicious, shipped map[string]bool) []Malicious {
+	var out []Malicious
+	for _, e := range m {
+		if shipped[e.Name+"@"+e.Version] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// maliciousWords is the cause the seal is refused for on entry e.
+func maliciousWords(e Malicious) string {
+	return fmt.Sprintf("OSV malicious packages lists %s %s as %s", e.Name, e.Version, e.ID)
+}
+
+// droppedSignals words the refusal of an analysis that counted signalled
+// packages past those it kept, "" when it kept them all. The record lost
+// which packages those were, so no reason can name one, and the export
+// fails closed whatever it selects.
+func droppedSignals(kept []Signalled, checked *SignalsChecked) string {
+	if checked == nil || checked.Count <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("the analysis kept %d of %d signalled packages, and no reason can cover the rest: split the project and analyse each part",
+		len(kept), len(kept)+checked.Count)
+}
+
+// signalCover matches the signal reasons to the asks: a reason covers the
+// ask whose keys it names exactly. norm folds a name as the ecosystem
+// compares names.
+type signalCover struct {
+	asks    []signalAsk
+	shipped map[string]bool // name@version, as the analysis spells it
+	norm    func(string) string
+	by      map[int]int // each covered ask's index to its reason's
+}
+
+func newSignalCover(signalled []Signalled, shipped map[string]bool, norm func(string) string) *signalCover {
+	return &signalCover{asks: signalAsks(signalled, shipped), shipped: shipped, norm: norm, by: map[int]int{}}
+}
+
+func (sc *signalCover) normKey(key string) string {
+	at := strings.LastIndex(key, "@")
+	if at <= 0 {
+		return sc.norm(key)
+	}
+	return sc.norm(key[:at]) + key[at:]
+}
+
+// take records reason i, and words what is wrong with it.
+func (sc *signalCover) take(i int, reason Reason) []string {
+	at := fmt.Sprintf("reason %d (%s)", i+1, reason.Kind)
+	problems := textProblems(at, reason.Text)
+	if len(reason.Dependencies) == 0 {
+		return append(problems, at+" names no package")
+	}
+	keys := make([]string, len(reason.Dependencies))
+	for k, d := range reason.Dependencies {
+		keys[k] = sc.normKey(d)
+	}
+	slices.Sort(keys)
+	j := slices.IndexFunc(sc.asks, func(a signalAsk) bool {
+		return slices.Equal(keys, slices.Sorted(slices.Values(sc.normKeys(a.keys))))
+	})
+	if j < 0 {
+		// An unknown key is caller text: the problem leaves it out.
+		return append(problems, at+" covers nothing the selection ships")
+	}
+	if _, done := sc.by[j]; done {
+		return append(problems, at+" repeats the reason for "+sc.asks[j].name())
+	}
+	sc.by[j] = i
+	return problems
+}
+
+func (sc *signalCover) normKeys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = sc.normKey(k)
+	}
+	return out
+}
+
+// name is the package or group an ask is for, as a problem names it.
+func (a signalAsk) name() string {
+	if a.group != "" {
+		return a.group
+	}
+	at := strings.LastIndex(a.keys[0], "@")
+	return a.keys[0][:at] + " " + a.keys[0][at+1:]
+}
+
+// need records each ask in c, covered or not.
+func (sc *signalCover) need(c *ReviewCheck) {
+	for j, a := range sc.asks {
+		_, covered := sc.by[j]
+		n := ReasonNeed{Kind: SignalReason, Dependencies: a.keys, Group: a.group, Covered: covered}
+		if a.group == "" {
+			n.Version = a.keys[0][strings.LastIndex(a.keys[0], "@")+1:]
+		}
+		c.need(n, a.words)
+	}
+}
+
+// textProblems words what is wrong with a reason's text.
+func textProblems(at, text string) []string {
+	if utf8.RuneCountInString(text) > maxReasonTextRunes {
+		return []string{fmt.Sprintf("%s: the reason is longer than %d characters before trimming", at, maxReasonTextRunes)}
+	}
+	if err := archive.CheckReason(text); err != nil {
+		return []string{at + ": " + err.Error()}
+	}
+	return nil
+}
+
+// signed is each signalled package an ask holds, with its facts and the
+// trimmed text of the reason that covers its ask, and each other shipped
+// package with facts not read, with no reason, worst first as
+// orderSignalled sorts; nil when none ships. Names are folded by norm, as
+// the manifest's packages are. The facts are signed as the analysis
+// stored them: the seal reads no registry.
+func (sc *signalCover) signed(signalled []Signalled, reasons []Reason) []archive.ReviewSignalled {
+	askOf := map[string]int{}
+	for j, a := range sc.asks {
+		for _, k := range a.keys {
+			askOf[k] = j
+		}
+	}
+	var kept []Signalled
+	for _, s := range signalled {
+		key := s.Name + "@" + s.Version
+		if _, ok := askOf[key]; ok || (sc.shipped[key] && len(s.NotRead) > 0) {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	orderSignalled(kept)
+	out := make([]archive.ReviewSignalled, len(kept))
+	for i, s := range kept {
+		reason := ""
+		if j, asked := askOf[s.Name+"@"+s.Version]; asked {
+			if k, ok := sc.by[j]; ok {
+				reason = strings.TrimSpace(reasons[k].Text)
+			}
+		}
+		out[i] = archive.ReviewSignalled{Name: sc.norm(s.Name), Version: s.Version, Signals: signedSignals(s.Signals), NotRead: slices.Clone(s.NotRead), Reason: reason}
+		for _, p := range s.Path {
+			out[i].Path = append(out[i].Path, sc.norm(p))
+		}
+	}
+	return out
+}
+
+// signedSignals is a package's signals in the order of their kinds, then
+// by the day seen.
+func signedSignals(signals []PackageSignal) []archive.ReviewSignal {
+	sorted := slices.Clone(signals)
+	slices.SortStableFunc(sorted, func(a, b PackageSignal) int {
+		return cmp.Or(cmp.Compare(slices.Index(kindOrder, a.Kind), slices.Index(kindOrder, b.Kind)), strings.Compare(a.Seen, b.Seen))
+	})
+	out := make([]archive.ReviewSignal, len(sorted))
+	for i, s := range sorted {
+		src := s.Source
+		// The store bounds no project name, and the import keeps out a
+		// review whose source names one past its rule: such a name is
+		// left out, as the import drops the review's own project.
+		if archive.CheckSourceProject(src.Project) != nil {
+			src.Project = ""
+		}
+		out[i] = archive.ReviewSignal{
+			Kind: string(s.Kind), Seen: s.Seen,
+			Source: archive.ReviewSource{Kind: src.Kind, Host: src.Host, List: src.List, Project: src.Project, Crossing: src.Crossing},
+			Facts:  signedFacts(s.Facts),
+		}
+	}
+	return out
+}
+
+func signedFacts(f Facts) archive.ReviewFacts {
+	out := archive.ReviewFacts{
+		Publisher: f.Publisher, Published: f.Published, EarlierCount: f.EarlierCount, Attested: f.Attested,
+		Repository: f.Repository, Like: f.Like, Rule: f.Rule, Edits: f.Edits, Rank: f.Rank, Downloads: f.Downloads,
+		Period: f.Period, Created: f.Created, Versions: f.Versions, Script: f.Script, Command: f.Command,
+		Previous: f.Previous, NotRead: slices.Clone(f.NotRead), Roles: signedRoles(f.Roles), Recorded: signedRoles(f.Recorded),
+	}
+	for _, r := range f.Earlier {
+		out.Earlier = append(out.Earlier, archive.ReviewRun(r))
+	}
+	if f.Before != nil {
+		before := archive.ReviewAttested(*f.Before)
+		out.Before = &before
+	}
+	return out
+}
+
+func signedRoles(roles []PipRole) []archive.ReviewRole {
+	var out []archive.ReviewRole
+	for _, r := range roles {
+		out = append(out, archive.ReviewRole(r))
+	}
+	return out
+}
+
+// signedCheck is the signals check a review signs, its lists sorted; nil
+// for an analysis that read no signals.
+func signedCheck(c *SignalsChecked) *archive.ReviewSignalsChecked {
+	if c == nil {
+		return nil
+	}
+	out := &archive.ReviewSignalsChecked{Day: c.Day, Registry: c.Registry, OSV: c.OSV}
+	if len(c.Lists) > 0 {
+		out.Lists = slices.Sorted(slices.Values(c.Lists))
+	}
+	return out
 }

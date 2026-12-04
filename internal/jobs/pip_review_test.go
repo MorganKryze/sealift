@@ -531,3 +531,92 @@ func TestPipReviewOfSignsALeftOutPin(t *testing.T) {
 		t.Errorf("an analysis that leaves nothing out signs %+v", review.Missing)
 	}
 }
+
+func TestCheckPipReasonsAsksAReasonForASignalledPin(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+	c := pipCheckOf(r, pipReviewReasons())
+	want := []ReasonNeed{{Kind: SignalReason, Dependencies: []string{"idna@3.10"}, Version: "3.10"}}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want %+v", got, want)
+	}
+	if !slices.Contains(c.problems, "idna 3.10 has New package, and needs a reason") {
+		t.Errorf("problems = %q, want idna's signal", c.problems)
+	}
+	c = pipCheckOf(r, append(pipReviewReasons(), signalReason("A new release we read.", "IDNA@3.10")))
+	if !c.Ready() {
+		t.Errorf("with the reason, problems = %q, want ready", c.problems)
+	}
+}
+
+func TestCheckPipReasonsRefusesAPipSelectionThatShipsAListedPackage(t *testing.T) {
+	r := pipReviewResult()
+	r.Malicious = []Malicious{{Name: "idna", Version: "3.10", ID: "MAL-2026-3", Modified: "2026-12-01T00:00:00Z"}}
+	c := pipCheckOf(r, pipReviewReasons())
+	want := []string{"OSV malicious packages lists idna 3.10 as MAL-2026-3: change its pin and analyse again"}
+	if !slices.Equal(c.Refusals, want) || c.Ready() {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+	if problems := CheckPipReasons(r, pipReviewReasons()); !slices.Equal(problems, want) {
+		t.Errorf("the export's problems = %q, want %q", problems, want)
+	}
+}
+
+func TestCheckPipReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev", Count: 2}
+	reasons := append(pipReviewReasons(), signalReason("A new release we read.", "idna@3.10"))
+	want := []string{"the analysis kept 1 of 3 signalled packages, and no reason can cover the rest: split the project and analyse each part"}
+	if problems := CheckPipReasons(r, reasons); !slices.Equal(problems, want) {
+		t.Errorf("problems = %q, want %q", problems, want)
+	}
+	if c := pipCheckOf(r, reasons); !slices.Equal(c.Refusals, want) {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+}
+
+func TestPipReviewOfSignsASignalledPin(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("IDNA", "3.10", "", NewPackage)}
+	r.Signals[0].Path = []string{"Requests"}
+	r.Signals[0].Signals[0].Source = Source{Kind: "registry", Host: "pypi.org"}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+	reasons := append(pipReviewReasons(), signalReason(" A new release we read. ", "idna@3.10"))
+	if c := pipCheckOf(r, reasons); !c.Ready() {
+		t.Fatalf("problems = %q, want ready", c.problems)
+	}
+	review := PipReviewOf(r, reasons)
+	want := []archive.ReviewSignalled{{Name: "idna", Version: "3.10", Path: []string{"requests"}, Reason: "A new release we read.", Signals: []archive.ReviewSignal{
+		{Kind: "new-package", Seen: "2026-12-03", Source: archive.ReviewSource{Kind: "registry", Host: "pypi.org"}},
+	}}}
+	if !reflect.DeepEqual(review.Signals, want) {
+		t.Errorf("review.signals = %+v, want %+v", review.Signals, want)
+	}
+	if want := (&archive.ReviewSignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}); !reflect.DeepEqual(review.SignalsChecked, want) {
+		t.Errorf("review.signalsChecked = %+v, want %+v", review.SignalsChecked, want)
+	}
+	if err := archive.CheckReview(review, archive.Pip); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}
+
+func TestPipReviewOfSignsAPackageWhoseRolesWereNotReadWithNoReason(t *testing.T) {
+	for _, notRead := range []string{"roles", "roles: no earlier record"} {
+		r := pipReviewResult()
+		r.Signals = []Signalled{{Name: "IDNA", Version: "3.10", Signals: []PackageSignal{}, NotRead: []string{notRead}}}
+		r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+		reasons := pipReviewReasons()
+		if c := pipCheckOf(r, reasons); !c.Ready() {
+			t.Fatalf("%s: problems = %q, want ready with no reason asked", notRead, c.problems)
+		}
+		review := PipReviewOf(r, reasons)
+		want := []archive.ReviewSignalled{{Name: "idna", Version: "3.10", Signals: []archive.ReviewSignal{}, NotRead: []string{notRead}}}
+		if !reflect.DeepEqual(review.Signals, want) {
+			t.Errorf("%s: review.signals = %+v, want %+v", notRead, review.Signals, want)
+		}
+		if err := archive.CheckReview(review, archive.Pip); err != nil {
+			t.Errorf("%s: the import would keep the review out: %v", notRead, err)
+		}
+	}
+}

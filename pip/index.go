@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -106,29 +108,51 @@ func (c *Client) Files(ctx context.Context, name, version string) ([]IndexFile, 
 // does, and reports whether the index names that version at all: in a
 // file's name or, from api-version 1.1, in the page's versions list.
 func (c *Client) ReleaseFiles(ctx context.Context, name, version string) (files []IndexFile, named bool, err error) {
-	if !ValidName(name) {
-		return nil, false, fmt.Errorf("pip: %q is not a valid project name", name)
-	}
 	if !IsExactVersion(version) {
 		return nil, false, fmt.Errorf("pip: %q is not a valid version", version)
+	}
+	pg, err := c.Page(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
+	return pg.ReleaseFiles(version)
+}
+
+// Page is a project's simple page, read once and asked many times.
+type Page struct {
+	url  *url.URL
+	norm string
+	pg   simplePage
+}
+
+// Page reads the simple page of a project.
+func (c *Client) Page(ctx context.Context, name string) (*Page, error) {
+	if !ValidName(name) {
+		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
 	}
 	norm := Normalize(name)
 	pageURL, pg, err := c.page(ctx, norm)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	for _, e := range pg.Files {
-		if !fileIsRelease(e.Filename, norm, version) {
-			named = named || namesRelease(e.Filename, norm, version)
+	return &Page{url: pageURL, norm: norm, pg: pg}, nil
+}
+
+// ReleaseFiles lists the page's files of one version and reports whether
+// the page names that version at all, as Client.ReleaseFiles does.
+func (p *Page) ReleaseFiles(version string) (files []IndexFile, named bool, err error) {
+	for _, e := range p.pg.Files {
+		if !fileIsRelease(e.Filename, p.norm, version) {
+			named = named || namesRelease(e.Filename, p.norm, version)
 			continue
 		}
-		f, err := readFile(pageURL, e)
+		f, err := readFile(p.url, e)
 		if err != nil {
 			return nil, false, err
 		}
 		files = append(files, f)
 	}
-	named = named || len(files) > 0 || slices.ContainsFunc(pg.Versions, func(v string) bool { return SameVersion(v, version) })
+	named = named || len(files) > 0 || slices.ContainsFunc(p.pg.Versions, func(v string) bool { return SameVersion(v, version) })
 	return files, named, nil
 }
 
@@ -168,14 +192,17 @@ func namesRelease(file, norm, version string) bool {
 // sdist with an md5 hash only, is logged and left out: its release stays
 // listed, with no files when none other is usable.
 func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
-	if !ValidName(name) {
-		return nil, fmt.Errorf("pip: %q is not a valid project name", name)
-	}
-	norm := Normalize(name)
-	pageURL, pg, err := c.page(ctx, norm)
+	pg, err := c.Page(ctx, name)
 	if err != nil {
 		return nil, err
 	}
+	return pg.Releases(), nil
+}
+
+// Releases lists the page's releases, newest first, as Client.Releases
+// does.
+func (p *Page) Releases() []Release {
+	norm, pageURL, pg := p.norm, p.url, p.pg
 	byVersion := map[string]int{}
 	var out []Release
 	for _, e := range pg.Files {
@@ -198,7 +225,7 @@ func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
 		out[i].Files = append(out[i].Files, f)
 	}
 	slices.SortStableFunc(out, func(a, b Release) int { return CompareVersions(b.Version, a.Version) })
-	return out, nil
+	return out
 }
 
 // page reads and decodes the simple page of a normalized project name.
@@ -374,12 +401,7 @@ func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attes
 	if err != nil {
 		return "", false, fmt.Errorf("pip: index URL: %w", err)
 	}
-	onIndex := func(u *url.URL) string {
-		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
-			return "is not on the index's host"
-		}
-		return ""
-	}
+	onIndex := onHostOf(index)
 	u, err := url.Parse(f.Provenance)
 	if err != nil {
 		return "", false, fmt.Errorf("pip: the provenance of %s has an unreadable url", f.Filename)
@@ -409,6 +431,103 @@ func (c *Client) Publisher(ctx context.Context, f IndexFile) (repo string, attes
 	return "", false, fmt.Errorf("pip: the provenance of %s names no repository", f.Filename)
 }
 
+// Bounds on the roles of a project.
+const (
+	maxRoles    = 100
+	maxRoleText = 100 // characters in a role or an account
+)
+
+// Role is an account with a role on a project, such as Owner or Maintainer.
+type Role struct{ Role, User string }
+
+// Roles reads the accounts with a role on a project from the index's JSON
+// API at <index root>/pypi/<name>/json, the index root being the index URL
+// without its last "simple" segment. served is false when the answer has
+// no ownership, as an index that mirrors the files only. It refuses an
+// address or a redirect off the index's host, and an answer it cannot read
+// whole is an error, never roles not served: an ownership with no roles
+// list, or a role with no account or no role name, among them. The roles
+// are their current state on the index, sorted by account then role.
+func (c *Client) Roles(ctx context.Context, name string) (roles []Role, served bool, err error) {
+	if !ValidName(name) {
+		return nil, false, fmt.Errorf("pip: %q is not a project name", name)
+	}
+	norm := Normalize(name)
+	index, err := url.Parse(c.Index)
+	if err != nil {
+		return nil, false, fmt.Errorf("pip: index URL: %w", err)
+	}
+	root := strings.TrimSuffix(index.Path, "/")
+	if base := root[strings.LastIndex(root, "/")+1:]; base == "simple" || base == "+simple" {
+		root = strings.TrimSuffix(root, base)
+	} else {
+		root += "/"
+	}
+	u := &url.URL{Scheme: index.Scheme, Host: index.Host, Path: root + "pypi/" + norm + "/json"}
+	onIndex := onHostOf(index)
+	body, err := c.fetch(ctx, u.String(), "application/json", "", maxPageBytes, onIndex)
+	if err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s: %w", norm, err)
+	}
+	var doc struct {
+		Ownership json.RawMessage `json:"ownership"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s are not valid JSON: %w", norm, err)
+	}
+	if len(doc.Ownership) == 0 || string(doc.Ownership) == "null" {
+		return nil, false, nil
+	}
+	var own struct {
+		Roles []struct {
+			Role string `json:"role"`
+			User string `json:"user"`
+		} `json:"roles"`
+	}
+	if err := json.Unmarshal(doc.Ownership, &own); err != nil {
+		return nil, false, fmt.Errorf("pip: the roles of %s cannot be read: %w", norm, err)
+	}
+	if own.Roles == nil {
+		return nil, false, fmt.Errorf("pip: the ownership of %s lists no roles", norm)
+	}
+	if len(own.Roles) > maxRoles {
+		return nil, false, fmt.Errorf("pip: %s lists %d roles, over the bound of %d roles", norm, len(own.Roles), maxRoles)
+	}
+	roles = make([]Role, 0, len(own.Roles))
+	for _, r := range own.Roles {
+		role := Role{Role: printable(r.Role), User: printable(r.User)}
+		if role.Role == "" || role.User == "" {
+			return nil, false, fmt.Errorf("pip: %s lists a role with no account or no role name", norm)
+		}
+		roles = append(roles, role)
+	}
+	slices.SortFunc(roles, func(a, b Role) int {
+		if c := strings.Compare(a.User, b.User); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Role, b.Role)
+	})
+	return roles, true, nil
+}
+
+// printable is s without control, format or invalid characters, cut to
+// maxRoleText characters.
+func printable(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			continue
+		}
+		if n == maxRoleText {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
 func readYanked(raw json.RawMessage) (bool, string) {
 	var b bool
 	if json.Unmarshal(raw, &b) == nil {
@@ -423,6 +542,17 @@ func readYanked(raw json.RawMessage) (bool, string) {
 
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 	return c.fetch(ctx, u, simpleJSON, simpleJSON, maxPageBytes, nil)
+}
+
+// onHostOf is a redirect rule for fetch: a url with user information or
+// another scheme or host than index's is refused.
+func onHostOf(index *url.URL) func(*url.URL) string {
+	return func(u *url.URL) string {
+		if u.User != nil || u.Scheme != index.Scheme || !strings.EqualFold(u.Host, index.Host) {
+			return "is not on the index's host"
+		}
+		return ""
+	}
 }
 
 // fetch reads u within limit bytes and requestTimeout. wantType, when

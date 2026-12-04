@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 	"github.com/MorganKryze/sealift/npm"
@@ -97,11 +100,14 @@ type fakeIndex struct {
 	holdProvenance   bool
 	// provenanceReached, when set, runs as a held provenance arrives.
 	provenanceReached func()
+	roles             string // the JSON API's ownership of demo, none when ""
 }
 
 func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.hits.Add(1)
 	switch {
+	case r.URL.Path == "/pypi/demo/json" && f.roles != "":
+		fmt.Fprintf(w, `{"info":{"name":"demo"},"ownership":%s}`, f.roles)
 	case r.URL.Path == "/simple/demo/" || f.pages[strings.Trim(strings.TrimPrefix(r.URL.Path, "/simple/"), "/")] != nil:
 		files := f.files
 		if r.URL.Path != "/simple/demo/" {
@@ -768,5 +774,213 @@ func TestLookupStopsAPackageTheProjectHoldsWithAPlainSentence(t *testing.T) {
 	}
 	if got.State != LookupMalformed || got.Rule != "react is already in the project. Update moves it." {
 		t.Errorf("lookup = %+v, want react stopped as held, in a sentence", got)
+	}
+}
+
+// signalLookupService is a lookup service whose registry holds zod 1.0.0
+// by colin and 1.1.0 by mallory, both past the age rule, and whose OSV is
+// osvURL.
+func signalLookupService(t *testing.T, osvURL string) *Service {
+	t.Helper()
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin", license: "MIT"},
+		"1.1.0": {time: "2026-02-01T00:00:00Z", user: "mallory", license: "MIT"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	svc.SetOSV(&osv.Client{URL: osvURL})
+	return svc
+}
+
+func TestLookupReadsTheSignalsOfTheVersionALookupTakes(t *testing.T) {
+	var asked []string
+	svc := signalLookupService(t, fakeMalware(t, nil, nil, &asked).URL)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupFound || got.Version != "1.1.0" {
+		t.Fatalf("lookup = %+v, want found 1.1.0", got)
+	}
+	var kinds []SignalKind
+	for _, s := range got.Signals {
+		kinds = append(kinds, s.Kind)
+	}
+	if !slices.Contains(kinds, NewPublisher) || got.Signals[0].Facts.Publisher != "mallory" {
+		t.Errorf("signals = %+v, want New publisher naming mallory", got.Signals)
+	}
+	if !slices.Equal(asked, []string{"zod@1.1.0"}) {
+		t.Errorf("OSV asked about %q, want the version the lookup takes", asked)
+	}
+}
+
+func TestLookupRefusesAtCheckAPackageOSVListsWithItsIDAndDate(t *testing.T) {
+	svc := signalLookupService(t, fakeMalware(t, map[string]string{"zod@1.1.0": "MAL-2026-9"}, nil, nil).URL)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupRefused || got.Refused == nil || got.Refused.Kind != "malicious" || got.Tree != nil {
+		t.Fatalf("lookup = %+v, want refused as malicious with no tree", got)
+	}
+	want := []Malicious{{Name: "zod", Version: "1.1.0", ID: "MAL-2026-9", Published: "2025-01-02T03:04:05Z", Modified: "2025-01-03T00:00:00Z", Summary: "Malicious code in a package (npm)"}}
+	if !slices.Equal(got.Refused.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", got.Refused.Entries, want)
+	}
+}
+
+func TestLookupLeavesTheFactsNotAvailableWhenOSVDoesNotAnswer(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(down.Close)
+	got := lookup(t, signalLookupService(t, down.URL), LookupRequest{Ecosystem: store.NPM, Name: "zod"})
+	if got.State != LookupFound || got.Signals != nil || got.Refused != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %+v, want found with no signals, no refusal and no check time", got)
+	}
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {"1.0.0": {time: "2026-01-01T00:00:00Z", user: "colin"}}}}
+	svc, _ := newLookupService(t, reg, nil)
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod"}); got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup with no OSV client = %+v, want its facts not available", got)
+	}
+}
+
+func TestLookupSaysWhenTheFactsWereChecked(t *testing.T) {
+	got := lookup(t, signalLookupService(t, noOSV(t)), LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.0.0"})
+	if got.CheckedAt != "2026-06-01T00:00:00Z" || got.Signals == nil {
+		t.Errorf("checked at %q, signals %v; want lookupNow and the (possibly empty) signals read", got.CheckedAt, got.Signals)
+	}
+}
+
+func TestLookupInAProjectNamesTheProjectsPackageItLooksLike(t *testing.T) {
+	f := newTreeFixture(t, map[string]string{"reactdom": packumentJSON("reactdom", release{"1.0.0", oldDate, "mallory", nil})}, nil)
+	f.ready(t)
+	p, err := f.st.CreateProject("shop", []byte(`{"name":"shop","dependencies":{"react-dom":"18.3.1"}}`))
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	crossing(t, p, "20260401T100000Z", nil, "react-dom@18.3.1")
+	got := lookup(t, f.svc, LookupRequest{Ecosystem: store.NPM, ProjectID: p.ID, Name: "reactdom"})
+	i := slices.IndexFunc(got.Signals, func(s PackageSignal) bool { return s.Kind == LookAlike })
+	if i < 0 {
+		t.Fatalf("signals = %+v, want a look-alike", got.Signals)
+	}
+	if s := got.Signals[i]; s.Source != (Source{Kind: "project", Project: "shop"}) || s.Facts.Like != "react-dom" || s.Facts.Rule != sameFoldRule {
+		t.Errorf("look-alike = %+v, want react-dom, which the project shop holds, by the same-fold rule", s)
+	}
+}
+
+func TestLookupLeavesTheFactsNotAvailableWhenTheRegistryLeavesAnEarlierVersionUndated(t *testing.T) {
+	// Undated, colin's 1.0.0 may come before mallory's 1.1.0, so New
+	// publisher cannot be read.
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"zod": {
+		"1.0.0": {user: "colin", license: "MIT"},
+		"1.1.0": {time: "2026-02-01T00:00:00Z", user: "mallory", license: "MIT"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	svc.SetOSV(quietOSV(t))
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "zod", Version: "1.1.0"})
+	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+	}
+}
+
+func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationDoesNotAnswer(t *testing.T) {
+	for _, silent := range []string{"1.0.0", "2.0.0"} {
+		t.Run(silent, func(t *testing.T) {
+			// 1.0.0 and 2.0.0 both carry an attestation, so a repository
+			// change between them cannot be read without both statements.
+			reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", "https://github.com/evil/pkg"))
+			reg.attestationRepos["pkg@1.0.0"] = "https://github.com/a/pkg"
+			reg.attestationRepos["pkg@2.0.0"] = "https://github.com/evil/pkg"
+			reg.fail["/-/npm/v1/attestations/pkg@"+silent] = http.StatusInternalServerError
+			svc, _ := newLookupService(t, nil, nil)
+			svc.reg.Registry = reg.URL
+			svc.SetOSV(quietOSV(t))
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "pkg", Version: "2.0.0"})
+			if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+				t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+			}
+		})
+	}
+}
+
+func TestLookupLeavesTheFactsNotAvailableWhenAnAttestationStallsPastTheLookupsTime(t *testing.T) {
+	reg := newSignalRegistry(t, attestedPackument("https://github.com/a/pkg", "https://github.com/evil/pkg"))
+	reg.attestationRepos["pkg@1.0.0"] = "https://github.com/a/pkg"
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/-/npm/v1/attestations/pkg@2.0.0") {
+			<-r.Context().Done()
+			return
+		}
+		reg.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	svc, _ := newLookupService(t, nil, nil)
+	svc.reg.Registry = front.URL
+	svc.SetOSV(quietOSV(t))
+	svc.lookupLimit = 200 * time.Millisecond
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "pkg", Version: "2.0.0"})
+	if got.State != LookupFound || got.Signals != nil || got.CheckedAt != "" {
+		t.Errorf("lookup = %s, signals %+v, checked at %q; want found with its facts not available", got.State, got.Signals, got.CheckedAt)
+	}
+}
+
+func TestLookupRefusesAPipPackageWithNoWheelForTheTarget(t *testing.T) {
+	index := &fakeIndex{files: []pipFile{
+		{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"},
+		{name: "demo-1.0-cp311-cp311-win_amd64.whl", upload: "2026-01-01T00:00:00Z"},
+	}}
+	svc, _ := newLookupService(t, nil, index)
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+	want := Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64"}
+	if got.State != LookupRefused || got.Refused == nil || !reflect.DeepEqual(*got.Refused, want) || got.Tree != nil {
+		t.Errorf("lookup = %+v, refused %+v; want refused with no wheel for Python 3.11.2 on linux x86_64", got, got.Refused)
+	}
+	if got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo"}); got.State != LookupRefused || got.Version != "1.0" {
+		t.Errorf("a name alone = %+v, want 1.0 taken and refused", got)
+	}
+}
+
+func TestLookupInAPipProjectChecksTheWheelAgainstTheProjectsTarget(t *testing.T) {
+	target := store.DefaultPipTarget
+	target.Python = "3.12.4"
+	for _, tt := range []struct {
+		name, wheel string
+		want        LookupState
+	}{
+		{"a wheel for the default target only", "demo-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", LookupRefused},
+		{"a wheel for the project's target only", "demo-1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", LookupFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			index := &fakeIndex{files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}, {name: tt.wheel, upload: "2026-01-01T00:00:00Z"}}}
+			svc, st := newLookupService(t, nil, index)
+			p, err := st.CreatePipProject("Data tools", []store.RequirementsFile{reqFile("requirements.txt", "requests==2.32.3\n")}, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, ProjectID: p.ID, Name: "demo", Version: "1.0"})
+			if got.State != tt.want {
+				t.Fatalf("lookup = %s, refused %+v; want %s for Python 3.12.4", got.State, got.Refused, tt.want)
+			}
+			if tt.want == LookupRefused && (got.Refused == nil || got.Refused.Python != "3.12.4") {
+				t.Errorf("refused = %+v, want no wheel for the project's Python 3.12.4", got.Refused)
+			}
+		})
+	}
+}
+
+func TestLookupOffersTheBinaryPackageWhenTheIndexHoldsItWithAWheel(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files []pipFile
+		want  string
+	}{
+		{"a wheel for the target", []pipFile{{name: "demo_binary-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", upload: "2026-01-01T00:00:00Z"}}, "demo-binary"},
+		{"a source distribution only", []pipFile{{name: "demo_binary-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}}, ""},
+		{"another version", []pipFile{{name: "demo_binary-1.1-py3-none-any.whl", upload: "2026-01-01T00:00:00Z"}}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			index := &fakeIndex{
+				files: []pipFile{{name: "demo-1.0.tar.gz", upload: "2026-01-01T00:00:00Z"}},
+				pages: map[string][]pipFile{"demo-binary": tt.files},
+			}
+			svc, _ := newLookupService(t, nil, index)
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+			if got.Refused == nil || got.Refused.Alternative != tt.want {
+				t.Errorf("refused = %+v, want the alternative %q", got.Refused, tt.want)
+			}
+		})
 	}
 }

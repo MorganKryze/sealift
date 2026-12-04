@@ -245,6 +245,30 @@ func TestPnpmCLI_Resolve_WritesTheReleaseAge(t *testing.T) {
 	}
 }
 
+// pnpm 11 and later ignore package.json's pnpm field; every version that
+// reads minimumReleaseAge reads the workspace file's overrides.
+func TestPnpmCLI_Resolve_WritesTheOverridesInTheWorkspaceFile(t *testing.T) {
+	installFakeNode(t, `printf 'lockfileVersion: "9.0"\n' > pnpm-lock.yaml
+`)
+	manifest := []byte(`{"dependencies":{"chalk":"4.1.2"}}`)
+	dir := t.TempDir()
+	in := ResolveInput{Dir: dir, PnpmCJS: "/opt/pnpm.cjs", Manifest: manifest, Target: probeTarget,
+		Overrides: map[string]string{"supports-color": "7.1.0", "@scope/b": "2.0.0"}}
+	if _, err := NewPnpmCLI(t.TempDir(), "", nil).Resolve(context.Background(), in); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	ws, err := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml"))
+	if err != nil {
+		t.Fatalf("read workspace: %v", err)
+	}
+	if !strings.Contains(string(ws), "overrides:\n    '@scope/b': 2.0.0\n    supports-color: 7.1.0\n") {
+		t.Errorf("workspace = %q, want both overrides, sorted by name", ws)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "package.json")); err != nil || string(got) != string(manifest) {
+		t.Errorf("package.json = %s (%v), want the manifest as given", got, err)
+	}
+}
+
 func TestPnpmFailure(t *testing.T) {
 	tests := []struct {
 		name, output, want string

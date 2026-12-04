@@ -88,7 +88,7 @@ func (a pipAsk) yankedWords() string {
 // without leaves out, by kind and normalized name, and words a problem for each reason that is
 // unreadable, names other than one package of the set, repeats a reason
 // or covers nothing. A problem names a package only once the set holds it.
-func pipCover(asks []pipAsk, without []MissingDependency, reasons []Reason) (map[ReasonKind]map[string]int, []string) {
+func pipCover(asks []pipAsk, without []MissingDependency, sc *signalCover, reasons []Reason) (map[ReasonKind]map[string]int, []string) {
 	at := make(map[string]int, len(asks))
 	for i, a := range asks {
 		at[pip.Normalize(a.pkg.Name)] = i
@@ -100,6 +100,10 @@ func pipCover(asks []pipAsk, without []MissingDependency, reasons []Reason) (map
 	covered := map[ReasonKind]map[string]int{MajorJumpReason: {}, CVEWithoutFixReason: {}, YankedReason: {}, MissingReason: {}}
 	var problems []string
 	for i, reason := range reasons {
+		if reason.Kind == SignalReason && sc != nil {
+			problems = append(problems, sc.take(i, reason)...)
+			continue
+		}
 		if covered[reason.Kind] == nil {
 			problems = append(problems, fmt.Sprintf("reason %d has an unknown kind", i+1))
 			continue
@@ -160,8 +164,19 @@ func CheckPipReasons(r PipResult, reasons []Reason) []string {
 // A reason names the package itself, never the one that brings it.
 func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	asks := pipAsksOf(r)
-	covered, reasonProblems := pipCover(asks, r.Without, reasons)
+	shipped := pipShipped(r)
+	sc := newSignalCover(r.Signals, shipped, pip.Normalize)
+	covered, reasonProblems := pipCover(asks, r.Without, sc, reasons)
 	var c ReviewCheck
+	for _, m := range maliciousShipped(r.Malicious, shipped) {
+		words := maliciousWords(m) + ": change its pin and analyse again"
+		c.problems = append(c.problems, words)
+		c.Refusals = append(c.Refusals, words)
+	}
+	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+		c.problems = append(c.problems, words)
+		c.Refusals = append(c.Refusals, words)
+	}
 	// The archive never carries a left-out pin, so its reason is asked
 	// whatever the set, and no policy key refuses it.
 	for _, w := range sortedWithout(r.Without) {
@@ -184,9 +199,23 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 		ask(CVEWithoutFixReason, ReasonNeed{CVEs: a.noFix}, func() string { return a.noFixWords() + ", and needs a reason" })
 		ask(YankedReason, ReasonNeed{}, func() string { return a.yankedWords() + " and needs a reason" })
 	}
+	sc.need(&c)
 	c.problems = append(c.problems, reasonProblems...)
 	c.ReasonProblems = reasonProblems
 	return c
+}
+
+// pipShipped is every signalled and listed pin: the set ships every pin,
+// and the signals and the OSV entries name entering pins only.
+func pipShipped(r PipResult) map[string]bool {
+	shipped := map[string]bool{}
+	for _, s := range r.Signals {
+		shipped[s.Name+"@"+s.Version] = true
+	}
+	for _, m := range r.Malicious {
+		shipped[m.Name+"@"+m.Version] = true
+	}
+	return shipped
 }
 
 // pipRefusals words the refusal of a set under each refuse rule, nil when
@@ -271,7 +300,8 @@ func pipBlockedRefusal(r PipResult) error {
 // compared. Names are normalized, as the manifest's packages are.
 func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	asks := pipAsksOf(r)
-	covered, _ := pipCover(asks, r.Without, reasons)
+	sc := newSignalCover(r.Signals, pipShipped(r), pip.Normalize)
+	covered, _ := pipCover(asks, r.Without, sc, reasons)
 	reasonFor := func(kind ReasonKind, key string) string {
 		if i, ok := covered[kind][key]; ok {
 			return strings.TrimSpace(reasons[i].Text)
@@ -364,6 +394,8 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 		}
 	}
 	review.Missing = missingOf(r.Without, normalized)
+	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.Signals = sc.signed(r.Signals, reasons)
 	return review
 }
 

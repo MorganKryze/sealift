@@ -61,6 +61,7 @@ func newTestService(t *testing.T) (*Service, *store.Store) {
 	tm.GitHubAPI = unroutable
 	tm.NPMRegistry = unroutable
 	svc := NewService(st, q, tm, noopPnpm{}, noopTrivy{}, &npm.Client{})
+	svc.SetOSV(quietOSV(t))
 	return svc, st
 }
 
@@ -180,6 +181,7 @@ func TestQueueAnalysisAppliesTheServicesReviewRules(t *testing.T) {
 	t.Cleanup(q.Close)
 	svc := NewService(st, q, newTestToolsManager(t, st), &fakePnpm{}, trivy,
 		&npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }})
+	svc.SetOSV(quietOSV(t))
 	svc.Review = policy.DefaultReview()
 	svc.Review.ProposeOtherMajors = true
 
@@ -1022,7 +1024,7 @@ func TestPipExportRefusesASetWithABlockingPackage(t *testing.T) {
 	t.Run("in the job", func(t *testing.T) {
 		e := f.newPipExport(t)
 		e.Analysis.Result.Blocking = []PipBlocking{{Name: "numpy", Version: "2.1.3", Kind: "source-only"}}
-		_, err := e.packageList((&stepRecorder{}).emit)
+		_, err := e.packageList(context.Background(), (&stepRecorder{}).emit)
 		if err == nil || err.Error() != "jobs: numpy==2.1.3 has no wheel for the target" {
 			t.Fatalf("packageList = %v, want the blocked package named", err)
 		}

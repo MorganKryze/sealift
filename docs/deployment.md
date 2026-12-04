@@ -150,6 +150,7 @@ sealift needs HTTPS to these hosts, at start and for each analysis and export. A
 | `mirror.gcr.io` | The Trivy vulnerability database | A refresh before each analysis |
 | `registry.npmjs.org` | The default target's pnpm | Package metadata and tarballs, and the pnpm of a target that names another version |
 | `pypi.org` and `files.pythonhosted.org` | The default pip target's uv | Index pages and wheels, and the uv of a target that names another version |
+| `api.osv.dev` | Nothing | OSV's malicious-packages list, asked at each package lookup, analysis and seal. One that gets no answer stops with the cause |
 
 Once the pinned Trivy is on the volume, sealift asks GitHub nothing more, a restart included.
 
@@ -167,6 +168,8 @@ A plain `http` mirror on another host needs `SEALIFT_ALLOW_HTTP_REGISTRY: "true"
 `SEALIFT_GITHUB_API` replaces `https://api.github.com` as the place sealift looks up the pinned Trivy release. Leave it unset unless you serve a mirror of that API. The value must be an `https` URL without credentials; `http` is accepted only on `localhost`, `127.0.0.1` and `::1`, and sealift refuses to start on any other value. The mirror supplies the address sealift downloads Trivy from. It can delay Trivy and cannot swap it: sealift installs the download only when its sha256 equals the one the binary pins.
 
 `SEALIFT_GITHUB_TOKEN` is a GitHub token that sealift sends as `Authorization: Bearer` on its release lookup at the GitHub API, and nowhere else: pnpm and Trivy run without it. When `SEALIFT_GITHUB_API` is set, the token goes to that address, so a mirror receives it. It stays out of logs, errors, answers and the tools' environment. Set it when GitHub answers `403` because many users share your outbound address and use up the anonymous rate limit. A token with no scopes is enough. Unset keeps the lookups anonymous.
+
+`SEALIFT_OSV_URL` replaces `https://api.osv.dev` as the address sealift asks which package versions OSV's malicious-packages list names. Set it to a mirror that serves OSV's `POST /v1/querybatch` and `GET /v1/vulns/<id>`. The value must be an `https` URL without credentials, query or fragment; `http` is accepted only on `localhost`, `127.0.0.1` and `::1`, and sealift refuses to start on any other value. sealift never reads an unanswered list as a clean one: a lookup, an analysis or a seal that cannot reach the address stops and names the cause.
 
 ## The data volume
 

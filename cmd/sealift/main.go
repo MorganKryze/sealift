@@ -22,6 +22,7 @@ import (
 
 	"github.com/MorganKryze/sealift/internal/api"
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -102,6 +103,10 @@ func run(addr, root string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	osvClient, err := newOSVClient()
+	if err != nil {
+		return err
+	}
 	installed, err := toolsManager.InstalledTrivy()
 	if err != nil {
 		return err
@@ -143,6 +148,7 @@ func run(addr, root string, log *slog.Logger) error {
 	}
 	uvRunner := runner.NewUvCLI(python, filepath.Join(root, "cache", "uv"), asUser)
 	service.SetPip(uvRunner, &pip.Client{Index: toolsManager.PipIndex})
+	service.SetOSV(osvClient)
 	if onServiceReady != nil {
 		onServiceReady(service)
 	}
@@ -347,6 +353,32 @@ func newToolsManager(vol tools.Volume, client *http.Client, log *slog.Logger) (*
 	m.GitHubAPI = raw
 	return m, nil
 }
+
+// newOSVClient builds the client that asks OSV which packages its
+// malicious-packages list names, at the address in SEALIFT_OSV_URL, so a
+// deployment can reach a mirror. Unset keeps osv.DefaultURL. The address
+// must be https, or http on a loopback host, with no credentials, query or
+// fragment; the error never repeats the value. A call that stalls ends
+// after a minute.
+func newOSVClient() (*osv.Client, error) {
+	raw := os.Getenv("SEALIFT_OSV_URL")
+	if raw == "" {
+		raw = osv.DefaultURL
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, errBadOSVURL
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && isLoopback(u.Hostname()):
+	default:
+		return nil, errBadOSVURL
+	}
+	return &osv.Client{URL: raw, HTTP: &http.Client{Timeout: time.Minute}}, nil
+}
+
+var errBadOSVURL = errors.New("SEALIFT_OSV_URL must be an https URL without credentials, query or fragment, or an http URL on localhost, 127.0.0.1 or ::1")
 
 var errBadGitHubAPI = errors.New("SEALIFT_GITHUB_API must be an https URL without credentials, or an http URL on localhost, 127.0.0.1 or ::1")
 

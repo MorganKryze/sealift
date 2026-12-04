@@ -27,6 +27,7 @@ import (
 
 	"github.com/MorganKryze/sealift/internal/api"
 	"github.com/MorganKryze/sealift/internal/jobs"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
@@ -270,8 +271,8 @@ func TestSubcommand(t *testing.T) {
 }
 
 // localUpstreams points SEALIFT_GITHUB_API at a local server that answers 404
-// and reports the paths it is asked for, and SEALIFT_NPM_REGISTRY and
-// SEALIFT_PIP_INDEX at another that answers 404. A test that starts run sets
+// and reports the paths it is asked for, and SEALIFT_NPM_REGISTRY,
+// SEALIFT_PIP_INDEX and SEALIFT_OSV_URL at another that answers 404. A test that starts run sets
 // it first, so the preparation at start reaches nothing outside the machine.
 func localUpstreams(t *testing.T) <-chan string {
 	t.Helper()
@@ -289,6 +290,7 @@ func localUpstreams(t *testing.T) <-chan string {
 	t.Cleanup(registries.Close)
 	t.Setenv("SEALIFT_NPM_REGISTRY", registries.URL)
 	t.Setenv("SEALIFT_PIP_INDEX", registries.URL+"/simple/")
+	t.Setenv("SEALIFT_OSV_URL", registries.URL)
 	return asked
 }
 
@@ -462,6 +464,68 @@ func TestNewToolsManagerGitHubAPI(t *testing.T) {
 				t.Errorf("GitHubAPI = %q, want %q", m.GitHubAPI, c.want)
 			}
 		})
+	}
+}
+
+// TestNewOSVClientReadsSEALIFTOSVURL covers the OSV address: unset keeps the
+// public API, an https or loopback http address is used as given, and
+// anything else stops the start without echoing the value.
+func TestNewOSVClientReadsSEALIFTOSVURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{"unset keeps the public API", "", osv.DefaultURL, false},
+		{"https mirror", "https://osv.example.internal/api", "https://osv.example.internal/api", false},
+		{"http on 127.0.0.1", "http://127.0.0.1:8124", "http://127.0.0.1:8124", false},
+		{"http on localhost", "http://localhost:8124", "http://localhost:8124", false},
+		{"http on ::1", "http://[::1]:8124", "http://[::1]:8124", false},
+		{"http on another host", "http://osv.example.internal", "", true},
+		{"no scheme", "osv.example.internal", "", true},
+		{"other scheme", "ftp://osv.example.internal", "", true},
+		{"no host", "https://", "", true},
+		{"a query", "https://osv.example.internal/?a=b", "", true},
+		{"an empty query", "https://osv.example.internal/?", "", true},
+		{"a fragment", "https://osv.example.internal/#x", "", true},
+		{"an empty fragment", "https://osv.example.internal/#", "", true},
+		{"userinfo", "https://osvuser:s3cretTOKEN@osv.example.internal", "", true},
+		{"userinfo on loopback", "http://osvuser:s3cretTOKEN@127.0.0.1:8124", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SEALIFT_OSV_URL", c.value)
+			client, err := newOSVClient()
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("newOSVClient accepted %q", c.value)
+				}
+				if strings.Contains(err.Error(), "s3cretTOKEN") || strings.Contains(err.Error(), "osvuser") {
+					t.Errorf("error repeats the credentials: %v", err)
+				}
+				if !strings.Contains(err.Error(), "SEALIFT_OSV_URL") {
+					t.Errorf("error does not name the variable: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if client.URL != c.want || client.HTTP == nil || client.HTTP.Timeout == 0 {
+				t.Errorf("client = %+v, want URL %q and a client with a timeout", client, c.want)
+			}
+		})
+	}
+}
+
+// TestRunRefusesABadSEALIFTOSVURL proves the start reads the variable.
+func TestRunRefusesABadSEALIFTOSVURL(t *testing.T) {
+	localUpstreams(t)
+	t.Setenv("SEALIFT_OSV_URL", "http://osv.example.internal")
+	err := run("127.0.0.1:0", t.TempDir(), slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "SEALIFT_OSV_URL") {
+		t.Errorf("run = %v, want a refusal naming SEALIFT_OSV_URL", err)
 	}
 }
 
@@ -1096,7 +1160,7 @@ func TestRunHandsTheReviewRulesToTheAnalyses(t *testing.T) {
 	_, stop := startRun(t, filepath.Join(t.TempDir(), "data"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	stop()
 
-	want := policy.Review{ProposeOtherMajors: true, MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, Yanked: policy.AskReason, PeerMismatch: policy.Refuse}
+	want := policy.Review{ProposeOtherMajors: true, MajorJump: policy.Refuse, CVEWithoutFix: policy.Refuse, Yanked: policy.AskReason, PeerMismatch: policy.Refuse, NewPackage: policy.DefaultReview().NewPackage}
 	select {
 	case got := <-reviews:
 		if got != want {

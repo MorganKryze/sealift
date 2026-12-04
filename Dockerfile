@@ -59,6 +59,7 @@ RUN groupadd --gid 2000 data \
     && useradd --uid 10000 --gid data --home-dir /data/home --no-create-home app \
     && mkdir -p /data && chown app:data /data && chmod 0770 /data
 COPY --from=build /out/sealift-import /usr/local/bin/sealift
+COPY NOTICE LICENSE /usr/share/doc/sealift/
 VOLUME /data
 USER app
 EXPOSE 8080
@@ -91,7 +92,9 @@ RUN groupadd --gid 2000 data \
 ENV SEALIFT_TOOLS_UID=10001
 ENV SEALIFT_TOOLS_GID=2000
 
+# The binary embeds the popular-names lists, whose licences travel with it.
 COPY --from=caps /sealift /usr/local/bin/sealift
+COPY NOTICE LICENSE /usr/share/doc/sealift/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 

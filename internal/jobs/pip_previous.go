@@ -57,19 +57,9 @@ func previousCrossing(s *store.Store, project store.Project, before time.Time) (
 // and version is checked as the import checks a manifest's, since they
 // reach this analysis's scan.
 func sealedSet(s *store.Store, c *PipPreviousCrossing) ([]runner.Resolved, error) {
-	info, err := s.AnalysisInfo(c.ProjectID, c.AnalysisID)
+	result, err := sealedResult(s, c)
 	if err != nil {
 		return nil, err
-	}
-	if info.State != store.Done {
-		return nil, fmt.Errorf("its analysis %s is %s", c.AnalysisID, info.State)
-	}
-	if len(info.PipResult) == 0 {
-		return nil, fmt.Errorf("its analysis %s has no pip-result.json", c.AnalysisID)
-	}
-	var result PipResult
-	if err := json.Unmarshal(info.PipResult, &result); err != nil {
-		return nil, fmt.Errorf("read pip-result.json of %s: %w", c.AnalysisID, err)
 	}
 	set := make([]runner.Resolved, 0, len(result.Packages))
 	for i, p := range result.Packages {
@@ -79,6 +69,42 @@ func sealedSet(s *store.Store, c *PipPreviousCrossing) ([]runner.Resolved, error
 		set = append(set, runner.Resolved{Name: pip.Normalize(p.Name), Version: p.Version})
 	}
 	return set, nil
+}
+
+// lastSealedRoles is the roles the analysis of crossing c recorded, by
+// normalized name, for each package it recorded some on.
+func lastSealedRoles(s *store.Store, c *PipPreviousCrossing) (map[string][]PipRole, error) {
+	result, err := sealedResult(s, c)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[string][]PipRole{}
+	for _, p := range result.Packages {
+		if len(p.Roles) > 0 && pip.ValidName(p.Name) {
+			roles[pip.Normalize(p.Name)] = p.Roles
+		}
+	}
+	return roles, nil
+}
+
+// sealedResult reads the pip-result.json of crossing c's analysis, which
+// must be done.
+func sealedResult(s *store.Store, c *PipPreviousCrossing) (PipResult, error) {
+	info, err := s.AnalysisInfo(c.ProjectID, c.AnalysisID)
+	if err != nil {
+		return PipResult{}, err
+	}
+	if info.State != store.Done {
+		return PipResult{}, fmt.Errorf("its analysis %s is %s", c.AnalysisID, info.State)
+	}
+	if len(info.PipResult) == 0 {
+		return PipResult{}, fmt.Errorf("its analysis %s has no pip-result.json", c.AnalysisID)
+	}
+	var result PipResult
+	if err := json.Unmarshal(info.PipResult, &result); err != nil {
+		return PipResult{}, fmt.Errorf("read pip-result.json of %s: %w", c.AnalysisID, err)
+	}
+	return result, nil
 }
 
 // calendarSegment is the first release segment from which a version reads
