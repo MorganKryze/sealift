@@ -600,3 +600,23 @@ func TestPipReviewOfSignsASignalledPin(t *testing.T) {
 		t.Errorf("the import would keep the review out: %v", err)
 	}
 }
+
+func TestPipReviewOfSignsAPackageWhoseRolesWereNotReadWithNoReason(t *testing.T) {
+	for _, notRead := range []string{"roles", "roles: no earlier record"} {
+		r := pipReviewResult()
+		r.Signals = []Signalled{{Name: "IDNA", Version: "3.10", Signals: []PackageSignal{}, NotRead: []string{notRead}}}
+		r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+		reasons := pipReviewReasons()
+		if c := pipCheckOf(r, reasons); !c.Ready() {
+			t.Fatalf("%s: problems = %q, want ready with no reason asked", notRead, c.problems)
+		}
+		review := PipReviewOf(r, reasons)
+		want := []archive.ReviewSignalled{{Name: "idna", Version: "3.10", Signals: []archive.ReviewSignal{}, NotRead: []string{notRead}}}
+		if !reflect.DeepEqual(review.Signals, want) {
+			t.Errorf("%s: review.signals = %+v, want %+v", notRead, review.Signals, want)
+		}
+		if err := archive.CheckReview(review, archive.Pip); err != nil {
+			t.Errorf("%s: the import would keep the review out: %v", notRead, err)
+		}
+	}
+}

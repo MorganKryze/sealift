@@ -2166,6 +2166,13 @@ func TestPipExportSignsItsReview(t *testing.T) {
 		},
 		// The analysis read the signals: the review signs when and where.
 		SignalsChecked: &archive.ReviewSignalsChecked{Day: checked.Day, Registry: checked.Registry, OSV: checked.OSV, Lists: checked.Lists},
+		// The test index serves no roles: each package signs them as
+		// not read, with no reason asked.
+		Signals: []archive.ReviewSignalled{
+			{Name: "certifi", Version: "2024.8.30", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
+			{Name: "idna", Version: "3.10", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
+			{Name: "requests", Version: "2.32.3", Signals: []archive.ReviewSignal{}, NotRead: []string{"roles"}},
+		},
 	}
 	if !reflect.DeepEqual(*m.Review, want) {
 		t.Errorf("signed review =\n%+v\nwant\n%+v", *m.Review, want)

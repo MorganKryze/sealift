@@ -165,7 +165,7 @@ func CheckPipReasons(r PipResult, reasons []Reason) []string {
 func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	asks := pipAsksOf(r)
 	shipped := pipShipped(r)
-	sc := newSignalCover(signalAsks(r.Signals, shipped), pip.Normalize)
+	sc := newSignalCover(r.Signals, shipped, pip.Normalize)
 	covered, reasonProblems := pipCover(asks, r.Without, sc, reasons)
 	var c ReviewCheck
 	for _, words := range maliciousShipped(r.Malicious, shipped) {
@@ -300,7 +300,7 @@ func pipBlockedRefusal(r PipResult) error {
 // compared. Names are normalized, as the manifest's packages are.
 func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	asks := pipAsksOf(r)
-	sc := newSignalCover(signalAsks(r.Signals, pipShipped(r)), pip.Normalize)
+	sc := newSignalCover(r.Signals, pipShipped(r), pip.Normalize)
 	covered, _ := pipCover(asks, r.Without, sc, reasons)
 	reasonFor := func(kind ReasonKind, key string) string {
 		if i, ok := covered[kind][key]; ok {

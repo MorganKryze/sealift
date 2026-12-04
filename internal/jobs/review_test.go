@@ -2095,3 +2095,38 @@ func TestSignsAPinWithTheVersionTheResolveWouldHaveTaken(t *testing.T) {
 		t.Errorf("the import would keep the review out: %v", err)
 	}
 }
+
+// A fact not read must never read as "checked, nothing found" offline: the
+// review signs it for every shipped package, with or without a signal,
+// and asks no reason for it.
+func TestReviewOfSignsAShippedPackageWhoseFactsWereNotReadWithWhatWasNotReadAndNoReason(t *testing.T) {
+	r := fixableResult()
+	zod := Signalled{Name: "zod", Version: "3.24.0", Signals: []PackageSignal{}, NotRead: []string{"attestation of 3.24.0"}}
+	leftPad := signalledAt("left-pad", "1.3.1", "", NewPackage)
+	leftPad.NotRead = []string{"dates of earlier versions"}
+	gone := Signalled{Name: "qs", Version: "6.14.0", Signals: []PackageSignal{}, NotRead: []string{"attestation of 6.14.0"}}
+	r.Signals = []Signalled{leftPad, zod, gone}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "left-pad@1.3.1", "zod@3.24.0"},
+		signalReason("Read its first release.", "left-pad@1.3.1"))
+	c := checkOf(r, req, askReasons())
+	if len(c.ReasonProblems) > 0 || len(signalNeeds(c)) != 1 {
+		t.Fatalf("check = %+v, want one signal need and no reason asked for what was not read", c)
+	}
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	want := []archive.ReviewSignalled{
+		{Name: "left-pad", Version: "1.3.1", Reason: "Read its first release.", NotRead: []string{"dates of earlier versions"},
+			Signals: []archive.ReviewSignal{{Kind: "new-package", Seen: "2026-12-03", Source: registry}}},
+		{Name: "zod", Version: "3.24.0", Signals: []archive.ReviewSignal{}, NotRead: []string{"attestation of 3.24.0"}},
+	}
+	review := ReviewOf(r, req, nil)
+	if !reflect.DeepEqual(review.Signals, want) {
+		t.Errorf("review.signals =\n %+v\nwant\n %+v", review.Signals, want)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+	b, err := json.Marshal(review.Signals[1])
+	if err != nil || !strings.Contains(string(b), `"signals":[]`) {
+		t.Errorf("zod signs %s (%v), want an empty signals list", b, err)
+	}
+}

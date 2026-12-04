@@ -394,7 +394,7 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	if r.Add != nil {
 		asks = addAsked(r, req)
 	}
-	sc := newSignalCover(signalAsks(r.Signals, req.Shipped), func(name string) string { return name })
+	sc := newSignalCover(r.Signals, req.Shipped, func(name string) string { return name })
 	covered, reasonProblems := cover(r, asks, sc, req.Reasons)
 	var c ReviewCheck
 	refuse := func(words string) {
@@ -507,7 +507,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 		asks = addAsked(r, req)
 	}
 	reasons := req.Reasons
-	sc := newSignalCover(signalAsks(r.Signals, req.Shipped), func(name string) string { return name })
+	sc := newSignalCover(r.Signals, req.Shipped, func(name string) string { return name })
 	covered, _ := cover(r, asks, sc, reasons)
 	reasonFor := func(kind ReasonKind, name string) (int, string) {
 		i, ok := covered[kind][name]
@@ -827,13 +827,14 @@ func droppedSignals(kept []Signalled, checked *SignalsChecked) string {
 // ask whose keys it names exactly. norm folds a name as the ecosystem
 // compares names.
 type signalCover struct {
-	asks []signalAsk
-	norm func(string) string
-	by   map[int]int // each covered ask's index to its reason's
+	asks    []signalAsk
+	shipped map[string]bool // name@version, as the analysis spells it
+	norm    func(string) string
+	by      map[int]int // each covered ask's index to its reason's
 }
 
-func newSignalCover(asks []signalAsk, norm func(string) string) *signalCover {
-	return &signalCover{asks: asks, norm: norm, by: map[int]int{}}
+func newSignalCover(signalled []Signalled, shipped map[string]bool, norm func(string) string) *signalCover {
+	return &signalCover{asks: signalAsks(signalled, shipped), shipped: shipped, norm: norm, by: map[int]int{}}
 }
 
 func (sc *signalCover) normKey(key string) string {
@@ -911,7 +912,8 @@ func textProblems(at, text string) []string {
 }
 
 // signed is each signalled package an ask holds, with its facts and the
-// trimmed text of the reason that covers its ask, worst first as
+// trimmed text of the reason that covers its ask, and each other shipped
+// package with facts not read, with no reason, worst first as
 // orderSignalled sorts; nil when none ships. Names are folded by norm, as
 // the manifest's packages are. The facts are signed as the analysis
 // stored them: the seal reads no registry.
@@ -924,7 +926,8 @@ func (sc *signalCover) signed(signalled []Signalled, reasons []Reason) []archive
 	}
 	var kept []Signalled
 	for _, s := range signalled {
-		if _, ok := askOf[s.Name+"@"+s.Version]; ok {
+		key := s.Name + "@" + s.Version
+		if _, ok := askOf[key]; ok || (sc.shipped[key] && len(s.NotRead) > 0) {
 			kept = append(kept, s)
 		}
 	}
@@ -935,10 +938,12 @@ func (sc *signalCover) signed(signalled []Signalled, reasons []Reason) []archive
 	out := make([]archive.ReviewSignalled, len(kept))
 	for i, s := range kept {
 		reason := ""
-		if k, ok := sc.by[askOf[s.Name+"@"+s.Version]]; ok {
-			reason = strings.TrimSpace(reasons[k].Text)
+		if j, asked := askOf[s.Name+"@"+s.Version]; asked {
+			if k, ok := sc.by[j]; ok {
+				reason = strings.TrimSpace(reasons[k].Text)
+			}
 		}
-		out[i] = archive.ReviewSignalled{Name: sc.norm(s.Name), Version: s.Version, Signals: signedSignals(s.Signals), Reason: reason}
+		out[i] = archive.ReviewSignalled{Name: sc.norm(s.Name), Version: s.Version, Signals: signedSignals(s.Signals), NotRead: slices.Clone(s.NotRead), Reason: reason}
 		for _, p := range s.Path {
 			out[i].Path = append(out[i].Path, sc.norm(p))
 		}

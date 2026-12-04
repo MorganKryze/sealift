@@ -717,14 +717,17 @@ type ReviewSignalsChecked struct {
 	Lists    []string `json:"lists,omitempty"`
 }
 
-// ReviewSignalled is a shipped package with its signals and the reason
-// given for carrying it. Path runs from a direct dependency to the
-// package's parent; a direct dependency has none.
+// ReviewSignalled is a shipped package with its signals, the facts of it
+// that were not read, and the reason given for carrying it. Path runs
+// from a direct dependency to the package's parent; a direct dependency
+// has none. A package with no signal holds what was not read and no
+// reason: none is asked for it.
 type ReviewSignalled struct {
 	Name    string         `json:"name"`
 	Version string         `json:"version"`
 	Path    []string       `json:"path,omitempty"`
 	Signals []ReviewSignal `json:"signals"`
+	NotRead []string       `json:"notRead,omitempty"`
 	Reason  string         `json:"reason"`
 }
 
@@ -858,7 +861,7 @@ func (rules nameRules) signalled(at string, s ReviewSignalled) string {
 		return problem
 	}
 	switch {
-	case len(s.Signals) == 0:
+	case len(s.Signals) == 0 && len(s.NotRead) == 0:
 		return at + ".signals is empty"
 	case len(s.Signals) > maxSignalsPerPackage:
 		return fmt.Sprintf("%s.signals holds more than %d entries", at, maxSignalsPerPackage)
@@ -868,8 +871,30 @@ func (rules nameRules) signalled(at string, s ReviewSignalled) string {
 			return problem
 		}
 	}
+	if problem := notRead(at+".notRead", s.NotRead); problem != "" {
+		return problem
+	}
+	if len(s.Signals) == 0 {
+		if s.Reason != "" {
+			return at + ".reason is set on a package with no signal"
+		}
+		return ""
+	}
 	if rule := reasonRule(s.Reason); rule != "" {
 		return at + ".reason " + rule
+	}
+	return ""
+}
+
+// notRead checks a list of facts not read against its bounds.
+func notRead(at string, list []string) string {
+	if len(list) > maxNotRead {
+		return fmt.Sprintf("%s holds more than %d entries", at, maxNotRead)
+	}
+	for i, n := range list {
+		if problem := textRule(fmt.Sprintf("%s[%d]", at, i), n, maxTextBytes, 0); problem != "" {
+			return problem
+		}
 	}
 	return ""
 }
@@ -967,13 +992,8 @@ func facts(at string, f ReviewFacts) string {
 			return problem
 		}
 	}
-	if len(f.NotRead) > maxNotRead {
-		return fmt.Sprintf("%s.notRead holds more than %d entries", at, maxNotRead)
-	}
-	for i, n := range f.NotRead {
-		if problem := textRule(fmt.Sprintf("%s.notRead[%d]", at, i), n, maxTextBytes, 0); problem != "" {
-			return problem
-		}
+	if problem := notRead(at+".notRead", f.NotRead); problem != "" {
+		return problem
 	}
 	for _, l := range []struct {
 		name  string

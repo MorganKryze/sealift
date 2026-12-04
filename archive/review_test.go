@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1013,9 +1014,19 @@ func keptOut(t *testing.T, tests []struct {
 	problem map[string]string
 }) {
 	t.Helper()
+	keptOutOf(t, signalsDoc, tests)
+}
+
+// keptOutOf is keptOut on each edit of the review doc makes.
+func keptOutOf(t *testing.T, doc func() map[string]any, tests []struct {
+	name    string
+	edit    func(review map[string]any)
+	problem map[string]string
+}) {
+	t.Helper()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			review := signalsDoc()
+			review := doc()
 			tt.edit(review)
 			for eco, got := range parseBoth(t, review) {
 				want := tt.problem[eco]
@@ -1401,4 +1412,50 @@ func TestReadsAReviewWithoutTheSignalListsAsBefore(t *testing.T) {
 			t.Errorf("review = %s, holds the key %s", data, key)
 		}
 	}
+}
+
+// notReadDoc adds a shipped package whose facts were partly not read and
+// that raised no signal: no reason was asked for it.
+func notReadDoc() map[string]any {
+	review := signalsDoc()
+	review["signals"] = append(review["signals"].([]any), map[string]any{
+		"name": "idna", "version": "3.10.0", "signals": []any{}, "notRead": []any{"roles", "attestation of 3.10.0"},
+	})
+	return review
+}
+
+func TestReadsAShippedPackageWhoseFactsWereNotReadWithNoSignalAndNoReason(t *testing.T) {
+	for eco, got := range parseBoth(t, notReadDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		s := got.review.Signals
+		if len(s) != 3 || s[2].Name != "idna" || len(s[2].Signals) != 0 || s[2].Reason != "" || !slices.Equal(s[2].NotRead, []string{"roles", "attestation of 3.10.0"}) {
+			t.Errorf("%s: signals = %+v, want idna with what was not read", eco, s)
+		}
+	}
+}
+
+func TestKeepsOutANotReadPastItsBound(t *testing.T) {
+	notRead := func(r map[string]any) map[string]any {
+		return entryOf(r, "signals", 2)
+	}
+	twentyOne := make([]any, 21)
+	for i := range twentyOne {
+		twentyOne[i] = "attestation of 1.0." + strconv.Itoa(i)
+	}
+	keptOutOf(t, notReadDoc, []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem map[string]string
+	}{
+		{"21 entries", func(r map[string]any) { notRead(r)["notRead"] = twentyOne }, both("review.signals[2].notRead holds more than 20 entries")},
+		{"an entry past 256 bytes", func(r map[string]any) { notRead(r)["notRead"] = []any{strings.Repeat("a", 257)} },
+			both("review.signals[2].notRead[0] is longer than 256 bytes")},
+		{"a control character", func(r map[string]any) { notRead(r)["notRead"] = []any{"roles\n"} },
+			both("review.signals[2].notRead[0] holds a control, line-separating, bidirectional or format character")},
+		{"neither a signal nor a fact not read", func(r map[string]any) { delete(notRead(r), "notRead") }, both("review.signals[2].signals is empty")},
+		{"a reason with no signal", func(r map[string]any) { notRead(r)["reason"] = "Read by hand." },
+			both("review.signals[2].reason is set on a package with no signal")},
+	})
 }
