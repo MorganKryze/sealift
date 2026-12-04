@@ -181,6 +181,10 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}
+	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+		c.problems = append(c.problems, words)
+		c.Refusals = append(c.Refusals, words)
+	}
 	// The archive never carries a left-out pin, so its reason is asked
 	// whatever the set, and no policy key refuses it.
 	for _, w := range sortedWithout(r.Without) {

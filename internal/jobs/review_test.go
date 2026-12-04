@@ -1904,3 +1904,19 @@ func TestCheckReasonsAsksTheAddsSignalledPackagesNamedAndHidden(t *testing.T) {
 		t.Errorf("needs = %+v, want the named and the hidden package", got)
 	}
 }
+
+func TestCheckReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{signalledAt("qs", "6.14.0", "", NewPackage)}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Count: 3}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "qs@6.14.0"}, signalReason("A new parser we chose.", "qs@6.14.0"))
+	c := checkOf(r, req, askReasons())
+	want := []string{"the analysis kept 1 of 4 signalled packages, and no reason can cover the rest: split the project and analyse each part"}
+	if !slices.Equal(c.Refusals, want) || c.Ready() {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+	r.SignalsChecked.Count = 0
+	if problems := CheckReasons(r, req, askReasons()); len(problems) != 0 {
+		t.Errorf("problems = %q, want none when the analysis kept every signalled package", problems)
+	}
+}

@@ -397,6 +397,9 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 	for _, words := range maliciousShipped(r.Malicious, req.Shipped) {
 		refuse(words + ": select versions whose trees do not hold it")
 	}
+	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+		refuse(words)
+	}
 	// The archive never carries a left-out dependency, so its reason is
 	// asked whatever the selection, and no policy key refuses it.
 	for _, w := range sortedWithout(r.Without) {
@@ -793,6 +796,18 @@ func maliciousShipped(m []Malicious, shipped map[string]bool) []string {
 		}
 	}
 	return out
+}
+
+// droppedSignals words the refusal of an analysis that counted signalled
+// packages past those it kept, "" when it kept them all. The record lost
+// which packages those were, so no reason can name one, and the export
+// fails closed whatever it selects.
+func droppedSignals(kept []Signalled, checked *SignalsChecked) string {
+	if checked == nil || checked.Count <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("the analysis kept %d of %d signalled packages, and no reason can cover the rest: split the project and analyse each part",
+		len(kept), len(kept)+checked.Count)
 }
 
 // signalCover matches the signal reasons to the asks: a reason covers the

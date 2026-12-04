@@ -561,3 +561,17 @@ func TestCheckPipReasonsRefusesAPipSelectionThatShipsAListedPackage(t *testing.T
 		t.Errorf("the export's problems = %q, want %q", problems, want)
 	}
 }
+
+func TestCheckPipReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing.T) {
+	r := pipReviewResult()
+	r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev", Count: 2}
+	reasons := append(pipReviewReasons(), signalReason("A new release we read.", "idna@3.10"))
+	want := []string{"the analysis kept 1 of 3 signalled packages, and no reason can cover the rest: split the project and analyse each part"}
+	if problems := CheckPipReasons(r, reasons); !slices.Equal(problems, want) {
+		t.Errorf("problems = %q, want %q", problems, want)
+	}
+	if c := pipCheckOf(r, reasons); !slices.Equal(c.Refusals, want) {
+		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+}
