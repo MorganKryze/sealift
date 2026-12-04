@@ -55,6 +55,66 @@ for (let i = 0; i < 37; i++) {
     licence: stated(i % 3 === 0 ? "MIT OR Apache-2.0" : "MIT"),
   }
 }
+// What Check read of the packages below: the instant of the read, then each package's signals and refusals in the
+// lookup route's shape. Names, accounts and entries are invented; the worst case's values sit at their bounds.
+const CHECKED = "2026-12-01T09:42:00Z"
+const SEEN = "2026-12-01"
+const REG = { kind: "registry", host: "registry.npmjs.org" }
+const POPULAR = { kind: "popular", list: "2026-11-30 sha256:5d41402abc4b2a76b9719d911017c592" }
+const LONG_ACCOUNT = `release-automation-${"x".repeat(81)}`
+const SCRIPT = `node -e "require('./scripts/fetch-binary.js').run({ mirror: process.env.SHARP_MIRROR, platform: process.platform, arch: process.arch, retries: 5, cache: '.cache/sharp' })" && node ./postinstall-checks`
+const SCOPED = `@acme-platform-observability/${"telemetry-exporter-".repeat(9)}${"z".repeat(214 - 29 - 171)}`
+const LONG_SEMVER = `1.0.0-rc.${"9".repeat(55)}`
+if (LONG_ACCOUNT.length !== 100 || SCRIPT.length !== 200 || SCOPED.length !== 214 || LONG_SEMVER.length !== 64) throw new Error("the worst case's values lost their length")
+const signal = {
+  publisher: (publisher, count, from = ["GitHub Actions"]) => ({
+    kind: "new-publisher",
+    seen: SEEN,
+    source: REG,
+    facts: { publisher, earlier: from.map((who, i) => ({ from: `${i + 1}.0.0`, to: `${i + 1}.9.0`, count: Math.ceil(count / from.length), firstDate: "2024-01-10", lastDate: "2026-10-01", publisher: who })), earlierCount: from.length },
+  }),
+  provenance: (before, repository) => ({
+    kind: "provenance-gone",
+    seen: SEEN,
+    source: REG,
+    facts: { attested: false, before: { version: before, published: "2026-10-01T08:00:00Z", repository, workflow: ".github/workflows/release.yml", ref: `refs/tags/v${before}`, builtBy: "GitHub Actions", logIndex: 148203311, statement: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" } },
+  }),
+  near: (like, rank, edits = 1) => ({ kind: "look-alike", seen: SEEN, source: POPULAR, facts: { like, edits, rank } }),
+  same: (like) => ({ kind: "look-alike", seen: SEEN, source: { kind: "project", project: "web-portal", crossing: "2026-11-20" }, facts: { like, rule: "same once - . and _ are ignored" } }),
+  young: (versions, created = "2026-11-10T08:00:00Z") => ({ kind: "new-package", seen: SEEN, source: REG, facts: { created, versions } }),
+  script: (script, previous, command = "node ./install.js") => ({ kind: "install-script", seen: SEEN, source: REG, facts: { script, command, previous } }),
+}
+const SIGNALLED = {
+  "eventsource-parse": { published: "2026-11-24T09:00:00Z", signals: [signal.near("eventsource-parser", 212), signal.young(2), signal.script("postinstall", "2.0.3")] },
+  "fast-equals-deep": { published: "2026-11-23T09:00:00Z", publisher: "mkoval-dev", signals: [signal.publisher("mkoval-dev", 37), signal.provenance("3.2.0", "github.com/fast-equals/fast-equals-deep")] },
+  [SCOPED]: { version: LONG_SEMVER, published: "2026-11-22T09:00:00Z", publisher: LONG_ACCOUNT, signals: [signal.publisher(LONG_ACCOUNT, 84), signal.provenance("7.28.0", "github.com/acme-platform/observability")] },
+  "@tanstack/react-tabel": { published: "2026-11-21T09:00:00Z", signals: [signal.near("@tanstack/react-table", 388), signal.young(3)] },
+  "vite-tsconfig-path": { published: "2026-11-20T09:00:00Z", signals: [signal.near("vite-tsconfig-paths", 905), signal.young(1)] },
+  "i18next-browser-languagedetect": { published: "2026-11-19T09:00:00Z", signals: [signal.near("i18next-browser-languagedetector", 1240, 2), signal.young(1)] },
+  react_dom: { published: "2026-11-21T09:00:00Z", signals: [signal.same("react-dom")] },
+  "dotenv-safe-loader": { published: "2026-11-28T09:00:00Z", signals: [signal.script("preinstall", "1.0.9")] },
+  "sharp-prebuilt-bin": { published: "2026-11-26T09:00:00Z", signals: [signal.script("install", "0.34.3", SCRIPT)] },
+  "pino-pretty-colors": { published: "2026-11-25T09:00:00Z", signals: [signal.provenance("1.3.9", "github.com/hkessler/pino-pretty-colors")] },
+  "chalk-next": { published: "2026-11-24T09:00:00Z", publisher: "q-term", signals: [signal.publisher("q-term", 22, ["sindresorhus", "qix"])] },
+  "zustand-persist-sync": { published: "2026-11-15T09:00:00Z", signals: [signal.young(1, "2026-11-15T09:00:00Z")] },
+  "tailwind-merge-lite": { published: "2026-11-14T09:00:00Z", signals: [signal.young(2)] },
+  "date-fns-tz-utc": { published: "2026-11-13T09:00:00Z", signals: [signal.young(4)] },
+  "node-fetch-retry-v2": { published: "2026-11-12T09:00:00Z", signals: [signal.young(1, "2026-11-12T09:00:00Z")] },
+}
+for (const [name, { version, published, publisher, signals }] of Object.entries(SIGNALLED)) {
+  NPM[name] = { version: version ?? "1.0.2", published, publisher: named(publisher ?? `${name.replace(/^@[^/]+\//, "").slice(0, 12)}-dev`), licence: stated("MIT"), signals }
+}
+NPM["vite-plugin-env-loader"] = {
+  version: "1.0.4",
+  published: "2026-11-18T09:00:00Z",
+  publisher: named("envtools"),
+  licence: stated("MIT"),
+  refused: {
+    kind: "malicious",
+    entries: [{ name: "vite-plugin-env-loader", version: "1.0.4", id: "MAL-2026-1234", published: "2026-11-29T10:00:00Z", modified: "2026-11-30T10:00:00Z", summary: "Every version sends .env files to a remote host when installed." }],
+  },
+}
+
 // A version younger than the instance's minimum release age: too new, with the newest it accepts.
 const TOO_NEW = { vite: { version: "7.2.4", published: "2026-11-29T09:00:00Z", accepted: "7.1.12" } }
 
@@ -65,6 +125,8 @@ const PIP = {
   "zope.interface": { version: "8.0.1", published: "2026-09-25T09:00:00Z", publisher: { state: "no-attestation" }, licence: stated("ZPL-2.1") },
   numpy: { version: "2.3.4", published: "2026-10-15T09:00:00Z", majors: ["2.3.4", "1.26.4"], publisher: named("numpy/numpy"), licence: stated("BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0") },
   s3fs: { version: "2024.10.0.post1", published: "2024-11-04T09:00:00Z", publisher: { state: "no-attestation" }, licence: stated("BSD-3-Clause") },
+  psycopg2: { version: "2.9.10", published: "2024-10-16T09:00:00Z", publisher: { state: "no-attestation" }, licence: stated("LGPL-3.0-or-later"), refused: { kind: "no-wheel", python: "3.11", platform: "linux x86_64", alternative: "psycopg2-binary" } },
+  "psycopg2-binary": { version: "2.9.10", published: "2024-10-16T09:00:00Z", publisher: { state: "no-attestation" }, licence: stated("LGPL-3.0-or-later") },
   ecdsa: { version: "0.19.1", published: "2026-03-13T09:00:00Z", publisher: { state: "not-available" }, licence: stated("MIT"), cves: [cve("CVE-2024-23342", "HIGH")] },
 }
 
@@ -105,10 +167,11 @@ function lookupOf({ ecosystem, name, version, project }) {
   const known = ecosystem === "pip" ? PIP[name] : NPM[name]
   const base = { name, ecosystem, publisher: { state: "not-available" }, licence: { state: "not-available" } }
   if (!known) return { ...base, state: "unknown" }
-  const { cves, majors, ...facts } = known
+  const { cves, majors, signals, refused, ...facts } = known
   const young = version ? TOO_NEW[name] : undefined
   if (young && young.version === version) return { ...base, ...facts, ...young, state: "too-new", majors: majors ?? [facts.version], tree: tree(cves) }
-  return { ...base, ...facts, state: "found", version: version ?? facts.version, accepted: facts.version, majors: majors ?? [facts.version], tree: tree(cves) }
+  if (refused) return { ...base, ...facts, state: "refused", refused }
+  return { ...base, ...facts, state: "found", version: version ?? facts.version, accepted: facts.version, majors: majors ?? [facts.version], tree: tree(cves), checkedAt: CHECKED, signals: signals ?? [] }
 }
 
 // POST /api/lookups answered from the tables above; with hold, never answered, so every row stays Looking up, or
@@ -195,6 +258,17 @@ const WORST = [
 const FIFTY = [...WORST, `${LONG_NAME}@${LONG_VERSION}`, ...Array.from({ length: 37 }, (_, i) => `ledger-plugin-${String(i).padStart(2, "0")}`)]
 const PIP_NAMES = ["requests", "plone.namedfile", "Charset_Normalizer", "zope.interface", "numpy", "s3fs", "ecdsa"]
 
+// Frame by frame of the approved Check: twelve names with one refused and three signalled, then the worst case of
+// 39 with 15 signalled, the rest folded with xlsx's CVEs.
+const CHECK_12 = ["fast-equals-deep", "vite-plugin-env-loader", "react_dom", "zustand-persist-sync", "zod", "@tanstack/react-query", "react-hook-form", "date-fns", "@typescript-eslint/eslint-plugin", "xlsx"]
+const CLEARED = CHECK_12.filter((name) => name !== "vite-plugin-env-loader")
+const WORST_39 = [
+  ...Object.keys(SIGNALLED).map((name) => (name === SCOPED ? `${SCOPED}@${LONG_SEMVER}` : name)),
+  ...["zod", "react-hook-form", "date-fns", "@tanstack/react-query", "@typescript-eslint/eslint-plugin", "axios", "node-forge", "ws", "xlsx"],
+  ...Array.from({ length: 15 }, (_, i) => `ledger-plugin-${String(i).padStart(2, "0")}`),
+]
+if (WORST_39.length !== 39) throw new Error("the worst case lost its 39 packages")
+
 const PATH = "/add"
 const TO_PROJECT = `/add?project=${PROJECT_ID}`
 const R3F_NAMES = ["@react-three/fiber", "@react-three/drei", "xlsx"]
@@ -255,5 +329,40 @@ export const states = [
     ready: "No package with this name on npm",
   },
   { path: "/add?project=data-pipeline", name: "to a pip project", before: both(projects(40), lookups()), act: typed(PIP_NAMES.slice(0, 4)), ready: "No attestation" },
+  {
+    path: TO_PROJECT,
+    name: "a refused malicious package with focus on Remove",
+    before: both(projects(40), lookups(), worst(false)),
+    act: typed(CHECK_12),
+    focus: button("Remove vite-plugin-env-loader"),
+    ready: "1 refused package to remove first",
+    inWords: true,
+  },
+  { path: TO_PROJECT, name: "signals cleared, the provenance term open", before: both(projects(40), lookups(), worst(false)), act: typed(CLEARED), click: [button("What provenance and an attestation are")], ready: "3 packages ask a reason in Review", inWords: true },
+  { path: TO_PROJECT, name: "signals cleared, the last attestation open", before: both(projects(40), lookups(), worst(false)), act: typed(CLEARED), click: [button("Last attestation")], ready: "refs/tags/v3.2.0", inWords: true },
+  { path: PATH, name: "no signal", before: lookups(), act: typed(USUAL), ready: "0 signals" },
+  {
+    path: "/add?project=data-pipeline",
+    name: "a pip package with no wheel, the terms open",
+    before: both(projects(40), lookups()),
+    act: typed(["psycopg2", ...PIP_NAMES.slice(0, 4)]),
+    click: [button("What a source distribution and a wheel are")],
+    ready: "Only a source distribution for Python 3.11 on linux x86_64.",
+    inWords: true,
+  },
+  { path: TO_PROJECT, name: "39 packages with 15 signalled", widths: [390, 640, 1024, 1280], before: both(projects(40), lookups(), worst(false)), act: typed(WORST_39), ready: "15 packages ask a reason in Review", inWords: true },
+  {
+    path: TO_PROJECT,
+    name: "39 packages, the 24 with no signal open",
+    before: both(projects(40), lookups(), worst(false)),
+    // sharp-prebuilt-bin's is the third Script, after the newer dotenv-safe-loader's and eventsource-parse's.
+    act: async (page) => {
+      await typed(WORST_39)(page)
+      await page.getByRole("button", { name: "24 packages with no signal, 2 high CVEs", exact: true }).click()
+      await page.getByRole("button", { name: "Script", exact: true }).nth(2).click()
+    },
+    ready: SCRIPT,
+    inWords: true,
+  },
   { path: "/instance", name: "the four review rules", ready: "Peer conflict" },
 ]

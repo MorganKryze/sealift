@@ -532,6 +532,20 @@ const termsWhole = () => {
   return found
 }
 
+// Runs in the page: each signal and each refusal says its state in words beside an icon, never by colour alone.
+const signalsInWords = () => {
+  const kinds = ["New publisher", "Provenance gone", "Look-alike name", "New package", "Install script"]
+  const found = []
+  for (const item of document.querySelectorAll("tr[data-tone] li")) {
+    if (!item.querySelector("svg") || !kinds.some((kind) => item.textContent.startsWith(kind))) found.push(`a signal without its kind in words: ${item.textContent.slice(0, 80)}`)
+  }
+  for (const region of document.querySelectorAll("section[aria-labelledby]")) {
+    const heading = document.getElementById(region.getAttribute("aria-labelledby"))
+    if (heading?.textContent.startsWith("Refused") && !heading.querySelector("svg")) found.push("the Refused block without its icon")
+  }
+  return found
+}
+
 async function inspect(page, { where, capture, url, width, theme, prepare, ready, extra }) {
   const failures = []
   await page.setViewportSize({ width, height: 800 })
@@ -606,7 +620,7 @@ async function reach(page, { file, act, click }) {
 }
 
 // A state may name its own widths (390 for a phone, 640 for 200 % zoom at 1280), a control the pointer
-// rests on and a control focused once its data arrived.
+// rests on, a control focused once its data arrived, and inWords to check that each signal says its kind.
 for (const state of UI.states) {
   const name = state.name ?? state.open.name
   for (const width of state.widths ?? UI.widths) {
@@ -628,6 +642,10 @@ for (const state of UI.states) {
             if (state.ready) await p.getByText(state.ready, { exact: true }).first().waitFor({ timeout: 15_000 })
             if (state.hover) await p.getByRole(state.hover.role, { name: state.hover.name, exact: true }).hover()
             if (state.focus) await p.getByRole(state.focus.role, { name: state.focus.name, exact: true }).focus()
+            if (state.inWords) {
+              const found = await p.evaluate(signalsInWords)
+              if (found.length > 0) throw new Error(found.join("\n"))
+            }
           },
         })
         expect(failures, failures.join("\n")).toEqual([])
