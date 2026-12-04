@@ -887,3 +887,50 @@ func TestPipRankingScansTheCandidatesInChunks(t *testing.T) {
 		t.Errorf("django 4.2.10 counts %d CVEs, want the %d of its dependencies across every report", sum, deps)
 	}
 }
+
+func TestPipRankingRanksAPackagePinnedInTwoFilesOnce(t *testing.T) {
+	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget,
+		reqFile("requirements.txt", "certifi==2023.7.22\ndjango==4.2.8\n"), reqFile("requirements-dev.txt", "django[argon2]==4.2.8\n"))
+	main := resolved("certifi", "2023.7.22", "django", "4.2.8")
+	uv := &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {
+		if name, version, ok := aloneOf(in); ok {
+			return resolved(name, version)
+		}
+		return main
+	}}
+	a.Uv = uv
+	a.Trivy = &sbomTrivy{}
+	ix := serveWheels(t, a, main)
+	ix.Add(piptest.Dist{Name: "django", Version: "4.2.9", Tag: "py3-none-any", Uploaded: released})
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res, _ := readPipResult(t, st, a)
+	if n := len(slices.DeleteFunc(slices.Clone(res.Pins), func(p PipPin) bool { return p.Name != "django" })); n != 1 {
+		t.Fatalf("django ranked %d times, want once: %+v", n, res.Pins)
+	}
+	pinned := 0
+	for _, in := range uv.Calls() {
+		if name, version, ok := aloneOf(in); ok && name == "django" && version == "4.2.8" {
+			pinned++
+		}
+	}
+	if pinned != 1 {
+		t.Errorf("django==4.2.8 resolved alone %d times, want once", pinned)
+	}
+}
+
+func TestPipRankingLeavesANonKeyCandidateOutsideTheLineNotAnalysed(t *testing.T) {
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "urllib3", Version: "2.0.7", Tag: "py3-none-any", Uploaded: released})
+	})
+	c := candidateOf(t, rankedRun(t, a, st)["urllib3"], "2.0.7")
+	if c.Key || c.Analysed || c.Vector != nil || len(c.Blocks) > 0 {
+		t.Errorf("urllib3 2.0.7 = %+v, want open, not key and not analysed", c)
+	}
+	for _, in := range uv.Calls() {
+		if name, version, ok := aloneOf(in); ok && name == "urllib3" && version == "2.0.7" {
+			t.Errorf("urllib3==2.0.7 was resolved, want it left out of the line's tries")
+		}
+	}
+}
