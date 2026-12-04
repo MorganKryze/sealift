@@ -124,9 +124,13 @@ func (s *Store) AnalysisLog(projectID, id string) (*os.File, error) {
 	return s.openProjectFile(filepath.Join(projectID, "analyses", id, "log.txt"))
 }
 
-// DeleteAnalysis removes a committed analysis directory.
+// DeleteAnalysis removes a committed analysis directory and the sets its
+// review's choices kept.
 func (s *Store) DeleteAnalysis(projectID, id string) error {
-	return s.deleteJobDir(projectID, "analyses", id)
+	if err := s.deleteJobDir(projectID, "analyses", id); err != nil {
+		return err
+	}
+	return s.deleteSelections(projectID, id)
 }
 
 // jobInfos lists every committed directory under projects/<projectID>/<kind>,

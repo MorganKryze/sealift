@@ -29,15 +29,20 @@ func jsonString(s State) string {
 }
 
 // MarkRunningInterrupted is the startup sweep: every analyses/<id> or
-// exports/<id> status.json still in state running belongs to a job the
-// previous process never finished, so it moves to state interrupted. It
-// returns how many files it changed.
+// exports/<id> status.json, and every kept set's selection.json, still in
+// state running belongs to a job the previous process never finished, so
+// it moves to state interrupted. It returns how many files it changed.
 func (s *Store) MarkRunningInterrupted() (int, error) {
 	pattern := filepath.Join(s.root, "projects", "*", "*", "*", "status.json")
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		return 0, fmt.Errorf("store: list status files: %w", err)
 	}
+	sets, err := filepath.Glob(filepath.Join(s.root, "projects", "*", "selections", "*", "*", selectionFile))
+	if err != nil {
+		return 0, fmt.Errorf("store: list the kept sets: %w", err)
+	}
+	matches = append(matches, sets...)
 
 	changed := 0
 	for _, path := range matches {
