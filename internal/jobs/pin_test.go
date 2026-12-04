@@ -336,3 +336,17 @@ func TestPinRefusesAPinOnANameTheProjectNamesItself(t *testing.T) {
 		t.Errorf("analyses = %v, want %v: nothing queued", after, before)
 	}
 }
+
+// The account that published the signalled 1.3.0 also published 1.1.5, a
+// release every range accepts and old enough for the wait.
+func TestPinOfferSkipsEveryVersionTheNewAccountPublished(t *testing.T) {
+	in := tinyInput("^1.0.0", ">=1.0.0 <1.3.0")
+	p := in.packuments["tiny"]
+	m := npm.VersionMeta{Version: "1.1.5"}
+	m.NPMUser.Name = "mallory"
+	p.Versions["1.1.5"] = m
+	p.Time["1.1.5"] = json.RawMessage(`"2026-10-02T00:00:00Z"`)
+	if o := pinOffers(hiddenTiny(), in)["tiny@1.3.0"]; o.Version != "1.1.0" || o.Cause != "" {
+		t.Errorf("offer = %+v, want alice's 1.1.0 and never mallory's 1.1.5", o)
+	}
+}
