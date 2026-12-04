@@ -139,16 +139,16 @@ func (e LookupPublisherState) Valid() bool {
 
 // Defines values for LookupRefusalKind.
 const (
-	Malicious LookupRefusalKind = "malicious"
-	NoWheel   LookupRefusalKind = "no-wheel"
+	LookupRefusalKindMalicious LookupRefusalKind = "malicious"
+	LookupRefusalKindNoWheel   LookupRefusalKind = "no-wheel"
 )
 
 // Valid indicates whether the value is a known member of the LookupRefusalKind enum.
 func (e LookupRefusalKind) Valid() bool {
 	switch e {
-	case Malicious:
+	case LookupRefusalKindMalicious:
 		return true
-	case NoWheel:
+	case LookupRefusalKindNoWheel:
 		return true
 	default:
 		return false
@@ -203,6 +203,30 @@ func (e PipBlockingKind) Valid() bool {
 	case PipBlockingKindOtherPlatforms:
 		return true
 	case PipBlockingKindSourceOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PipCandidateBlocks.
+const (
+	PipCandidateBlocksNoWheel      PipCandidateBlocks = "no-wheel"
+	PipCandidateBlocksTooRecent    PipCandidateBlocks = "too-recent"
+	PipCandidateBlocksUnresolvable PipCandidateBlocks = "unresolvable"
+	PipCandidateBlocksYanked       PipCandidateBlocks = "yanked"
+)
+
+// Valid indicates whether the value is a known member of the PipCandidateBlocks enum.
+func (e PipCandidateBlocks) Valid() bool {
+	switch e {
+	case PipCandidateBlocksNoWheel:
+		return true
+	case PipCandidateBlocksTooRecent:
+		return true
+	case PipCandidateBlocksUnresolvable:
+		return true
+	case PipCandidateBlocksYanked:
 		return true
 	default:
 		return false
@@ -992,6 +1016,9 @@ type PipAnalysisResult struct {
 	// Packages The resolved set, sorted by normalized name
 	Packages []PipPackage `json:"packages"`
 
+	// Pins Each pin the target installs, once per package, with its newer releases and the proposal, sorted by name. Absent from an add, and from an analysis written before this release.
+	Pins *[]PipPin `json:"pins,omitempty"`
+
 	// Previous The latest done export, created before this analysis started, of a pip project with the same name, trimmed and compared without case, this project included. Absent when there is none, when it could not be read, and from an analysis written before crossings were compared.
 	Previous *PipPreviousCrossing `json:"previous,omitempty"`
 
@@ -1030,6 +1057,37 @@ type PipBlocking struct {
 
 // PipBlockingKind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
 type PipBlockingKind string
+
+// PipCandidate A release newer than its pin. Absent from an analysis written before this release.
+type PipCandidate struct {
+	// Analysed True when it was resolved alone and scanned; absent past the bound of 30 per pin and 1,500 per analysis, and when blocked.
+	Analysed *bool `json:"analysed,omitempty"`
+
+	// Blocks Why it cannot be proposed or chosen; absent when nothing blocks it.
+	Blocks *[]PipCandidateBlocks `json:"blocks,omitempty"`
+
+	// Fixes The pin's own CVE ids it fixes; absent when none.
+	Fixes *[]string `json:"fixes,omitempty"`
+
+	// Hashes The sha256 of each file of the release, sorted, for a pin written with --hash; absent otherwise and past 300 files.
+	Hashes *[]string `json:"hashes,omitempty"`
+
+	// Key True for a key version, analysed first; absent otherwise.
+	Key *bool `json:"key,omitempty"`
+
+	// MissingHashes Files of the release the index listed without a sha256; absent when none.
+	MissingHashes *int `json:"missingHashes,omitempty"`
+
+	// Uploaded The day, YYYY-MM-DD in UTC, the file for the target was uploaded; absent when the index gives no time or has no file for the target.
+	Uploaded *string `json:"uploaded,omitempty"`
+
+	// Vector Its known CVEs by severity, critical first, over what it resolves alone; absent when not analysed.
+	Vector  *[]int `json:"vector,omitempty"`
+	Version string `json:"version"`
+}
+
+// PipCandidateBlocks defines model for PipCandidate.Blocks.
+type PipCandidateBlocks string
 
 // PipFinding One known vulnerability of a pip package
 type PipFinding struct {
@@ -1073,6 +1131,28 @@ type PipPackage struct {
 
 	// Yanked The chosen file is yanked on the index: its publisher withdrew it. Absent when the index keeps the release, and from an analysis written before the mark was recorded, whose warnings may name the release instead.
 	Yanked *PipYanked `json:"yanked,omitempty"`
+}
+
+// PipPin A ranked pin. Absent from an analysis written before this release.
+type PipPin struct {
+	// Candidates Every final release newer than the pin, newest first.
+	Candidates []PipCandidate `json:"candidates"`
+
+	// Hashed True when a file pins it with --hash; absent otherwise.
+	Hashed *bool `json:"hashed,omitempty"`
+
+	// Jump The first analysed candidate outside the line; absent when none.
+	Jump *string `json:"jump,omitempty"`
+
+	// Name The normalized project name.
+	Name   string     `json:"name"`
+	Places []PipPlace `json:"places"`
+
+	// Proposed The version proposed inside the pin's line; absent when none has fewer known CVEs than the pinned version.
+	Proposed *string `json:"proposed,omitempty"`
+
+	// Version The version as the files pin it.
+	Version string `json:"version"`
 }
 
 // PipPlace A line of a requirements file that pins a package

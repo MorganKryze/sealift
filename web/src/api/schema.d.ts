@@ -1181,6 +1181,8 @@ export interface components {
             /** @description The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description Each pin the target installs, once per package, with its newer releases and the proposal, sorted by name. Absent from an add, and from an analysis written before this release. */
+            pins?: components["schemas"]["PipPin"][];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1211,6 +1213,42 @@ export interface components {
             previous?: components["schemas"]["PipPrevious"];
             /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
+        };
+        /** @description A ranked pin. Absent from an analysis written before this release. */
+        PipPin: {
+            /** @description The normalized project name. */
+            name: string;
+            /** @description The version as the files pin it. */
+            version: string;
+            places: components["schemas"]["PipPlace"][];
+            /** @description True when a file pins it with --hash; absent otherwise. */
+            hashed?: boolean;
+            /** @description Every final release newer than the pin, newest first. */
+            candidates: components["schemas"]["PipCandidate"][];
+            /** @description The version proposed inside the pin's line; absent when none has fewer known CVEs than the pinned version. */
+            proposed?: string;
+            /** @description The first analysed candidate outside the line; absent when none. */
+            jump?: string;
+        };
+        /** @description A release newer than its pin. Absent from an analysis written before this release. */
+        PipCandidate: {
+            version: string;
+            /** @description The day, YYYY-MM-DD in UTC, the file for the target was uploaded; absent when the index gives no time or has no file for the target. */
+            uploaded?: string;
+            /** @description Why it cannot be proposed or chosen; absent when nothing blocks it. */
+            blocks?: ("yanked" | "no-wheel" | "too-recent" | "unresolvable")[];
+            /** @description True for a key version, analysed first; absent otherwise. */
+            key?: boolean;
+            /** @description True when it was resolved alone and scanned; absent past the bound of 30 per pin and 1,500 per analysis, and when blocked. */
+            analysed?: boolean;
+            /** @description Its known CVEs by severity, critical first, over what it resolves alone; absent when not analysed. */
+            vector?: number[];
+            /** @description The pin's own CVE ids it fixes; absent when none. */
+            fixes?: string[];
+            /** @description The sha256 of each file of the release, sorted, for a pin written with --hash; absent otherwise and past 300 files. */
+            hashes?: string[];
+            /** @description Files of the release the index listed without a sha256; absent when none. */
+            missingHashes?: number;
         };
         /** @description A line of a requirements file that pins a package */
         PipPlace: {

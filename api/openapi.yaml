@@ -2363,6 +2363,14 @@ components:
             $ref: "#/components/schemas/MaliciousEntry"
         signalsChecked:
           $ref: "#/components/schemas/SignalsChecked"
+        pins:
+          type: array
+          description: >-
+            Each pin the target installs, once per package, with its newer
+            releases and the proposal, sorted by name. Absent from an add,
+            and from an analysis written before this release.
+          items:
+            $ref: "#/components/schemas/PipPin"
         advisories:
           type: object
           description: >-
@@ -2450,6 +2458,94 @@ components:
         - version
         - files
         - cves
+    PipPin:
+      type: object
+      description: >-
+        A ranked pin. Absent from an analysis written before this release.
+      required: [name, version, places, candidates]
+      properties:
+        name:
+          type: string
+          description: The normalized project name.
+        version:
+          type: string
+          description: The version as the files pin it.
+        places:
+          type: array
+          items:
+            $ref: "#/components/schemas/PipPlace"
+        hashed:
+          type: boolean
+          description: True when a file pins it with --hash; absent otherwise.
+        candidates:
+          type: array
+          description: Every final release newer than the pin, newest first.
+          items:
+            $ref: "#/components/schemas/PipCandidate"
+        proposed:
+          type: string
+          description: >-
+            The version proposed inside the pin's line; absent when none has
+            fewer known CVEs than the pinned version.
+        jump:
+          type: string
+          description: >-
+            The first analysed candidate outside the line; absent when none.
+    PipCandidate:
+      type: object
+      description: >-
+        A release newer than its pin. Absent from an analysis written before
+        this release.
+      required: [version]
+      properties:
+        version:
+          type: string
+        uploaded:
+          type: string
+          description: >-
+            The day, YYYY-MM-DD in UTC, the file for the target was uploaded;
+            absent when the index gives no time or has no file for the target.
+        blocks:
+          type: array
+          description: >-
+            Why it cannot be proposed or chosen; absent when nothing blocks it.
+          items:
+            type: string
+            enum: [yanked, no-wheel, too-recent, unresolvable]
+        key:
+          type: boolean
+          description: True for a key version, analysed first; absent otherwise.
+        analysed:
+          type: boolean
+          description: >-
+            True when it was resolved alone and scanned; absent past the
+            bound of 30 per pin and 1,500 per analysis, and when blocked.
+        vector:
+          type: array
+          description: >-
+            Its known CVEs by severity, critical first, over what it resolves
+            alone; absent when not analysed.
+          minItems: 5
+          maxItems: 5
+          items:
+            type: integer
+        fixes:
+          type: array
+          description: The pin's own CVE ids it fixes; absent when none.
+          items:
+            type: string
+        hashes:
+          type: array
+          description: >-
+            The sha256 of each file of the release, sorted, for a pin written
+            with --hash; absent otherwise and past 300 files.
+          items:
+            type: string
+        missingHashes:
+          type: integer
+          description: >-
+            Files of the release the index listed without a sha256; absent
+            when none.
     PipPlace:
       type: object
       description: A line of a requirements file that pins a package
