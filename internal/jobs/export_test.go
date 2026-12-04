@@ -2614,9 +2614,10 @@ func TestExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
 		name   string
 		client *osv.Client
 		want   string
+		next   string
 	}{
-		{"an error", &osv.Client{URL: down.URL}, "OSV did not answer the malware check"},
-		{"no OSV address", nil, "this server has no OSV address, so known malware cannot be checked"},
+		{"an error", &osv.Client{URL: down.URL}, "OSV did not answer the malware check", "analyse again"},
+		{"no OSV address", nil, "this server has no OSV address, so known malware cannot be checked", "set SEALIFT_OSV_URL and restart sealift"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHarness(t)
@@ -2626,8 +2627,8 @@ func TestExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
 			exp := signalledExport(t, h, analysisDir, exportDir, false)
 			exp.OSV = tc.client
 			err := exp.Run(context.Background(), noopEmit)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasSuffix(err.Error(), "analyse again") {
-				t.Fatalf("Run = %v, want %q, ending on analyse again", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasSuffix(err.Error(), tc.next) {
+				t.Fatalf("Run = %v, want %q, ending on %s", err, tc.want, tc.next)
 			}
 			if _, err := os.Stat(filepath.Join(exportDir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("a refused export left a manifest: %v", err)

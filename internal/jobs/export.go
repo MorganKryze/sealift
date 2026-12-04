@@ -1298,7 +1298,8 @@ func progressEvent(done, total, cacheHits int) Event {
 // is the one read at seal, and it can only refuse.
 func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package, parallel int) error {
 	if c == nil {
-		return fmt.Errorf("jobs: %w: analyse again", errNoOSV)
+		// Analysing again meets the same missing address.
+		return fmt.Errorf("jobs: %w: set SEALIFT_OSV_URL and restart sealift", errNoOSV)
 	}
 	listed, err := c.Malicious(ctx, shipped, max(parallel, 1))
 	if err != nil {

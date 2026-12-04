@@ -2462,12 +2462,15 @@ func TestPipExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
 	}))
 	t.Cleanup(down.Close)
 	f := donePipAnalysis(t, piptest.NewIndex(t))
-	for _, client := range []*osv.Client{{URL: down.URL}, nil} {
+	for _, tc := range []struct {
+		client *osv.Client
+		next   string
+	}{{&osv.Client{URL: down.URL}, "analyse again"}, {nil, "set SEALIFT_OSV_URL and restart sealift"}} {
 		e := f.newPipExport(t)
-		e.OSV = client
+		e.OSV = tc.client
 		err := e.Run(context.Background(), noopEmit)
-		if err == nil || !strings.HasSuffix(err.Error(), "analyse again") {
-			t.Fatalf("Run with OSV %v = %v, want a refusal ending on analyse again", client, err)
+		if err == nil || !strings.HasSuffix(err.Error(), tc.next) {
+			t.Fatalf("Run with OSV %v = %v, want a refusal ending on %s", tc.client, err, tc.next)
 		}
 		if _, err := os.Stat(filepath.Join(e.Dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a refused export left a manifest: %v", err)
