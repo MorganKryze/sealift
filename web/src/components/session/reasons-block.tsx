@@ -1,7 +1,8 @@
-import { ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, PackageMinus, PencilLine } from "lucide-react"
+import { ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, PackageMinus, PencilLine } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import type { AnalysisResult, DependencyResult, ExportRequest, MissingDependency, ReasonNeed } from "@/api/projects"
+import { SignalsBand, signalsShown, type SignalsBandProps } from "@/components/session/signals-band"
 import { SeverityCounts, SeverityMark, VersionChange, fixWords, severityOf, vectorOfCves } from "@/components/session/review-panels"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -21,6 +22,8 @@ interface ReasonsBlockProps {
   refusal?: string
   /** False on Ready, whose head explains CVE and the severities first. */
   explainCves?: boolean
+  /** The Signals band, first in the block, from the server's check. */
+  signals?: SignalsBandProps
 }
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
@@ -71,9 +74,10 @@ function cveRow(need: NeededReason, byName: Map<string, DependencyResult>): CveR
  * missing is a closed amber row with its action; a written one shows its text. CVE, a severity and major
  * jump are explained once each, at the bands' heads and the first row with severities.
  */
-export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusal, explainCves = true }: ReasonsBlockProps) {
+export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusal, explainCves = true, signals }: ReasonsBlockProps) {
   const id = useId()
-  if (needed.length === 0 && !refusal) {
+  const band = signals !== undefined && signalsShown(signals)
+  if (needed.length === 0 && !refusal && !band) {
     return null
   }
   const byName = new Map(result.dependencies.map((d) => [d.name, d]))
@@ -92,10 +96,11 @@ export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusa
 
   return (
     <section aria-label="Reasons" className="mb-3">
-      {needed.length > 0 ? (
+      {needed.length > 0 || band ? (
         <div className="overflow-hidden rounded-xl border border-rule bg-bg">
+          {band && signals ? <SignalsBand {...signals} /> : null}
           {jumps.length > 0 ? (
-            <div role="group" aria-labelledby={`${id}-jumps`}>
+            <div role="group" aria-labelledby={`${id}-jumps`} className={cn(band && "border-t border-rule")}>
               <ReasonBand tone="info">
                 <ArrowUpRight aria-hidden="true" className="size-4 flex-none text-info" />
                 <p id={`${id}-jumps`} className="text-[13px] text-ink-2">
@@ -113,7 +118,7 @@ export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusa
             </div>
           ) : null}
           {cves.length > 0 ? (
-            <div role="group" aria-labelledby={`${id}-cves`} className={cn(jumps.length > 0 && "border-t border-rule")}>
+            <div role="group" aria-labelledby={`${id}-cves`} className={cn((band || jumps.length > 0) && "border-t border-rule")}>
               <ReasonBand tone="warn">
                 <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
                 <p id={`${id}-cves`} className="text-[13px] text-ink-2">
@@ -144,6 +149,30 @@ export function ReasonsBlock({ needed, reasons, result, onDecide, onJump, refusa
 }
 
 type Reason = NonNullable<ExportRequest["reasons"]>[number]
+
+/**
+ * What the server's check refuses the seal for, first in Review: each cause as the export words it. No reason
+ * lifts a refusal, so a refused row has no Decide.
+ */
+export function RefusedRows({ refusals }: { refusals: string[] }) {
+  if (refusals.length === 0) return null
+  return (
+    <section data-review-refused aria-label="Refused" className="tinted-bad mb-3 overflow-hidden rounded-xl">
+      <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink">
+        <Ban aria-hidden="true" className="size-4 flex-none text-bad" />
+        <span className="font-semibold text-bad">Refused</span>
+        <span className="text-muted">{` · ${plural(refusals.length, "refusal", "refusals")}`}</span>
+      </p>
+      <ul className="flex flex-col gap-1 px-4 pb-3 text-[13px] text-ink">
+        {refusals.map((r) => (
+          <li key={r} className="[overflow-wrap:anywhere]">
+            {r}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 /**
  * The band of the dependencies an analysis left out because the registry or index does not hold them:
@@ -249,10 +278,12 @@ interface ReasonRowProps {
   children: ReactNode
   /** A chevron that lists the row's detail in place, with what it lists. */
   more?: { label: string; content: ReactNode; ruled?: boolean }
+  /** What the row shows under it across its width, open or closed. */
+  below?: ReactNode
 }
 
 /** One row of a band: a closed amber row while its reason is missing, its text and Change once written. */
-export function ReasonRow({ text, label, action, onAction, children, more }: ReasonRowProps) {
+export function ReasonRow({ text, label, action, onAction, children, more, below }: ReasonRowProps) {
   const [open, setOpen] = useState(false)
   const missing = !written(text)
   return (
@@ -262,6 +293,7 @@ export function ReasonRow({ text, label, action, onAction, children, more }: Rea
         <ReasonCell text={text} label={label} action={action} onAction={onAction} />
         {more ? <Disclosure open={open} label={more.label} onToggle={() => setOpen((was) => !was)} /> : <span />}
       </div>
+      {below}
       {open && more ? <div className={cn("animate-fade px-3 pb-2.5", more.ruled && "border-t border-warn-line/50")}>{more.content}</div> : null}
     </li>
   )
