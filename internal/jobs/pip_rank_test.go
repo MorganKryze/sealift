@@ -225,18 +225,32 @@ func TestPipRanking(t *testing.T) {
 		}
 	})
 	t.Run("resolves a candidate alone with its own pin exempt from the cut", func(t *testing.T) {
+		cut := time.Duration(a.Settings.MinReleaseAgeDays) * 24 * time.Hour
+		n := 0
 		for _, in := range uv.Calls() {
-			if name, version, ok := aloneOf(in); ok && name == "django" && version == "4.2.10" {
-				cut := a.Settings.MinReleaseAgeDays
-				if !slices.Equal(in.Exempt, []string{"django"}) || len(in.Constraints) != 0 || in.ExemptUntil.IsZero() ||
-					in.ExcludeNewer.After(in.ExemptUntil.Add(-time.Duration(cut)*24*time.Hour)) {
-					t.Errorf("input = %+v", in)
-				}
-				return
+			name, _, ok := aloneOf(in)
+			if !ok {
+				continue
+			}
+			n++
+			if !slices.Equal(in.Exempt, []string{name}) || len(in.Constraints) != 0 || in.ExemptUntil.IsZero() ||
+				!in.ExcludeNewer.Equal(in.ExemptUntil.Add(-cut)) {
+				t.Errorf("input = %+v, want %s alone, exempt until the start and the rest held to 7 days before it", in, name)
 			}
 		}
-		t.Error("django 4.2.10 was not resolved alone")
+		if n == 0 {
+			t.Error("no candidate was resolved alone")
+		}
 	})
+}
+
+func TestPipRankingLeavesALocalVersionOut(t *testing.T) {
+	a, st, _ := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "requests", Version: "2.32.6+local", Tag: "py3-none-any", Uploaded: released})
+	})
+	if got := versionsOf(rankedRun(t, a, st)["requests"]); slices.Contains(got, "2.32.6+local") || len(got) != 6 {
+		t.Errorf("candidates = %v, want the six public releases and no local version", got)
+	}
 }
 
 func TestPipRankingProposesAcrossLinesWhenOtherMajorsAreAllowed(t *testing.T) {
