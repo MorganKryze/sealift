@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,7 +172,7 @@ func TestPipProposal(t *testing.T) {
 		uv.errOf = func(in runner.CompileInput) error {
 			req := string(in.Requirements)
 			if strings.Contains(req, "django==4.2.10") && strings.Contains(req, "certifi==2024.8.30") {
-				return errors.New("Because django==4.2.10 depends on certifi<2024 and you require certifi==2024.8.30, we can conclude that your requirements are unsatisfiable")
+				return errors.New("No solution found when resolving dependencies:\n  Because django==4.2.10 depends on certifi<2024 and you require certifi==2024.8.30, we can conclude that your requirements are unsatisfiable")
 			}
 			return alone(in)
 		}
@@ -191,7 +192,7 @@ func TestPipProposal(t *testing.T) {
 		alone := uv.errOf
 		uv.errOf = func(in runner.CompileInput) error {
 			if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "django==4.2.") && !strings.Contains(string(in.Requirements), "django==4.2.8") {
-				return errors.New("Because django>=4.2.9 depends on urllib3>=2 and you require urllib3==1.26.19, we can conclude that your requirements are unsatisfiable")
+				return errors.New("No solution found when resolving dependencies:\n  Because django>=4.2.9 depends on urllib3>=2 and you require urllib3==1.26.19, we can conclude that your requirements are unsatisfiable")
 			}
 			return alone(in)
 		}
@@ -380,6 +381,33 @@ func TestPipProposalLeavesOutABlockedPackageItNoLongerHolds(t *testing.T) {
 	}
 	if res.Proposed == nil || slices.ContainsFunc(res.Proposed.Packages, func(p PipPackage) bool { return p.Name == "eps" }) {
 		t.Errorf("proposed = %+v, want a set without eps, which django 4.2.10 no longer pulls in", res.Proposed)
+	}
+}
+
+func TestPipProposalFailsWhenUvCannotRunTheSetsResolve(t *testing.T) {
+	a, st, uv := rankScenario(t, nil)
+	alone := uv.errOf
+	var sets atomic.Int32
+	uv.errOf = func(in runner.CompileInput) error {
+		// The first set resolve is resolve's, of the pins as written.
+		if _, _, ok := aloneOf(in); !ok && sets.Add(1) > 1 {
+			return errors.New("Failed to fetch: `https://alice:s3cret@pypi.example/simple/django/`\n  Caused by: connection reset by peer")
+		}
+		return alone(in)
+	}
+	if err := a.Run(context.Background(), func(Event) {}); err == nil {
+		t.Fatal("Run ended with no error, want the index failure")
+	}
+	status, _ := readStatus(t, st, a)
+	last := status.Steps[len(status.Steps)-1]
+	if status.State != store.Failed || last.Name != "resolve-proposal" || last.State != "failed" {
+		t.Fatalf("state %s, steps %v; want the analysis failed at resolve-proposal", status.State, stepNames(status.Steps))
+	}
+	if !strings.Contains(last.Error, "connection reset by peer") || strings.Contains(last.Error, "s3cret") {
+		t.Errorf("the step's cause = %q, want uv's failure with no credentials", last.Error)
+	}
+	if n := sets.Load(); n != 2 {
+		t.Errorf("set resolves = %d, want 2: a failure is no conflict, so nothing is taken back and tried again", n)
 	}
 }
 

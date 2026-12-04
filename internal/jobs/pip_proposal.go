@@ -55,7 +55,9 @@ const (
 // one uv's cause names first, else the one uploaded last, to the next open
 // candidate of the pin's line, down to the pinned version. After twice as
 // many tries as there were proposals, nothing is proposed and uv's cause
-// is kept. A set that resolves gets its wheels, its scan and its vias.
+// is kept. A set that resolves gets its wheels, its scan and its vias. A
+// resolve that fails for another cause, such as an index that does not
+// answer, fails the step: no proposal is taken back for it.
 func (r *pipRun) stepProposal() error {
 	proposal := map[string]string{}
 	for _, p := range r.result.Pins {
@@ -82,6 +84,9 @@ func (r *pipRun) stepProposal() error {
 			}
 			if cerr := r.ctx.Err(); cerr != nil {
 				return cerr
+			}
+			if !errors.As(err, new(setConflict)) {
+				return fmt.Errorf("resolve the proposed set: %w", err)
 			}
 			msg := err.Error()
 			cause := cleanText(causeText(r.root, msg), maxCauseRunes)
@@ -178,6 +183,17 @@ func stepBack(pin PipPin, from string) string {
 	return pin.Version
 }
 
+// uvNoSolution opens uv's answer to a set it finds no solution for.
+const uvNoSolution = "No solution found when resolving dependencies"
+
+// setConflict is a proposed set that does not resolve: uv finds no
+// solution, or a pin comes back at another version. Any other failure,
+// such as an index that does not answer, is no proposal's doing.
+type setConflict struct{ err error }
+
+func (c setConflict) Error() string { return c.err.Error() }
+func (c setConflict) Unwrap() error { return c.err }
+
 // resolveProposal resolves the files' pins with each proposed version in
 // place of its pin, as resolve does, and checks every pin came back at the
 // version asked.
@@ -227,6 +243,9 @@ func (r *pipRun) resolveProposal(dir string, proposal map[string]string) ([]runn
 		}
 	}
 	if err != nil {
+		if strings.Contains(res.Output, uvNoSolution) {
+			return nil, setConflict{err}
+		}
 		return nil, err
 	}
 	// A blocked pin joins the set at its version, as at resolve. A package
@@ -245,7 +264,7 @@ func (r *pipRun) resolveProposal(dir string, proposal map[string]string) ([]runn
 	// conflict; a blocked pin it does not move went in as a constraint, so
 	// pinsHeld still finds it at its version.
 	if err := r.pinsHeld(set, pins); err != nil {
-		return nil, err
+		return nil, setConflict{err}
 	}
 	return set, nil
 }
