@@ -229,9 +229,14 @@ func (r *pipRun) resolveProposal(dir string, proposal map[string]string) ([]runn
 	if err != nil {
 		return nil, err
 	}
+	// A blocked pin joins the set at its version, as at resolve. A package
+	// choose-wheels blocked that no pin names stays out unless uv holds it:
+	// the proposed set may no longer need it.
 	set := slices.Clone(res.Set)
 	for _, b := range r.blocking {
-		if _, proposed := proposal[b.Name]; !proposed && !slices.ContainsFunc(set, func(p runner.Resolved) bool { return p.Name == b.Name }) {
+		_, proposed := proposal[b.Name]
+		pinned := slices.ContainsFunc(r.pins, func(p pip.Pin) bool { return p.Key == b.Name })
+		if pinned && !proposed && !slices.ContainsFunc(set, func(p runner.Resolved) bool { return p.Name == b.Name }) {
 			set = append(set, runner.Resolved{Name: b.Name, Version: b.Version})
 		}
 	}

@@ -346,6 +346,43 @@ func TestPipProposalGivesUpAfterTheTries(t *testing.T) {
 	})
 }
 
+// epsScenario is rankScenario with django 4.2.8 pulling in eps 1.0, which
+// publishes an sdist only; moved answers the proposed set's eps once django
+// moves to 4.2.10.
+func epsScenario(t *testing.T, moved func(set []runner.Resolved) []runner.Resolved) (*PipAnalysis, *store.Store) {
+	t.Helper()
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "eps", Version: "1.0", Uploaded: released})
+		ix.Add(piptest.Dist{Name: "eps", Version: "1.1", Tag: "py3-none-any", Uploaded: released})
+	})
+	main := resolved("certifi", "2023.7.22", "django", "4.2.8", "eps", "1.0", "requests", "2.31.0", "urllib3", "1.26.18")
+	uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+		if name, version, ok := aloneOf(in); ok {
+			return resolved(name, version)
+		}
+		set := honoured(main, in)
+		if strings.Contains(string(in.Requirements), "django==4.2.10") {
+			set = moved(set)
+		}
+		return set
+	}
+	return a, st
+}
+
+func TestPipProposalLeavesOutABlockedPackageItNoLongerHolds(t *testing.T) {
+	a, st := epsScenario(t, func(set []runner.Resolved) []runner.Resolved {
+		return slices.DeleteFunc(set, func(p runner.Resolved) bool { return p.Name == "eps" })
+	})
+	pins := rankedRun(t, a, st)
+	res, _ := readPipResult(t, st, a)
+	if !slices.ContainsFunc(res.Blocking, func(b PipBlocking) bool { return b.Name == "eps" }) || pins["django"].Proposed != "4.2.10" {
+		t.Fatalf("blocking = %+v, django proposes %q; want eps blocked and django 4.2.10 proposed", res.Blocking, pins["django"].Proposed)
+	}
+	if res.Proposed == nil || slices.ContainsFunc(res.Proposed.Packages, func(p PipPackage) bool { return p.Name == "eps" }) {
+		t.Errorf("proposed = %+v, want a set without eps, which django 4.2.10 no longer pulls in", res.Proposed)
+	}
+}
+
 func TestPipProposalComparesItsSetWithThePreviousCrossing(t *testing.T) {
 	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
 		ix.Add(piptest.Dist{Name: "idna", Version: "3.7", Tag: "py3-none-any", Uploaded: released})
