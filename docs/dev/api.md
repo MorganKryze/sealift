@@ -21,7 +21,7 @@ A failure answers with a problem body ([RFC 9457](https://www.rfc-editor.org/rfc
 | 400 | An invalid body: a manifest or a requirements file sealift refuses, a selection it did not resolve, an empty export, an export whose reasons fall short, a target or limit out of range |
 | 404 | An unknown project, analysis or export; a path under `/api` that no route serves (`/api` redirects to `/api/`, which answers 404). On a server with no package index, a pip project's export answers its 409 first and `review-check` its refusal, even for an unknown analysis. |
 | 405 | A method the route does not serve; the `Allow` header lists the methods it serves |
-| 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running |
+| 409 | A tool the job needs is still being prepared or missing (`tools-missing`); the analysis is not done; the project has a job queued or running; an npm export of an analysis that read signals, once its project targets another platform |
 | 410 | A route a past release served; [Removed routes](#removed-routes) names what replaces it |
 | 500 | Anything else; the server log has the cause |
 
@@ -51,7 +51,7 @@ A project is a session: one `package.json` and its history, or the requirements 
 | `POST /api/projects` | Create a project from a `multipart/form-data` upload, field `manifest`, optional `name`, and queue its analysis. 201 with the project. 400 when the manifest is refused, 409 when the tools are not ready. With the field `ecosystem` set to `pip`, it creates a [pip project](#pip-projects). |
 | `GET /api/projects/{projectId}` | The project, its target, its analyses and its exports. |
 | `DELETE /api/projects/{projectId}` | Delete the project directory and everything in it. 204, or 409 while one of its jobs is queued or running. |
-| `PUT /api/projects/{projectId}/target` | Change an npm project's target platform and toolchain. 400 for a pip project, whose target is set at creation. |
+| `PUT /api/projects/{projectId}/target` | Change an npm project's target platform and toolchain. 400 for a pip project, whose target is set at creation. An analysis reads signals and asks OSV only of the builds its own platform installs, so once the platform changes, the export of an earlier analysis that read signals answers 409 and names both platforms: analyse again. A Node or pnpm change alone keeps earlier analyses exportable. |
 | `GET /api/projects/{projectId}/manifest` | The `package.json` the project was created from, byte for byte. |
 
 <!-- run -->

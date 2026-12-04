@@ -404,3 +404,52 @@ func TestCheckAsksNothingOfAPackageTheTargetsPlatformLeavesOut(t *testing.T) {
 		t.Errorf("QueueExport with the linux build's reason = %v, want it queued", err)
 	}
 }
+
+// An analysis reads signals and asks OSV only of the builds its own
+// target's platform installs, so an export after the project moved to
+// another platform would ship builds nothing checked.
+func TestCheckAndExportRefuseAnAnalysisOfAnotherPlatform(t *testing.T) {
+	lock := "lockfileVersion: '9.0'\npackages:\n" +
+		"  express@4.20.0:\n    resolution: {integrity: sha512-abc}\n" +
+		"  '@esbuild/linux-arm64@0.25.0':\n    resolution: {integrity: sha512-abd}\n    cpu: [arm64]\n    os: [linux]\n"
+	checked := &SignalsChecked{Day: "2026-12-03", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Lists: []string{"npm-2026-11"}}
+	for _, tc := range []struct {
+		name    string
+		checked *SignalsChecked
+		move    func(*store.Target)
+		refusal string
+	}{
+		{"another cpu", checked, func(t *store.Target) { t.CPU = "arm64" },
+			"the project's target platform changed after the analysis, from linux/x64 glibc to linux/arm64 glibc: analyse again"},
+		{"another libc", checked, func(t *store.Target) { t.Libc = "musl" },
+			"the project's target platform changed after the analysis, from linux/x64 glibc to linux/x64 musl: analyse again"},
+		{"another node on the same platform", checked, func(t *store.Target) { t.Node = "24.1.0" }, ""},
+		{"an analysis from before the signals", nil, func(t *store.Target) { t.CPU = "arm64" }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := expressUpdate()
+			r.Target = store.DefaultSettings.Target
+			r.SignalsChecked = tc.checked
+			svc, p, id := analysisWith(t, r, map[string]string{"candidates/express@4.20.0/pnpm-lock.yaml": lock})
+			moved := r.Target
+			tc.move(&moved)
+			if err := svc.store.SetProjectTarget(p.ID, moved); err != nil {
+				t.Fatal(err)
+			}
+			req := ExportRequest{Selection: map[string][]string{"express": {"4.20.0"}}}
+			_, checkErr := svc.CheckExport(p.ID, id, req)
+			_, queueErr := svc.QueueExport(p.ID, id, req)
+			if tc.refusal == "" {
+				if checkErr != nil || queueErr != nil {
+					t.Errorf("CheckExport = %v, QueueExport = %v, want both to take the request", checkErr, queueErr)
+				}
+				return
+			}
+			for op, err := range map[string]error{"CheckExport": checkErr, "QueueExport": queueErr} {
+				if !errors.Is(err, ErrTargetChanged) || err.Error() != "jobs: "+tc.refusal {
+					t.Errorf("%s = %v, want %q", op, err, tc.refusal)
+				}
+			}
+		})
+	}
+}

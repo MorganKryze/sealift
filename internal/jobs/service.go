@@ -41,6 +41,12 @@ var ErrNothingToExport = errors.New("jobs: the export selects no version and lea
 // packages would cross unchecked.
 var ErrAddProjectTree = errors.New("jobs: an add's export packs the packages the add brings and their trees, never the project tree")
 
+// ErrTargetChanged reports an export of an npm analysis whose project now
+// targets another platform. The analysis read signals and asked OSV only
+// of the builds its own platform installs, so the export would ship
+// builds nothing checked.
+var ErrTargetChanged = errors.New("jobs: the project's target platform changed after the analysis")
+
 // ErrInvalidSelection reports a QueueExport call whose selection names one
 // or more versions the analysis did not resolve. Bad holds every
 // offending "name@version" entry: a validation failure lists every
@@ -438,6 +444,11 @@ func (s *Service) prepareExport(project store.Project, analysisID string, req Ex
 	var result Result
 	if err := json.Unmarshal(analysisInfo.Result, &result); err != nil {
 		return Result{}, req, fmt.Errorf("jobs: analysis %s has no usable ranking result: %w", analysisID, err)
+	}
+	// An analysis from before the signals read none for any build, so
+	// another platform opens no gap there and it exports as it did.
+	if result.SignalsChecked != nil && platformOf(project.Target) != platformOf(result.Target) {
+		return Result{}, req, fmt.Errorf("%w, from %s to %s: analyse again", ErrTargetChanged, platformWords(result.Target), platformWords(project.Target))
 	}
 	if result.Add != nil && req.IncludeProject {
 		return Result{}, req, ErrAddProjectTree
@@ -885,6 +896,12 @@ func projectHolders(analysisDir string, keys []string) (map[string][]string, err
 		return nil, nil
 	}
 	return holders, nil
+}
+
+// platformWords words t's platform as the export summary does, such as
+// "linux/x64 glibc".
+func platformWords(t store.Target) string {
+	return cleanName(strings.TrimSpace(t.OS + "/" + t.CPU + " " + t.Libc))
 }
 
 // shippedKeys reads the lockfiles the export packs into the "name@version"

@@ -17,6 +17,7 @@ import (
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
 	"github.com/MorganKryze/sealift/internal/policy"
+	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/internal/tools"
 )
 
@@ -333,7 +334,8 @@ func checkSignalAnalysis(t *testing.T, srv *httptest.Server, h *Handlers, signal
 	}
 	ranking := `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"after":[0,0,0,0,0],` +
 		`"dependencies":[{"name":"left-pad","current":"1.3.0","vector":[0,0,0,0,0],"cves":[],"candidates":[{"version":"1.3.1","vector":[0,0,0,0,0],"cves":[],"signals":[],"key":true,"resolved":true}]}],"warnings":[],` +
-		`"signals":` + signals + `,"malicious":` + malicious + `}`
+		`"signals":` + signals + `,"malicious":` + malicious +
+		`,"signalsChecked":{"day":"2026-12-03","registry":"registry.npmjs.org","osv":"api.osv.dev","lists":["npm-2026-11"]}}`
 	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "analyses", "20260917T101502Z")
 	candidate := filepath.Join(dir, "candidates", "left-pad@1.3.1")
 	if err := os.MkdirAll(candidate, 0o770); err != nil {
@@ -407,5 +409,27 @@ func TestReviewCheckAnswersTheGroupOfANeed(t *testing.T) {
 	want := ReasonNeed{Kind: "signal", Dependencies: []string{"@corp/a@1.0.0", "@corp/b@2.0.0"}, Group: &group}
 	if len(check.Needs) != 1 || !reflect.DeepEqual(check.Needs[0], want) {
 		t.Errorf("needs = %+v, want %+v", check.Needs, want)
+	}
+}
+
+func TestExportAndCheckRefuseAnAnalysisOfAnotherPlatform(t *testing.T) {
+	srv, h := newTestServer(t)
+	id := checkSignalAnalysis(t, srv, h, "[]", "[]")
+	moved := store.DefaultSettings.Target
+	moved.CPU = "arm64"
+	if err := h.Store.SetProjectTarget(id, moved); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("%s/api/projects/%s/analyses/20260917T101502Z/", srv.URL, id)
+	req := ExportRequest{Selection: map[string][]string{"left-pad": {"1.3.1"}}}
+	want := "the project's target platform changed after the analysis, from linux/x64 glibc to linux/arm64 glibc: analyse again"
+
+	var problem Problem
+	if code := postJSON(t, base+"exports", req, &problem); code != http.StatusConflict || problem.Detail == nil || *problem.Detail != want {
+		t.Errorf("export status %d detail %v, want 409 and %q", code, problem.Detail, want)
+	}
+	var check ReviewCheck
+	if code := postJSON(t, base+"review-check", req, &check); code != http.StatusOK || check.Ready || !slices.Equal(check.Refusals, []string{want}) {
+		t.Errorf("check status %d %+v, want 200 with the one refusal %q", code, check, want)
 	}
 }
