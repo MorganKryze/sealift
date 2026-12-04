@@ -352,3 +352,24 @@ func TestCheckAndExportRefuseAListedPackageWhenTheAnalysisRecordsNoSignal(t *tes
 	}
 	assertQueueRefuses(t, svc, p.ID, id, req, want)
 }
+
+func TestCheckAndExportReadTheProjectLockfileWhenTheProjectTreeShips(t *testing.T) {
+	r := expressUpdate()
+	r.Signals = []Signalled{signalledAt("left-pad", "1.3.1", "", InstallScript)}
+	r.Malicious = []Malicious{{Name: "evil", Version: "1.0.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z"}}
+	svc, p, id := analysisWith(t, r, map[string]string{
+		"project/pnpm-lock.yaml": lockfileOf([]string{"express@4.17.1", "evil@1.0.0", "left-pad@1.3.1"}),
+	})
+	req := ExportRequest{Selection: map[string][]string{}, IncludeProject: true}
+	check, err := svc.CheckExport(p.ID, id, req)
+	if err != nil {
+		t.Fatalf("CheckExport: %v", err)
+	}
+	refusal := "OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it"
+	need := ReasonNeed{Kind: SignalReason, Dependencies: []string{"left-pad@1.3.1"}, Version: "1.3.1"}
+	if !slices.Equal(check.Refusals, []string{refusal}) || !reflect.DeepEqual(check.Needs, []ReasonNeed{need}) {
+		t.Errorf("refusals %q, needs %+v; want %q and %+v from the project's lockfile", check.Refusals, check.Needs, refusal, need)
+	}
+	assertQueueRefuses(t, svc, p.ID, id, req, refusal)
+	assertQueueRefuses(t, svc, p.ID, id, req, "left-pad 1.3.1 has Install script, and needs a reason")
+}
