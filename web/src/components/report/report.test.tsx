@@ -706,6 +706,14 @@ describe("signals in the report", () => {
     expect(within(pin).getByText("“Held to the earlier publisher's last version.”")).toBeInTheDocument()
   })
 
+  it("shows a pin an archive signs with no signal", () => {
+    render(<Report report={withSignals({ pins: [{ name: "ws", from: "8.18.3", to: "8.18.2", reason: "Held to the earlier publisher's last version." }] })} />)
+    expect(text(signalsFigure())).toBe("0")
+    const block = screen.getByRole("region", { name: "1 pin" })
+    expect(text(block.querySelector("[data-pin-row]"))).toContain("ws pinned to 8.18.2; the resolve would have taken 8.18.3")
+    expect(within(block).getByText("“Held to the earlier publisher's last version.”")).toBeInTheDocument()
+  })
+
   it("renders a signal fact as text", () => {
     const hostile: Signalled = { ...AXIOS, signals: [{ ...AXIOS.signals[0], facts: { ...AXIOS.signals[0].facts, publisher: "<img src=x onerror=alert(1)>" } }], reason: "<b>bold</b>" }
     render(<Report report={withSignals({ signals: [hostile] })} />)
