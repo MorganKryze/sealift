@@ -147,6 +147,22 @@ The other four inform:
 | `publisher-changed` | A different npm account published it |
 | `major-jump` | It leaves the current line: `leaves major version 4`, `leaves 0.18.x` |
 
+## Supply-chain signals
+
+A supply-chain signal is a fact about a package entering the project that says who published it or what it runs, whatever its CVEs. The analysis reads them once, for every package the archive would ship that the last sealed crossing did not hold at that version.
+
+| Signal | Meaning | Source |
+| --- | --- | --- |
+| `new-publisher` | An account that published no earlier version published this one. On pip, an account gained a role on the project | The registry's packument, or the index's project roles |
+| `provenance-gone` | The earlier version carried a provenance attestation; this one carries none | The registry's attestation address |
+| `look-alike` | Its name is close to a popular package's name | A popular-names list, dated by its version |
+| `new-package` | Its first version is less than 30 days old, or it has fewer than 3 versions, by default; `review.newPackage` in the policy sets both | The registry or index |
+| `install-script` | It runs an install script the earlier version did not | The registry's packument |
+
+A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. Keep, offered on a direct dependency, holds the version the project already has, as Leave out does, and asks no reason.
+
+A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
+
 ## The minimum release age
 
 A new release gets 14 days before sealift proposes it. The wait gives the package's users and the registry time to find a bad or compromised publish, and to pull or deprecate it. The same wait applies to the uv release sealift installs at start. Trivy is pinned in sealift's binary instead, by version and sha256.
