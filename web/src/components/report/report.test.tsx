@@ -698,6 +698,17 @@ describe("signals in the report", () => {
     expect(within(rows[0]).getByText(`“${FLOATING.reason}”`)).toBeInTheDocument()
   })
 
+  it("keeps the signed order where it differs from the names' order", () => {
+    render(<Report report={withSignals({ signals: [AXIOS, FLOATING] })} />)
+    const rows = document.querySelectorAll("[data-signal-row] [data-signal-name]")
+    expect([...rows].map((n) => n.textContent)).toEqual(["axios", "@floating-ui/dom"])
+  })
+
+  it("counts only the signalled packages that carry a reason in the heading", () => {
+    render(<Report report={withSignals({ signals: [FLOATING, { ...AXIOS, reason: "" }] })} />)
+    expect(screen.getByRole("region", { name: "3 signals in 2 packages, carried with 1 reason" })).toBeInTheDocument()
+  })
+
   it("opens the evidence in place", () => {
     render(<Report report={withSignals({ signals: [FLOATING, AXIOS] })} />)
     const evidence = screen.getByRole("button", { name: "Evidence for @floating-ui/dom" })
@@ -708,6 +719,8 @@ describe("signals in the report", () => {
     const row = evidence.closest("[data-signal-row]") as HTMLElement
     expect(within(row).getByText("1.0.0 to 1.4.0")).toBeInTheDocument()
     expect(within(row).getByText("34 versions")).toBeInTheDocument()
+    const newest = within(row).getByText("1.5.0 to 1.7.3")
+    expect(newest.compareDocumentPosition(within(row).getByText("1.0.0 to 1.4.0")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(row).getByText("github.com/floating-ui/floating-ui · .github/workflows/release.yml")).toBeInTheDocument()
     expect(within(row).getByText("b".repeat(64))).toBeInTheDocument()
   })
