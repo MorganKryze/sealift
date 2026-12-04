@@ -317,6 +317,29 @@ func TestPipRankingFailsWhenTheNewerVersionsScanFails(t *testing.T) {
 	}
 }
 
+func TestPipRankingReadsACandidatesCVEsUnderTheVersionUvResolved(t *testing.T) {
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "certifi", Version: "2024.02.02", Tag: "py3-none-any", Uploaded: released})
+	})
+	// uv reports the version as PEP 440 spells it, not as the file name does.
+	inner := uv.setOf
+	uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+		set := inner(in)
+		for i := range set {
+			if set[i].Version == "2024.02.02" {
+				set[i].Version = "2024.2.2"
+			}
+		}
+		return set
+	}
+	trivy := a.Trivy.(*sbomTrivy)
+	trivy.rows = append(trivy.rows, [5]string{"certifi", "2024.2.2", "CVE-2024-39689", "LOW", "2024.7.4"})
+	c := candidateOf(t, rankedRun(t, a, st)["certifi"], "2024.02.02")
+	if !c.Analysed || len(c.Fixes) != 0 {
+		t.Errorf("2024.02.02 = %+v, want analysed and fixing nothing, since it still has CVE-2024-39689", c)
+	}
+}
+
 func TestPipRankingLeavesALocalVersionOut(t *testing.T) {
 	a, st, _ := rankScenario(t, func(ix *piptest.Index) {
 		ix.Add(piptest.Dist{Name: "requests", Version: "2.32.6+local", Tag: "py3-none-any", Uploaded: released})

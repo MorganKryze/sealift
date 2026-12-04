@@ -393,8 +393,16 @@ func (r *pipRun) rank(pins []PipPin, tries []pipTry, index rank.Index) {
 		}
 		c := &pins[t.pin].Candidates[t.cand]
 		c.Analysed, c.Vector = true, &v
-		own := index.Set([]string{pins[t.pin].Name + "@" + c.Version})
-		for _, f := range r.findingsOfPin(pins[t.pin].Name, pins[t.pin].Version) {
+		// The scan keys the package by the version uv resolved, which can
+		// be spelled otherwise than the index's file name (2019.2.3 for
+		// 2019.02.03). With no such entry, no fix is claimed.
+		name := pins[t.pin].Name
+		i := slices.IndexFunc(t.set, func(p runner.Resolved) bool { return pip.Normalize(p.Name) == name })
+		if i < 0 {
+			continue
+		}
+		own := index.Set([]string{name + "@" + t.set[i].Version})
+		for _, f := range r.findingsOfPin(name, pins[t.pin].Version) {
 			if _, left := own[f.ID]; !left {
 				c.Fixes = append(c.Fixes, f.ID)
 			}
