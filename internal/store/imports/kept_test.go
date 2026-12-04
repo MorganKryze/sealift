@@ -555,6 +555,25 @@ func TestKeepsAReviewsSignalsAndPinsOncePerImport(t *testing.T) {
 	}
 }
 
+func TestKeepsAReviewCheckedWithNoSignalAndNoPinAsChecked(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	r := signalsReview()
+	r.Signals, r.Pins = nil, nil
+	if err := s.Keep("alice", imp.ID, 1, r, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept := readKept(t, s, imp)
+	if !kept.SignalsChecked {
+		t.Error("a review checked with nothing found is kept as sealed before signals")
+	}
+	for _, c := range kept.Carried {
+		if c.Kind == "signal" || c.Kind == "pin" {
+			t.Errorf("carried %+v from a review with no signal and no pin", c)
+		}
+	}
+}
+
 func TestCountsEachSignalledPackageAmongTheCarriedItemsInsideTheRowsBound(t *testing.T) {
 	r := signalsReview()
 	r.Left = nil
