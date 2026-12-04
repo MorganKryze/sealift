@@ -566,3 +566,41 @@ func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
 		}
 	})
 }
+
+func TestPipRankingKeepsNoHashesForABlockedCandidate(t *testing.T) {
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "requests", Version: "2.31.1", Tag: "py3-none-any", Uploaded: released})
+	})
+	errOf := uv.errOf
+	uv.errOf = func(in runner.CompileInput) error {
+		if name, version, ok := aloneOf(in); ok && name == "requests" && version == "2.32.3" {
+			return errors.New("No solution found when resolving dependencies")
+		}
+		return errOf(in)
+	}
+	requests := rankedRun(t, a, st)["requests"]
+	if c := candidateOf(t, requests, "2.32.3"); !slices.Contains(c.Blocks, blockUnresolvable) {
+		t.Fatalf("2.32.3 = %+v, want it unresolvable", c)
+	}
+	for _, c := range requests.Candidates {
+		if blocked := len(c.Blocks) > 0; blocked != (len(c.Hashes) == 0) || blocked && c.Missing != 0 {
+			t.Errorf("%s blocks %v keeps hashes %v and %d missing, want hashes for an open candidate only", c.Version, c.Blocks, c.Hashes, c.Missing)
+		}
+	}
+}
+
+func TestPipRankingBoundsWhatItStores(t *testing.T) {
+	old := time.Now().AddDate(0, -6, 0).UTC().Format(time.RFC3339)
+	t.Run("keeps no hashes past 200,000 per analysis and counts the files missing", func(t *testing.T) {
+		r := pageRun(t, pageFile("requests-2.32.3-py3-none-any.whl", strings.Repeat("ab", 32), old, false),
+			pageFile("requests-2.32.3.tar.gz", strings.Repeat("cd", 32), old, false),
+			pageFile("requests-2.32.4-py3-none-any.whl", strings.Repeat("ef", 32), old, false))
+		r.hashesKept = maxStoredHashes - 1
+		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
+		r.listCandidates(&p)
+		if len(p.Candidates) != 2 || len(p.Candidates[0].Hashes) != 1 || p.Candidates[0].Missing != 0 ||
+			p.Candidates[1].Hashes != nil || p.Candidates[1].Missing != 2 || r.hashesKept != maxStoredHashes {
+			t.Errorf("candidates = %+v, %d hashes kept; want 2.32.4 with its hash and 2.32.3 with none and two files missing", p.Candidates, r.hashesKept)
+		}
+	})
+}

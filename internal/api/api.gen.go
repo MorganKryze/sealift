@@ -1069,7 +1069,7 @@ type PipCandidate struct {
 	// Fixes The pin's own CVE ids it fixes; absent when none.
 	Fixes *[]string `json:"fixes,omitempty"`
 
-	// Hashes The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise and past 300 files.
+	// Hashes The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise, when it is blocked, past 300 files, and once the analysis holds 200,000 hashes, its files then counted in missingHashes.
 	Hashes *[]string `json:"hashes,omitempty"`
 
 	// Key True for a key version, analysed first; absent otherwise.

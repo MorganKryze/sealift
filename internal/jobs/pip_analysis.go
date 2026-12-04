@@ -191,6 +191,7 @@ type pipRun struct {
 	before     Set                 // the set an add starts from; empty for an update
 	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
 	result     *PipResult          // what scan built and read-signals completes, written last
+	hashesKept int                 // sha256 values the ranking stores, up to maxStoredHashes
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }

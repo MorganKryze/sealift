@@ -156,12 +156,17 @@ func (r *pipRun) listCandidates(p *PipPin) {
 		r.result.Warnings = append(r.result.Warnings, causeText(r.root, msg))
 		return
 	}
-	platform := platformOfPip(r.a.Project.PipTarget)
-	cut := r.releaseCut()
+	var newer []pip.Release
 	for _, rel := range releases {
 		if pip.CompareVersions(rel.Version, p.Version) <= 0 || pip.PreRelease(rel.Version) || !pip.IsExactVersion(rel.Version) {
 			continue
 		}
+		newer = append(newer, rel)
+	}
+	slices.SortStableFunc(newer, func(a, b pip.Release) int { return pip.CompareVersions(b.Version, a.Version) })
+	platform := platformOfPip(r.a.Project.PipTarget)
+	cut := r.releaseCut()
+	for _, rel := range newer {
 		c := PipCandidate{Version: rel.Version}
 		w, kind := pip.ChooseWheel(rel.Files, platform)
 		switch {
@@ -181,12 +186,25 @@ func (r *pipRun) listCandidates(p *PipPin) {
 		if kind != "" && len(rel.Files) > 0 && !slices.ContainsFunc(rel.Files, func(f pip.IndexFile) bool { return !f.Yanked }) {
 			c.Blocks = append([]string{blockYanked}, c.Blocks...)
 		}
-		if p.Hashed {
-			c.Hashes, c.Missing = releaseHashes(rel, cut)
+		// A blocked candidate is never chosen, so its hashes would only
+		// take room in the result.
+		if p.Hashed && len(c.Blocks) == 0 {
+			c.Hashes, c.Missing = r.storedHashes(rel, cut)
 		}
 		p.Candidates = append(p.Candidates, c)
 	}
-	slices.SortFunc(p.Candidates, func(a, b PipCandidate) int { return pip.CompareVersions(b.Version, a.Version) })
+}
+
+// storedHashes returns a release's hashes while the analysis stores fewer
+// than maxStoredHashes; past it, none, with every file counted missing, so
+// the rewrite drops the pin's options and says so.
+func (r *pipRun) storedHashes(rel pip.Release, cut time.Time) ([]string, int) {
+	hashes, missing := releaseHashes(rel, cut)
+	if r.hashesKept+len(hashes) > maxStoredHashes {
+		return nil, len(rel.Files) + rel.LeftOut
+	}
+	r.hashesKept += len(hashes)
+	return hashes, missing
 }
 
 // releasesOf reads a project's releases from the page choose-wheels kept,
@@ -223,6 +241,11 @@ func releaseHashes(rel pip.Release, cut time.Time) ([]string, int) {
 
 // maxPinHashes is the most files of a release whose hashes a pin keeps.
 const maxPinHashes = 300
+
+// maxStoredHashes bounds the sha256 values one analysis stores, about 13 MB
+// of pip-result.json, which the store reads back under 64 MiB: the index
+// is untrusted, and a hashed pin's every newer release keeps its own.
+const maxStoredHashes = 200_000
 
 // resolveCandidates picks the candidates to analyse, key versions first
 // across every pin, then each pin's line newest first, within the bounds,
@@ -308,6 +331,7 @@ func (r *pipRun) resolveCandidates(pins []PipPin) ([]pipTry, error) {
 		r.log(fmt.Sprintf("%s==%s does not resolve on its own: %v", pins[t.pin].Name, t.version, t.err))
 		c := &pins[t.pin].Candidates[t.cand]
 		c.Blocks = append(c.Blocks, blockUnresolvable)
+		c.Hashes, c.Missing = nil, 0
 	}
 	return tries, nil
 }

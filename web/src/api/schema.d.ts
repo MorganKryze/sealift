@@ -1245,7 +1245,7 @@ export interface components {
             vector?: number[];
             /** @description The pin's own CVE ids it fixes; absent when none. */
             fixes?: string[];
-            /** @description The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise and past 300 files. */
+            /** @description The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise, when it is blocked, past 300 files, and once the analysis holds 200,000 hashes, its files then counted in missingHashes. */
             hashes?: string[];
             /** @description Files of the release its hashes leave out: listed without a sha256, yanked, or uploaded inside the minimum release age or at no known time; absent when none. */
             missingHashes?: number;
