@@ -135,6 +135,15 @@ The server takes each name only from the retried analysis's offered record, or f
 
 A done analysis that left dependencies out lists them in `result.without`, in the same shape. The export asks one `missing` reason for each, and asks the registry again before it signs.
 
+A done npm update offers Pin for each hidden package with a signal, in `result.pinOffers`, keyed by `name@version`. An offer holds `version`, the newest version by an account that published the earlier versions, which every range asking for the package accepts and the minimum release age allows; `held`, the version the project held, absent when it held none; `cves`, the held version's CVEs whose fix lies above `version`; or `cause`, why no version fits. `pinOffers` is absent when there is no offer, and from an analysis written before sealift could pin. The client may queue the project again with pins in place of `without`:
+
+```
+POST /api/projects/{projectId}/analyses?retry={analysisId}
+{"pins":[{"name":"xlsx","version":"0.20.2","reason":"Held to the version before the new publisher."}]}
+```
+
+The server takes each pin only as the retried analysis offers it, and keeps the pins the retried analysis held, at most 20 together. A pin's `reason` follows the reason rule of the export below. The server answers 400 with the cause for a body that names both `without` and `pins`, a body without `retry`, a pip project, a retried add, a name the project names itself, a direct dependency, a name pinned twice, a name or version npm refuses, a version the retried analysis does not offer, more than 20 pins, or files that changed since the retried analysis; and 409 while one of the project's jobs is queued or running. Every resolve of the new analysis holds each pin, and the analysis fails when a lockfile holds another version, or when a pin no longer holds for its trees, with `start an update`. A done analysis lists its pins in `result.pins`: `name`, `from`, the version the offering analysis resolved, `to`, the version held, `path` and `reason`, sorted by name, absent when it pinned none. The export asks one `pin` reason for each pin, whatever the selection, and signs it in the review's `pins`.
+
 An add's analysis carries `add`, what it takes: `alone`, true with no project before it, `packages` and `moves`, the project's dependencies moved to a peer version. Once done, its `result.add` holds `packages`, each one the add brings with its `cves`, `published`, `publisher` and `via` for a hidden one; `peers`, each conflict no accepted release resolves, with `dependency`, `peer`, `range`, `projectVersion`, and `accepting`, the newest release that accepts the project's version, when one does; and `unchanged`, the count of packages it leaves as they were. An update has neither field.
 
 A lookup answers `state` (`found`, `unknown`, `too-new`, `malformed`, `not-available` or `refused`), `version`, `accepted`, `majors`, `published`, `publisher`, `licence` and, once pnpm or uv and the CVE database are ready, `tree`: the `total` it pulls in, its `cves`, the `hidden` packages the project does not hold, the `missing` peers and the `peers` in conflict, and the `cveDatabase` date.
@@ -157,6 +166,7 @@ A pip analysis runs these steps:
 | `resolve` | Resolves every file together with uv, at the target's exact Python version and platform, with `--no-build`, and writes `project/requirements.lock`. The files' pins keep their versions; every other package is held to the minimum release age. |
 | `choose-wheels` | Records, for every package of the set, the wheel the target's installer prefers, with the index's sha256 and upload time. A package with none stays in the set without a wheel and joins `blocking`. It reads index pages only and downloads no file. For a package no file pins, it chooses among the files uploaded before the minimum release age, as uv does. A wheel added later to an older release, or a file with no upload date, is never recorded. |
 | `scan` | Scans the set and each version the previous crossing held for known CVEs, in one Trivy run. |
+| `read-signals` | Reads the supply-chain signals of each package with a wheel that the previous crossing did not hold at that version, and asks OSV about every package of the set. A page or OSV that does not answer stops the step with the cause. |
 
 A done pip analysis carries `pipResult` in place of `result`, and `uvVersion` in place of `pnpmVersion`:
 
@@ -258,12 +268,14 @@ The server checks the reasons after the selection, whatever the client sends. A 
 | `xlsx 0.20.3 is not on registry.npmjs.org and needs a reason` | The analysis left the dependency out and no `missing` reason names it |
 | `left-pad 1.3.1 has Install script, and needs a reason` | The archive ships a package with a signal and no `signal` reason names it. A package kept at the version the project already ships asks nothing. |
 | `2 packages of @corp with New publisher mallory need one reason` | Two or more packages of one npm scope whose only signal is New publisher, naming one account, form a group; one reason names them all. A package with another signal asks on its own. |
+| `xlsx held at 0.20.2 in place of 0.20.3 needs a reason` | The analysis pinned a hidden dependency and no `pin` reason names it |
+| `reason 2 (pin) names 2 dependencies, and a pin reason covers one` | A `pin` reason names more than one dependency |
 | `OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it` | The archive ships a version OSV lists as malicious. No reason and no policy key lifts it. When the project's own tree ships and holds it, the cause reads `, and the project's own tree holds it: replace package.json and analyse again`; a pip export reads `change its pin and analyse again`. |
 | `the analysis kept 10000 of 10042 signalled packages, and no reason can cover the rest: split the project and analyse each part` | The analysis counted signalled packages past the ones it keeps. A reason cannot name a package the analysis did not keep, so the export is refused whatever it selects. |
 | `reason 3 (signal) covers nothing the selection ships` | The reason's `name@version` set matches no need |
 | `reason 2 (signal) repeats the reason for left-pad 1.3.1` | An earlier reason covers the same need |
 | `reason 5 (signal) names no package` | The reason's `dependencies` is empty |
-| `reason 1 has an unknown kind` | `kind` is none of `major-jump`, `cve-without-fix`, `peer-mismatch`, `missing` and `signal` |
+| `reason 1 has an unknown kind` | `kind` is none of `major-jump`, `cve-without-fix`, `peer-mismatch`, `missing`, `signal` and `pin` |
 
 <!-- illustrative -->
 ```json

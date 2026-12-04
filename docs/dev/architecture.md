@@ -52,7 +52,7 @@ A job cancelled while still queued never runs. `Service` finalizes its directory
 
 ## The analysis
 
-`internal/jobs/analysis.go` runs nine steps. Each has an id, which the events and `status.json` carry, and a label in the interface.
+`internal/jobs/analysis.go` runs ten steps. Each has an id, which the events and `status.json` carry, and a label in the interface.
 
 | # | Id | Label | What it does |
 | --- | --- | --- | --- |
@@ -63,8 +63,9 @@ A job cancelled while still queued never runs. `Service` finalizes its directory
 | 5 | `list-candidates` | List newer versions | Registry metadata, `npm.NewerStable`, `rank.KeyVersions` |
 | 6 | `resolve-candidates` | Resolve candidate versions | Each candidate in isolation, key versions first, `resolveParallelism` at a time |
 | 7 | `scan-candidates` | Scan candidate versions | Trivy on every candidate resolution |
-| 8 | `rank` | Rank and propose | `rank.Signals`, `rank.Best` per dependency |
-| 9 | `check-combined` | Check the combined install | Resolves the project with every proposal at once; a conflict is a warning, not a failure |
+| 8 | `read-signals` | Read supply-chain signals | The registry's facts for each entering package, OSV for every package a tree holds |
+| 9 | `rank` | Rank and propose | `rank.Signals`, `rank.Best` per dependency |
+| 10 | `check-combined` | Check the combined install | Resolves the project with every proposal at once; a conflict is a warning, not a failure |
 
 Step 6 dominates the time. A candidate resolution is a small project holding only that dependency at that version, plus the project's own version of each peer dependency it declares (`buildProbeManifest` in `analysis_helpers.go`). A candidate that fails to resolve gets the `does-not-resolve` signal; the job goes on.
 
