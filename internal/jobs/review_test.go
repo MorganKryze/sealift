@@ -1975,3 +1975,19 @@ func TestReviewOfSignsTheSignalsCheck(t *testing.T) {
 		t.Errorf("an analysis with no signalled package signs %+v", review.Signals)
 	}
 }
+
+func TestCheckReasonsAsksOneReasonEachForScopedPackagesWithNoPublisherRead(t *testing.T) {
+	r := fixableResult()
+	r.Signals = []Signalled{
+		signalledAt("@corp/a", "1.0.0", "", NewPublisher),
+		signalledAt("@corp/b", "2.0.0", "", NewPublisher),
+	}
+	c := checkOf(r, shipping(map[string][]string{"express": {"4.20.0"}}, []string{"@corp/a@1.0.0", "@corp/b@2.0.0"}), askReasons())
+	want := []ReasonNeed{
+		{Kind: SignalReason, Dependencies: []string{"@corp/a@1.0.0"}, Version: "1.0.0"},
+		{Kind: SignalReason, Dependencies: []string{"@corp/b@2.0.0"}, Version: "2.0.0"},
+	}
+	if got := signalNeeds(c); !reflect.DeepEqual(got, want) {
+		t.Errorf("needs = %+v, want one each: an account not read names no group", got)
+	}
+}
