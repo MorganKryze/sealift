@@ -117,7 +117,12 @@ function Facts({ item, terms, path }: { item: Item; terms: TermId[]; path?: stri
     <div className="grid gap-1.5 px-3 pb-2.5 text-[13px]">
       <SignalFacts signals={item.signals} terms={terms} />
       {shown && shown.words ? <VersionStrip dates={shown.dates} published={shown.published} words={shown.words} /> : null}
-      {path && path.length > 0 ? <p className="text-xs text-muted [overflow-wrap:anywhere]">{`Pulled in by ${path.join(" › ")}`}</p> : null}
+      {path && path.length > 0 ? (
+        // The strip's grid, so the path lines up with the words beside the strip.
+        <div className="grid grid-cols-[minmax(9rem,max-content)_minmax(0,1fr)] gap-x-4 max-sm:grid-cols-1">
+          <p className="col-start-2 text-xs text-muted [overflow-wrap:anywhere] max-sm:col-start-1">{`Pulled in by ${path.join(" › ")}`}</p>
+        </div>
+      ) : null}
     </div>
   )
 }
