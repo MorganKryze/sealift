@@ -47,6 +47,23 @@ func TestCheckReasonRefuses(t *testing.T) {
 	}
 }
 
+func TestCheckSourceProjectFollowsTheImportsRule(t *testing.T) {
+	for name, want := range map[string]string{
+		"shop":                            "",
+		strings.Repeat("é", 100):          "",
+		"owned" + strings.Repeat("a", 96): "the project is longer than 100 characters",
+		"owned\tfront":                    "the project holds a control, line-separating, bidirectional or format character",
+	} {
+		got := ""
+		if err := CheckSourceProject(name); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("CheckSourceProject(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestCheckReasonAcceptsFrenchSpaces(t *testing.T) {
 	for _, text := range []string{
 		"Mise à jour\u00a0: rien ne casse",

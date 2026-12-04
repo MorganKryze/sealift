@@ -2016,6 +2016,37 @@ func TestReviewOfSignsAnEarlierRunWithNoDates(t *testing.T) {
 	}
 }
 
+// The store bounds no project name, so a source signs the name only when
+// the import reads it.
+func TestReviewOfSignsASourceWithoutAProjectNameTheImportRefuses(t *testing.T) {
+	r := fixableResult()
+	long := signalledAt("expres", "1.0.0", "", LookAlike)
+	long.Signals[0].Source = Source{Kind: "project", Project: strings.Repeat("a", 101)}
+	tab := signalledAt("qs", "6.14.0", "", NewPublisher)
+	tab.Signals[0].Source = Source{Kind: "project", Project: "shop\tfront", Crossing: "2026-11-20"}
+	kept := signalledAt("left-pad", "1.3.1", "", LookAlike)
+	kept.Signals[0].Source = Source{Kind: "project", Project: "shop"}
+	r.Signals = []Signalled{long, tab, kept}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "expres@1.0.0", "qs@6.14.0", "left-pad@1.3.1"},
+		signalReason("Our own fork.", "expres@1.0.0"), signalReason("The team changed.", "qs@6.14.0"), signalReason("A name we hold.", "left-pad@1.3.1"))
+	review := ReviewOf(r, req, nil)
+	got := map[string]archive.ReviewSource{}
+	for _, s := range review.Signals {
+		got[s.Name] = s.Signals[0].Source
+	}
+	want := map[string]archive.ReviewSource{
+		"expres":   {Kind: "project"},
+		"qs":       {Kind: "project", Crossing: "2026-11-20"},
+		"left-pad": {Kind: "project", Project: "shop"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sources = %+v, want %+v", got, want)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}
+
 func TestCheckReasonsAsksOneReasonEachForScopedPackagesWithNoPublisherRead(t *testing.T) {
 	r := fixableResult()
 	r.Signals = []Signalled{

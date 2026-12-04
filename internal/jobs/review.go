@@ -946,6 +946,12 @@ func signedSignals(signals []PackageSignal) []archive.ReviewSignal {
 	out := make([]archive.ReviewSignal, len(sorted))
 	for i, s := range sorted {
 		src := s.Source
+		// The store bounds no project name, and the import keeps out a
+		// review whose source names one past its rule: such a name is
+		// left out, as the import drops the review's own project.
+		if archive.CheckSourceProject(src.Project) != nil {
+			src.Project = ""
+		}
 		out[i] = archive.ReviewSignal{
 			Kind: string(s.Kind), Seen: s.Seen,
 			Source: archive.ReviewSource{Kind: src.Kind, Host: src.Host, List: src.List, Project: src.Project, Crossing: src.Crossing},

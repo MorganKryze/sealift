@@ -193,6 +193,16 @@ func CheckReason(text string) error {
 	return nil
 }
 
+// CheckSourceProject is the rule a signal source's project name follows
+// at import: at most 214 bytes and 100 characters, printable characters
+// only. The error repeats none of the name.
+func CheckSourceProject(name string) error {
+	if rule := textRule("the project", name, maxProjectBytes, maxProjectRunes); rule != "" {
+		return errors.New(rule)
+	}
+	return nil
+}
+
 // CheckReview reads r as the import of ecosystem e reads a signed review, so
 // a writer can tell before it signs whether the import will keep it out. The
 // error names the field and repeats no value.
