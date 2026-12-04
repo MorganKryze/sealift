@@ -8,6 +8,8 @@ import (
 
 // Order is how an ecosystem compares versions and measures a move between
 // two of them, so that npm and pip rank candidates with one algorithm.
+// An Order reads its line from Jump, except SemVer, which reads it from
+// npm's caret range.
 type Order struct {
 	// Compare orders two versions: -1, 0 or 1.
 	Compare func(a, b string) int

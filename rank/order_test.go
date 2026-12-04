@@ -159,6 +159,23 @@ func TestOrderKeyVersions(t *testing.T) {
 			t.Errorf("KeyVersions = %v, want %v", got, want)
 		}
 	})
+	for _, tc := range []struct {
+		name         string
+		current      string
+		newer, fixed []string
+		want         []string
+	}{
+		{"skips a fixed string that is not a version", "1.8", []string{"1.9", "1.10", "2.0.0"}, []string{"not a version"}, []string{"1.10", "2.0.0"}},
+		{"skips a newer string that is not a version", "1.8", []string{"not a version", "1.9", "1.10"}, []string{"1.0"}, []string{"1.9", "1.10"}},
+		{"keeps a same-minor latest once", "4.21.2", []string{"4.21.3", "5.0.0"}, nil, []string{"4.21.3", "5.0.0"}},
+		{"leaves the line from 100.1 to 101.0", "100.1", []string{"100.2", "101.0"}, nil, []string{"100.2", "101.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pep440.KeyVersions(tc.current, tc.newer, tc.fixed); !slices.Equal(got, tc.want) {
+				t.Errorf("KeyVersions(%q, %v, %v) = %v, want %v", tc.current, tc.newer, tc.fixed, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestSemVerOrder(t *testing.T) {
