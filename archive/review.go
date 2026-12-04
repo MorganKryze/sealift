@@ -984,6 +984,9 @@ func facts(at string, f ReviewFacts) string {
 
 func runRule(at string, r ReviewRun) string {
 	switch {
+	case r.FirstDate == "" && r.LastDate == "":
+		// A version the project held that the registry does not date is
+		// a run of its own with no dates.
 	case !isDay(r.FirstDate):
 		return at + ".firstDate is not a UTC day"
 	case !isDay(r.LastDate):

@@ -1995,6 +1995,27 @@ func TestReviewOfSignsAPackageWithEverySignalAtOnce(t *testing.T) {
 	}
 }
 
+// A held version the registry does not date is an earlier run with no
+// dates.
+func TestReviewOfSignsAnEarlierRunWithNoDates(t *testing.T) {
+	r := fixableResult()
+	s := signalledAt("qs", "6.14.0", "mallory", NewPublisher)
+	s.Signals[0].Facts.Earlier = []Run{
+		{From: "6.0.0", To: "6.13.0", Count: 12, FirstDate: "2021-03-07", LastDate: "2026-11-01", Publisher: "ljharb"},
+		{From: "6.13.1", To: "6.13.1", Count: 1, Publisher: "ljharb"},
+	}
+	s.Signals[0].Facts.EarlierCount = 2
+	r.Signals = []Signalled{s}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "qs@6.14.0"}, signalReason("The maintainer moved the package.", "qs@6.14.0"))
+	review := ReviewOf(r, req, nil)
+	if len(review.Signals) != 1 || len(review.Signals[0].Signals[0].Facts.Earlier) != 2 {
+		t.Fatalf("review.signals = %+v, want qs with its two runs", review.Signals)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}
+
 func TestCheckReasonsAsksOneReasonEachForScopedPackagesWithNoPublisherRead(t *testing.T) {
 	r := fixableResult()
 	r.Signals = []Signalled{
