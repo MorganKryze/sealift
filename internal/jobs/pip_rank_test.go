@@ -2,10 +2,14 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,16 +84,70 @@ func rankScenario(t *testing.T, extra func(ix *piptest.Index)) (*PipAnalysis, *s
 	if extra != nil {
 		extra(ix)
 	}
-	a.Trivy = &cannedTrivy{report: pipTrivyReport(
-		[5]string{"requests", "2.31.0", "CVE-2024-35195", "MEDIUM", "2.32.0"},
-		[5]string{"urllib3", "1.26.18", "CVE-2024-37891", "MEDIUM", "1.26.19, 2.2.2"},
-		[5]string{"urllib3", "1.26.19", "CVE-2025-50181", "LOW", "2.5.0"},
-		[5]string{"certifi", "2023.7.22", "CVE-2024-39689", "LOW", "2024.7.4"},
-		[5]string{"django", "4.2.8", "CVE-2024-24680", "HIGH", "4.2.10"},
-		[5]string{"django", "4.2.9", "CVE-2024-24680", "HIGH", "4.2.10"},
-	)}
+	a.Trivy = &sbomTrivy{rows: [][5]string{
+		{"requests", "2.31.0", "CVE-2024-35195", "MEDIUM", "2.32.0"},
+		{"urllib3", "1.26.18", "CVE-2024-37891", "MEDIUM", "1.26.19, 2.2.2"},
+		{"urllib3", "1.26.19", "CVE-2025-50181", "LOW", "2.5.0"},
+		{"certifi", "2023.7.22", "CVE-2024-39689", "LOW", "2024.7.4"},
+		{"django", "4.2.8", "CVE-2024-24680", "HIGH", "4.2.10"},
+		{"django", "4.2.9", "CVE-2024-24680", "HIGH", "4.2.10"},
+	}}
 	return a, st, uv
 }
+
+// sbomTrivy answers each scan with the rows whose package and version the
+// SBOM holds, records what each report scanned, and fails the scan whose
+// report file is named failOn.
+type sbomTrivy struct {
+	rows    [][5]string
+	failOn  string
+	mu      sync.Mutex
+	scanned map[string][]string // report file name to name@version
+}
+
+func (s *sbomTrivy) ScanSBOM(_ context.Context, sbomPath, outPath string) (string, error) {
+	data, err := os.ReadFile(sbomPath)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Components []struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", err
+	}
+	held := map[string]bool{}
+	var names []string
+	for _, c := range doc.Components {
+		held[pip.Normalize(c.Name)+"@"+c.Version] = true
+		names = append(names, pip.Normalize(c.Name)+"@"+c.Version)
+	}
+	s.mu.Lock()
+	if s.scanned == nil {
+		s.scanned = map[string][]string{}
+	}
+	s.scanned[filepath.Base(outPath)] = names
+	s.mu.Unlock()
+	if filepath.Base(outPath) == s.failOn {
+		return "FATAL scan failed", errors.New("exit status 1")
+	}
+	var rows [][5]string
+	for _, r := range s.rows {
+		if held[pip.Normalize(r[0])+"@"+r[1]] {
+			rows = append(rows, r)
+		}
+	}
+	return "", os.WriteFile(outPath, []byte(pipTrivyReport(rows...)), 0o664)
+}
+
+func (s *sbomTrivy) ConvertToCycloneDX(context.Context, string, string) (string, error) {
+	return "", errors.New("sbomTrivy: ConvertToCycloneDX is not used by the analysis")
+}
+
+func (s *sbomTrivy) UpdateDB(context.Context) (string, error) { return "", nil }
 
 func rankedRun(t *testing.T, a *PipAnalysis, st *store.Store) map[string]PipPin {
 	t.Helper()
@@ -223,6 +281,40 @@ func TestPipRanking(t *testing.T) {
 			t.Error("no candidate was resolved alone")
 		}
 	})
+}
+
+func TestPipRankingScansEachCandidateItself(t *testing.T) {
+	a, st, _ := rankScenario(t, nil)
+	django := rankedRun(t, a, st)["django"]
+	scanned := a.Trivy.(*sbomTrivy).scanned
+	if key, rest := scanned["candidates.trivy.key.json"], scanned["candidates.trivy.rest.json"]; !slices.Contains(key, "django@4.2.10") ||
+		slices.Contains(key, "django@4.2.9") || !slices.Contains(rest, "django@4.2.9") || slices.Contains(rest, "django@4.2.10") {
+		t.Errorf("key scan %v, rest scan %v; want 4.2.10 in the first and 4.2.9 in the second", key, rest)
+	}
+	sum := func(v string) int {
+		n := 0
+		if c := candidateOf(t, django, v); c.Vector != nil {
+			for _, k := range c.Vector {
+				n += k
+			}
+		}
+		return n
+	}
+	if sum("4.2.9") != 1 || sum("4.2.10") != 0 {
+		t.Errorf("4.2.9 counts %d, 4.2.10 counts %d; want the one CVE 4.2.9 still has and none for 4.2.10", sum("4.2.9"), sum("4.2.10"))
+	}
+}
+
+func TestPipRankingFailsWhenTheNewerVersionsScanFails(t *testing.T) {
+	for _, report := range []string{"candidates.trivy.key.json", "candidates.trivy.rest.json"} {
+		t.Run(report, func(t *testing.T) {
+			a, _, _ := rankScenario(t, nil)
+			a.Trivy.(*sbomTrivy).failOn = report
+			if err := a.Run(context.Background(), func(Event) {}); err == nil || !strings.Contains(err.Error(), "scan the newer versions") {
+				t.Errorf("Run = %v, want the analysis failed on the newer versions' scan", err)
+			}
+		})
+	}
 }
 
 func TestPipRankingLeavesALocalVersionOut(t *testing.T) {
