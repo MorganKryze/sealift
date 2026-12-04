@@ -352,3 +352,31 @@ func TestPipRankingWarnsWhenAPinsReleasesCannotBeListed(t *testing.T) {
 		t.Errorf("candidates %v, warnings %q, want none and one warning naming requests", p.Candidates, r.result.Warnings)
 	}
 }
+
+func TestPipRankingWarnsWhenAPinnedVersionDoesNotResolveAlone(t *testing.T) {
+	a, st, uv := rankScenario(t, nil)
+	inner := uv.errOf
+	uv.errOf = func(in runner.CompileInput) error {
+		if name, version, ok := aloneOf(in); ok && name == "django" && version == "4.2.8" {
+			return errors.New("No solution found when resolving dependencies")
+		}
+		return inner(in)
+	}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res, _ := readPipResult(t, st, a)
+	i := slices.IndexFunc(res.Pins, func(p PipPin) bool { return p.Name == "django" })
+	if i < 0 {
+		t.Fatalf("django is not ranked: %+v", res.Pins)
+	}
+	django := res.Pins[i]
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "django==4.2.8 does not resolve on its own, so no newer version is proposed: ")
+	}) {
+		t.Errorf("warnings = %q, want one naming django==4.2.8", res.Warnings)
+	}
+	if django.Proposed != "" || django.Jump != "5.1.4" || !candidateOf(t, django, "4.2.10").Analysed {
+		t.Errorf("django proposed %q, jump %q, 4.2.10 %+v; want no proposal, the jump named and the candidates kept", django.Proposed, django.Jump, candidateOf(t, django, "4.2.10"))
+	}
+}

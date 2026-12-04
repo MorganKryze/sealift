@@ -294,7 +294,13 @@ func (r *pipRun) resolveCandidates(pins []PipPin) ([]pipTry, error) {
 		return nil, err
 	}
 	for _, t := range tries {
-		if t.err == nil || t.cand < 0 {
+		if t.err == nil {
+			continue
+		}
+		if t.cand < 0 {
+			msg := fmt.Sprintf("%s==%s does not resolve on its own, so no newer version is proposed: %v", pins[t.pin].Name, t.version, t.err)
+			r.log(msg)
+			r.result.Warnings = append(r.result.Warnings, causeText(r.root, msg))
 			continue
 		}
 		r.log(fmt.Sprintf("%s==%s does not resolve on its own: %v", pins[t.pin].Name, t.version, t.err))
@@ -375,14 +381,14 @@ func (r *pipRun) rank(pins []PipPin, tries []pipTry, index rank.Index) {
 		}
 		return rank.VectorOf(index.Set(keys))
 	}
-	current := make([]*rank.Vector, len(pins))
+	currents := make([]*rank.Vector, len(pins))
 	for _, t := range tries {
 		if t.err != nil {
 			continue
 		}
 		v := vectorOf(t.set)
 		if t.cand < 0 {
-			current[t.pin] = &v
+			currents[t.pin] = &v
 			continue
 		}
 		c := &pins[t.pin].Candidates[t.cand]
@@ -396,17 +402,21 @@ func (r *pipRun) rank(pins []PipPin, tries []pipTry, index rank.Index) {
 	}
 	for i := range pins {
 		p := &pins[i]
-		if current[i] == nil {
-			continue
-		}
 		var open []rank.Candidate
 		for _, c := range p.Candidates {
 			if c.Analysed && len(c.Blocks) == 0 {
 				open = append(open, rank.Candidate{Version: c.Version, Vector: *c.Vector})
 			}
 		}
-		best, hasBest, jump, hasJump := pipOrder.Propose(p.Version, *current[i], open, r.a.Review.ProposeOtherMajors)
-		if hasBest {
+		// A pinned version that does not resolve alone has no counts to
+		// compare with, and a zero vector would read as no CVE: nothing is
+		// proposed. The jump compares candidates only, so it is still named.
+		var current rank.Vector
+		if currents[i] != nil {
+			current = *currents[i]
+		}
+		best, hasBest, jump, hasJump := pipOrder.Propose(p.Version, current, open, r.a.Review.ProposeOtherMajors)
+		if hasBest && currents[i] != nil {
 			p.Proposed = best.Version
 		}
 		if hasJump {
