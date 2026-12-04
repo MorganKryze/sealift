@@ -173,7 +173,7 @@ The review changes nothing the import must check, so the manifest keeps its `for
 
 An import after 0.8.0 names each field it dropped under rules 4 and 5, `review.project` or `review.cveDatabase`, so it can log the drop without repeating the value.
 
-`archive.CheckReview` reads a whole review through the import's own reader and returns the problem rule 6 would name. A writer that runs it before signing learns at the export that the import would keep the review out.
+`archive.CheckReview` reads a whole review through the import's own reader and returns the problem rule 7 would name. A writer that runs it before signing learns at the export that the import would keep the review out.
 
 A manifest without `review`, as every archive from 0.7.0 or earlier, reads as a review not carried by this archive, and that is no problem. The import of 0.7.0 ignores the whole review, `project` and `cveDatabase` included, and the import of 0.8.0 ignores `cveDatabase` alone. Neither key changes the `formatVersion`, as the manifest's rule 6 in [What `sealift import` checks](#what-sealift-import-checks) allows. Later imports read `project` by rule 4 of the review's list and `cveDatabase` by rule 5, and keep them only once the signature verifies and the signed manifest parses.
 
