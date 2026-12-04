@@ -133,6 +133,37 @@ func TestPipProposal(t *testing.T) {
 		}
 	})
 
+	t.Run("reads each via from the pin's resolution at the version the set holds", func(t *testing.T) {
+		a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+			ix.Add(piptest.Dist{Name: "idna", Version: "3.7", Tag: "py3-none-any", Uploaded: released})
+			ix.Add(piptest.Dist{Name: "chardet", Version: "5.2.0", Tag: "py3-none-any", Uploaded: released})
+		})
+		main := resolved("certifi", "2023.7.22", "chardet", "5.2.0", "django", "4.2.8", "idna", "3.7", "requests", "2.31.0", "urllib3", "1.26.18")
+		uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+			if name, version, ok := aloneOf(in); ok {
+				switch {
+				case name == "requests" && version == "2.31.0":
+					return resolved(name, version, "chardet", "5.2.0")
+				case name == "requests":
+					return resolved(name, version, "idna", "3.7")
+				}
+				return resolved(name, version)
+			}
+			return honoured(main, in)
+		}
+		pins := rankedRun(t, a, st)
+		res, _ := readPipResult(t, st, a)
+		if pins["requests"].Proposed != "2.32.3" {
+			t.Fatalf("requests proposes %q, want 2.32.3", pins["requests"].Proposed)
+		}
+		if got := proposedPackage(t, res, "idna").Via; !slices.Equal(got, []string{"requests"}) {
+			t.Errorf("idna via %v, want requests, whose resolution at 2.32.3 holds it", got)
+		}
+		if got := proposedPackage(t, res, "chardet").Via; got != nil {
+			t.Errorf("chardet via %v, want none: only requests 2.31.0, the pinned version, holds it", got)
+		}
+	})
+
 	t.Run("takes back the proposal uv names and records the conflict", func(t *testing.T) {
 		a, st, uv := rankScenario(t, nil)
 		alone := uv.errOf
