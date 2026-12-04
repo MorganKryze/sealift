@@ -106,6 +106,7 @@ type sbomTrivy struct {
 	failOn  string
 	mu      sync.Mutex
 	scanned map[string][]string // report file name to name@version
+	sizes   map[string]int      // report file name to the bytes written
 }
 
 func (s *sbomTrivy) ScanSBOM(_ context.Context, sbomPath, outPath string) (string, error) {
@@ -143,7 +144,14 @@ func (s *sbomTrivy) ScanSBOM(_ context.Context, sbomPath, outPath string) (strin
 			rows = append(rows, r)
 		}
 	}
-	return "", os.WriteFile(outPath, []byte(pipTrivyReport(rows...)), 0o664)
+	report := pipTrivyReport(rows...)
+	s.mu.Lock()
+	if s.sizes == nil {
+		s.sizes = map[string]int{}
+	}
+	s.sizes[filepath.Base(outPath)] = len(report)
+	s.mu.Unlock()
+	return "", os.WriteFile(outPath, []byte(report), 0o664)
 }
 
 func (s *sbomTrivy) ConvertToCycloneDX(context.Context, string, string) (string, error) {
@@ -437,7 +445,7 @@ func TestPipRankingProposesAcrossLinesWhenOtherMajorsAreAllowed(t *testing.T) {
 }
 
 func TestPipRankingBoundsTheAnalysedCandidates(t *testing.T) {
-	t.Run("analyses at most 30 candidates per pin and 1,500 per analysis and marks the rest not analysed", func(t *testing.T) {
+	t.Run("analyses at most 30 candidates per pin and runs 1,500 resolves per analysis, the pinned versions counted", func(t *testing.T) {
 		const pins, releases = 52, 31
 		var data strings.Builder
 		var main []runner.Resolved
@@ -447,12 +455,13 @@ func TestPipRankingBoundsTheAnalysedCandidates(t *testing.T) {
 			main = append(main, runner.Resolved{Name: name, Version: "1.0.0"})
 		}
 		a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", data.String()))
-		a.Uv = &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {
+		uv := &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {
 			if name, version, ok := aloneOf(in); ok {
 				return resolved(name, version)
 			}
 			return main
 		}}
+		a.Uv = uv
 		a.Trivy = &cannedTrivy{report: pipTrivyReport()}
 		ix := serveWheels(t, a, main)
 		for _, p := range main {
@@ -479,8 +488,14 @@ func TestPipRankingBoundsTheAnalysedCandidates(t *testing.T) {
 			}
 			total += n
 		}
-		if total != 1500 {
-			t.Errorf("%d analysed in all, want 1,500", total)
+		alone := 0
+		for _, in := range uv.Calls() {
+			if _, _, ok := aloneOf(in); ok {
+				alone++
+			}
+		}
+		if alone != 1500 || total != 1500-pins {
+			t.Errorf("%d resolves alone and %d analysed, want 1,500 resolves: %d pinned versions and %d candidates", alone, total, pins, 1500-pins)
 		}
 	})
 }
@@ -818,5 +833,57 @@ func TestPipRankingStoresTheLikelyChoicesHashesFirst(t *testing.T) {
 				t.Errorf("%d hashes kept, want %d", r.hashesKept, maxStoredHashes)
 			}
 		})
+	}
+}
+
+func TestPipRankingScansTheCandidatesInChunks(t *testing.T) {
+	const deps = 2*candidateScanChunk + 1
+	a, st, uv := rankScenario(t, nil)
+	tr := a.Trivy.(*sbomTrivy)
+	var fill []runner.Resolved
+	var rows [][5]string
+	for i := range deps {
+		name := fmt.Sprintf("dep%03d", i)
+		fill = append(fill, runner.Resolved{Name: name, Version: "1.0"})
+		rows = append(rows, [5]string{name, "1.0", fmt.Sprintf("CVE-2099-%04d", i), "LOW", ""})
+	}
+	tr.rows = append(tr.rows, rows...)
+	// A report of a whole chunk passes this limit; one of half a chunk
+	// does not.
+	limit := len(pipTrivyReport(rows[:candidateScanChunk*3/4]...))
+	a.reportLimit = int64(limit)
+	base := uv.setOf
+	uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+		if name, version, ok := aloneOf(in); ok && name == "django" {
+			return append(resolved(name, version), fill...)
+		}
+		return base(in)
+	}
+	django := rankedRun(t, a, st)["django"]
+	split := false
+	for report, names := range tr.scanned {
+		if !strings.HasPrefix(report, "candidates.") {
+			continue
+		}
+		held := map[string]bool{}
+		for _, n := range names {
+			held[n] = true
+		}
+		if len(held) > candidateScanChunk {
+			t.Errorf("%s covers %d packages, want at most %d", report, len(held), candidateScanChunk)
+		}
+		split = split || tr.sizes[report] > limit
+	}
+	if !split {
+		t.Errorf("no report passed the limit; the test proves no split")
+	}
+	sum := 0
+	if c := candidateOf(t, django, "4.2.10"); c.Vector != nil {
+		for _, n := range c.Vector {
+			sum += n
+		}
+	}
+	if sum != deps {
+		t.Errorf("django 4.2.10 counts %d CVEs, want the %d of its dependencies across every report", sum, deps)
 	}
 }

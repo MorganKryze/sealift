@@ -41,7 +41,8 @@ type PipAnalysis struct {
 	// without.json holds them; nil when it leaves none out.
 	Without []MissingDependency
 
-	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
+	now         func() time.Time // the age rule's clock for an add's pins; time.Now when nil
+	reportLimit int64            // the candidate reports' read limit; trivyReportLimit when 0
 }
 
 // Kind identifies this job to the queue, as an npm analysis does.
@@ -717,6 +718,11 @@ func cleanText(s string, limit int) string {
 // scans it with Trivy into outPath, and returns the findings the report
 // lists.
 func scanComponents(ctx context.Context, trivy runner.Trivy, components []sbom.Component, outPath string) ([]rank.Finding, error) {
+	return scanComponentsWithin(ctx, trivy, components, outPath, trivyReportLimit)
+}
+
+// scanComponentsWithin is scanComponents with the report read under limit.
+func scanComponentsWithin(ctx context.Context, trivy runner.Trivy, components []sbom.Component, outPath string, limit int64) ([]rank.Finding, error) {
 	sbomPath := outPath + ".cdx.json"
 	defer os.Remove(sbomPath)
 
@@ -734,7 +740,7 @@ func scanComponents(ctx context.Context, trivy runner.Trivy, components []sbom.C
 	if _, err := trivy.ScanSBOM(ctx, sbomPath, outPath); err != nil {
 		return nil, fmt.Errorf("trivy scan: %w", err)
 	}
-	return readTrivyReport(outPath, trivyReportLimit)
+	return readTrivyReport(outPath, limit)
 }
 
 // trivyReportLimit bounds the Trivy report an npm or pip scan reads. A finding

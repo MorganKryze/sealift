@@ -315,9 +315,12 @@ func (r *pipRun) resolveCandidates(pins []PipPin) ([]pipTry, error) {
 				open = append(open, c.Version)
 			}
 		}
-		if len(open) == 0 {
+		// The pinned version's resolve counts against the bound too: with
+		// none, the pin has no counts to compare its candidates with.
+		if len(open) == 0 || total >= maxCandidatesPerAnalysis {
 			continue
 		}
+		total++
 		tries = append(tries, pipTry{pin: i, cand: -1, version: p.Version, key: true})
 		keys[i] = pipOrder.KeyVersions(p.Version, open, r.fixedVersionsOf(p.Name, p.Version))
 	}
@@ -328,7 +331,7 @@ func (r *pipRun) resolveCandidates(pins []PipPin) ([]pipTry, error) {
 	}
 	for i := range pins {
 		for j, c := range pins[i].Candidates {
-			if len(c.Blocks) == 0 && !slices.Contains(keys[i], c.Version) && pip.SameLine(pins[i].Version, c.Version) {
+			if keys[i] != nil && len(c.Blocks) == 0 && !slices.Contains(keys[i], c.Version) && pip.SameLine(pins[i].Version, c.Version) {
 				take(i, j, false)
 			}
 		}
@@ -405,12 +408,18 @@ func (r *pipRun) resolveAlone(dir, name, version string) ([]runner.Resolved, err
 	return res.Set, err
 }
 
-// scanCandidates scans what the resolved candidates hold in two runs, the
-// key versions and the pinned ones first.
+// candidateScanChunk bounds the packages one candidate report covers. At
+// about 4 KiB a finding, 250 packages pass trivyReportLimit only past 64
+// findings each on average, and such a report is split again.
+const candidateScanChunk = 250
+
+// scanCandidates scans what the resolved candidates hold in two passes, the
+// key versions and the pinned ones first, each in reports of at most
+// candidateScanChunk packages.
 func (r *pipRun) scanCandidates(tries []pipTry) (rank.Index, error) {
 	var findings []rank.Finding
 	for pass, key := range []bool{true, false} {
-		var components []sbom.Component
+		var pkgs [][]sbom.Component
 		seen := map[string]bool{}
 		for _, t := range tries {
 			if t.err != nil || t.key != key {
@@ -419,13 +428,14 @@ func (r *pipRun) scanCandidates(tries []pipTry) (rank.Index, error) {
 			for _, p := range t.set {
 				if k := pip.Normalize(p.Name) + "@" + p.Version; !seen[k] {
 					seen[k] = true
-					components = append(components, sbom.PyPIComponents(p.Name, p.Version)...)
+					pkgs = append(pkgs, sbom.PyPIComponents(p.Name, p.Version))
 				}
 			}
 		}
-		if len(components) > 0 {
-			name := map[bool]string{true: "candidates.trivy.key.json", false: "candidates.trivy.rest.json"}[key]
-			f, err := scanComponents(r.ctx, r.a.Trivy, components, filepath.Join(r.a.Dir, name))
+		reports := 0
+		name := map[bool]string{true: "candidates.trivy.key", false: "candidates.trivy.rest"}[key]
+		for chunk := range slices.Chunk(pkgs, candidateScanChunk) {
+			f, err := r.scanSplit(chunk, name, &reports)
 			if err != nil {
 				return nil, fmt.Errorf("scan the newer versions: %w", err)
 			}
@@ -437,6 +447,35 @@ func (r *pipRun) scanCandidates(tries []pipTry) (rank.Index, error) {
 		findings[i].Package = pip.Normalize(findings[i].Package)
 	}
 	return rank.NewIndex(findings), nil
+}
+
+// scanSplit scans pkgs into one report, named after name and the count of
+// reports so far, or, when that report passes the read limit, each half
+// into its own.
+func (r *pipRun) scanSplit(pkgs [][]sbom.Component, name string, reports *int) ([]rank.Finding, error) {
+	*reports++
+	if *reports > 1 {
+		name += "." + strconv.Itoa(*reports)
+	}
+	path := filepath.Join(r.a.Dir, name+".json")
+	limit := cmp.Or(r.a.reportLimit, trivyReportLimit)
+	findings, err := scanComponentsWithin(r.ctx, r.a.Trivy, slices.Concat(pkgs...), path, limit)
+	if err == nil || len(pkgs) < 2 {
+		return findings, err
+	}
+	if info, serr := os.Lstat(path); serr != nil || info.Size() <= limit {
+		return nil, err
+	}
+	if err := os.Remove(path); err != nil {
+		return nil, err
+	}
+	half := len(pkgs) / 2
+	first, err := r.scanSplit(pkgs[:half], name, reports)
+	if err != nil {
+		return nil, err
+	}
+	rest, err := r.scanSplit(pkgs[half:], name, reports)
+	return append(first, rest...), err
 }
 
 // rank gives each analysed candidate its counts and the CVEs it fixes, and
