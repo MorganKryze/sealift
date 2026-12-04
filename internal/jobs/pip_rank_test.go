@@ -348,11 +348,20 @@ func TestPipRankingReadsACandidatesCVEsUnderTheVersionUvResolved(t *testing.T) {
 }
 
 func TestPipRankingLeavesALocalVersionOut(t *testing.T) {
-	a, st, _ := rankScenario(t, func(ix *piptest.Index) {
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
 		ix.Add(piptest.Dist{Name: "requests", Version: "2.32.6+local", Tag: "py3-none-any", Uploaded: released})
+		ix.Add(piptest.Dist{Name: "django", Version: "5.2+local", Uploaded: released})
 	})
-	if got := versionsOf(rankedRun(t, a, st)["requests"]); slices.Contains(got, "2.32.6+local") || len(got) != 6 {
-		t.Errorf("candidates = %v, want the six public releases and no local version", got)
+	pins := rankedRun(t, a, st)
+	for name, want := range map[string]int{"requests": 6, "django": 4} {
+		if got := versionsOf(pins[name]); slices.ContainsFunc(got, func(v string) bool { return strings.Contains(v, "+") }) || len(got) != want {
+			t.Errorf("%s candidates = %v, want the %d public releases and no local version", name, got, want)
+		}
+	}
+	for _, in := range uv.Calls() {
+		if strings.Contains(string(in.Requirements), "+local") {
+			t.Errorf("requirements.in = %q, want no local version", in.Requirements)
+		}
 	}
 }
 
