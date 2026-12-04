@@ -746,3 +746,16 @@ func TestPipChooseWheelsKeepsOnlyThePagesOfPackagesTheLastSealedCrossingDidNotHo
 		t.Error("requests has no wheel, want its wheel chosen from the page's files")
 	}
 }
+
+func TestPipRunReadsThePreviousCrossingOncePerRun(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("idna", "3.9"))
+	a := &PipAnalysis{Store: st, Project: project}
+	r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}}, a: a, createdAt: signalsNow, start: signalsNow}
+	r.readSealed()
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-24*time.Hour), store.Done, sealedPkg("idna", "3.10"))
+	_, earlier := r.previousCrossing()
+	if len(earlier) != 1 || earlier[0].Version != "3.9" {
+		t.Errorf("scan compares with %+v, want idna 3.9: the crossing choose-wheels read", earlier)
+	}
+}

@@ -233,7 +233,7 @@ func (r *pipRun) readSealed() {
 		return
 	}
 	r.sealed = map[string]string{}
-	if previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt); err == nil && previous != nil {
+	if previous, earlier, err := r.readCrossing(); err == nil && previous != nil {
 		for _, e := range earlier {
 			r.sealed[e.Name] = e.Version
 		}

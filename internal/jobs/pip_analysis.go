@@ -177,6 +177,7 @@ type pipRun struct {
 	// sealed maps each name the last sealed crossing held to its version,
 	// read once by choose-wheels; nil until then.
 	sealed     map[string]string
+	crossing   *crossingRead        // the previous crossing, read once per run; nil until then
 	wheels     map[string]PipWheel  // by normalized name
 	yanked     map[string]PipYanked // by normalized name
 	blocking   []PipBlocking        // every package with no wheel the target can install
@@ -636,7 +637,7 @@ func (r *pipRun) stepScan() error {
 // name, and logs what it found. One that does not read adds a warning and
 // counts as none.
 func (r *pipRun) previousCrossing() (*PipPreviousCrossing, []runner.Resolved) {
-	previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt)
+	previous, earlier, err := r.readCrossing()
 	switch {
 	case err != nil:
 		r.log(causeText(r.root, err.Error()))
@@ -651,6 +652,24 @@ func (r *pipRun) previousCrossing() (*PipPreviousCrossing, []runner.Resolved) {
 		len(earlier), plural(len(earlier), "package", "packages")))
 	slices.SortStableFunc(earlier, func(a, b runner.Resolved) int { return strings.Compare(a.Name, b.Name) })
 	return previous, earlier
+}
+
+// crossingRead is the store's answer for the previous crossing.
+type crossingRead struct {
+	previous *PipPreviousCrossing
+	earlier  []runner.Resolved
+	err      error
+}
+
+// readCrossing reads the previous crossing once per run, so choose-wheels
+// and scan compare with the same one even when an export ends between
+// them. Callers get their own copy of the set.
+func (r *pipRun) readCrossing() (*PipPreviousCrossing, []runner.Resolved, error) {
+	if r.crossing == nil {
+		previous, earlier, err := previousCrossing(r.a.Store, r.a.Project, r.createdAt)
+		r.crossing = &crossingRead{previous: previous, earlier: earlier, err: err}
+	}
+	return r.crossing.previous, slices.Clone(r.crossing.earlier), r.crossing.err
 }
 
 // outsideWarning tells how many findings matched no package of the set,
