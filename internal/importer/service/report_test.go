@@ -1229,6 +1229,36 @@ func TestAnswersTheSignedSignalsOfTheKeptReviewOnly(t *testing.T) {
 	}
 }
 
+func TestAnswersAnEmptySignalsListForAPackageNotRead(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, SignalsChecked: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	review := signalledReview()
+	// A package whose facts were not read, kept with no signals key at all.
+	review.Signals = append(review.Signals, archive.ReviewSignalled{Name: "left-pad", Version: "1.3.0", NotRead: []string{"attestation of 1.3.0"}})
+	r.plantReview(t, imp, review)
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	var body struct {
+		Review struct {
+			Signed struct {
+				Signals []map[string]json.RawMessage `json:"signals"`
+			} `json:"signed"`
+		} `json:"review"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Review.Signed.Signals) != 2 {
+		t.Fatalf("signals %s, want the signalled package and the one not read", rec.Body)
+	}
+	for _, s := range body.Review.Signed.Signals {
+		if got := string(s["signals"]); got == "" || got == "null" {
+			t.Errorf("entry %s answers signals %q, want a list", s["name"], got)
+		}
+	}
+}
+
 func TestSaysSignalsWereNotCheckedForAReviewWithoutTheCheck(t *testing.T) {
 	r := newReportRig(t)
 	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
