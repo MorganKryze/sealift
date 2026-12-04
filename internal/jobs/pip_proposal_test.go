@@ -346,6 +346,37 @@ func TestPipProposalGivesUpAfterTheTries(t *testing.T) {
 	})
 }
 
+func TestPipProposalKeepsUvsCauseWithNoCredentialsOrDataPaths(t *testing.T) {
+	var newer []piptest.Dist
+	var rows [][5]string
+	for _, v := range []string{"3.19.1", "3.19.2", "3.19.3"} {
+		newer = append(newer, piptest.Dist{Name: "zipp", Version: v, Tag: "py3-none-any", Uploaded: released})
+	}
+	for _, v := range []string{"3.19.0", "3.19.1", "3.19.2"} {
+		rows = append(rows, [5]string{"zipp", v, "CVE-2024-5569", "LOW", "3.19.3"})
+	}
+	var root string
+	a, st, _ := twoPinRun(t, newer, rows, func(in runner.CompileInput) error {
+		if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "zipp==3.19.") && !strings.Contains(string(in.Requirements), "zipp==3.19.0") {
+			return fmt.Errorf("No solution found when resolving dependencies:\n  Because zipp==3.19.x depends on more-itertools>=99 and more-itertools was not found at https://alice:s3cret@index.example/simple/more-itertools/ (cache %s/cache/uv), we can conclude that your requirements are unsatisfiable", root)
+		}
+		return nil
+	})
+	root = st.Root()
+	rankedRun(t, a, st)
+	res, _ := readPipResult(t, st, a)
+	if res.Proposed == nil {
+		t.Fatal("no proposed set, want uv's cause")
+	}
+	cause := res.Proposed.Cause
+	if !strings.Contains(cause, "index.example/simple/more-itertools/") || !strings.Contains(cause, "(cache cache/uv)") {
+		t.Errorf("cause = %q, want uv's words with the index and the cache under the data directory", cause)
+	}
+	if strings.Contains(cause, "alice") || strings.Contains(cause, "s3cret") || strings.Contains(cause, root) {
+		t.Errorf("cause = %q, want no credentials and no path from %s", cause, root)
+	}
+}
+
 func TestPipProposalRecordsAFixWithNoWheelForTheTarget(t *testing.T) {
 	// orjson 3.9.15 fixes CVE-2024-27454; the files below are the shapes
 	// its releases take on pypi.org (read on 2026-12-04).
