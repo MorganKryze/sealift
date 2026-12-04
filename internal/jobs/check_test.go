@@ -453,3 +453,30 @@ func TestCheckAndExportRefuseAnAnalysisOfAnotherPlatform(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckAndExportRefuseTheSealOfAHeldListedPackageNamingTheProjectsTree(t *testing.T) {
+	r := expressUpdate()
+	r.Malicious = []Malicious{{Name: "evil", Version: "1.0.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z", Held: true}}
+	svc, p, id := analysisWith(t, r, map[string]string{
+		"project/pnpm-lock.yaml":                   lockfileOf([]string{"express@4.17.1", "evil@1.0.0"}),
+		"candidates/express@4.20.0/pnpm-lock.yaml": lockfileOf([]string{"express@4.20.0", "evil@1.0.0"}),
+	})
+	for _, c := range []struct {
+		name string
+		req  ExportRequest
+		want string
+	}{
+		{"the project's tree ships", ExportRequest{Selection: map[string][]string{}, IncludeProject: true},
+			"OSV malicious packages lists evil 1.0.0 as MAL-2026-1, and the project's own tree holds it: replace package.json and analyse again"},
+		{"a candidate's tree ships", ExportRequest{Selection: map[string][]string{"express": {"4.20.0"}}},
+			"OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			check, err := svc.CheckExport(p.ID, id, c.req)
+			if err != nil || len(check.Refusals) == 0 || check.Refusals[0] != c.want || check.Ready() {
+				t.Errorf("CheckExport = %+v, %v, want the refusal %q first", check, err, c.want)
+			}
+			assertQueueRefuses(t, svc, p.ID, id, c.req, c.want)
+		})
+	}
+}

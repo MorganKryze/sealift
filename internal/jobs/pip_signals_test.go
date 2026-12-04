@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -201,8 +202,10 @@ func TestPipReadSignalsReadsOnlyWhatThePreviousSealedCrossingDidNotHold(t *testi
 		t.Fatal(err)
 	}
 	slices.Sort(asked)
-	if !slices.Equal(asked, []string{"certifi@2024.8.30", "idna@3.10"}) {
-		t.Errorf("OSV asked about %q, want certifi and idna's new version, never requests held at 2.32.3", asked)
+	// OSV is asked about every package the set ships, a held one included:
+	// a version listed after it crossed must still block the seal.
+	if !slices.Equal(asked, []string{"certifi@2024.8.30", "idna@3.10", "requests@2.32.3"}) {
+		t.Errorf("OSV asked about %q, want every package the set ships", asked)
 	}
 	for _, p := range index.asked() {
 		if strings.Contains(p, "requests") {
@@ -795,5 +798,30 @@ func TestNotReadFitsTheSignedTextBoundForAnyBoundedVersion(t *testing.T) {
 				t.Errorf("notReadOf(%q, %d-byte version) = %d bytes, want a prefix of at most 256", what, len(v), len(got))
 			}
 		}
+	}
+}
+
+func TestPipReadSignalsRecordsAHeldPackageOSVListsAsHeld(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealedPkg("requests", "2.32.3"))
+	index := newFakeSignalIndex(t, map[string][]pipRel{"requests": oldRels("2.32.1", "2.32.2", "2.32.3"), "demo": oldRels("0.9", "1.0", "2.0")})
+	listed := map[string]string{"requests@2.32.3": "MAL-2026-4", "demo@2.0": "MAL-2026-3"}
+	r := pipSignalRun(t, st, project, index, fakeMalware(t, listed, nil, nil).URL, enteringPkg("demo", "2.0"), enteringPkg("requests", "2.32.3"))
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	want := []Malicious{
+		{Name: "demo", Version: "2.0", ID: "MAL-2026-3"},
+		{Name: "requests", Version: "2.32.3", ID: "MAL-2026-4", Held: true},
+	}
+	var got []Malicious
+	for _, m := range r.result.Malicious {
+		got = append(got, Malicious{Name: m.Name, Version: m.Version, ID: m.ID, Held: m.Held})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("malicious = %+v, want %+v", got, want)
+	}
+	if words := pipCheckOf(*r.result, nil).Refusals; len(words) != 2 || words[1] != "OSV malicious packages lists requests 2.32.3 as MAL-2026-4: change its pin and analyse again" {
+		t.Errorf("refusals = %q, want the held package refused with its next step", words)
 	}
 }

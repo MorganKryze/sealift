@@ -270,8 +270,11 @@ func TestReadSignalsReadsOnlyThePackagesTheProjectDidNotHold(t *testing.T) {
 	if got := reg.asked(); !slices.Equal(got, []string{"/brought"}) {
 		t.Errorf("registry asked %q, want only the package the project did not hold", got)
 	}
-	if !slices.Equal(asked, []string{"brought@2.0.0"}) {
-		t.Errorf("OSV asked about %q, want only brought@2.0.0", asked)
+	// OSV is asked about every package a tree holds, a held one included:
+	// a version listed after it crossed must still block.
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"brought@1.0.0", "brought@2.0.0", "held@1.0.0"}) {
+		t.Errorf("OSV asked about %q, want every package the trees hold", asked)
 	}
 	if got := entering(project, lockPkgs("held@1.0.0", "brought@2.0.0", "brought@2.0.0", "a@1.0.0")); !slices.Equal(got, []string{"a@1.0.0", "brought@2.0.0"}) {
 		t.Errorf("entering = %q", got)
@@ -1131,5 +1134,28 @@ func TestReadSignalsLeavesAPackagePastTheLongestPathNeitherDirectNorPulledIn(t *
 	}
 	if s := r.result.Signals[0]; s.Direct || s.Path != nil {
 		t.Errorf("target 9 names from a direct dependency: direct %v, path %q; want neither", s.Direct, s.Path)
+	}
+}
+
+func TestReadSignalsBlocksACandidateWhoseTreeHoldsAHeldPackageOSVLists(t *testing.T) {
+	reg := newSignalRegistry(t, signalPackument("foo", old("1.0.0", "alice"), old("2.0.0", "alice")))
+	r, project := signalRun(reg, fakeMalware(t, map[string]string{"evil@1.0.0": "MAL-2026-9"}, nil, nil).URL, "foo@1.0.0", "evil@1.0.0")
+	if err := r.stepReadSignals(project, tree("foo@2.0.0", "evil@1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.asked(); !slices.Equal(got, []string{"/foo"}) {
+		t.Errorf("registry asked %q, want the signals read for the entering package only", got)
+	}
+	hits := r.maliciousHits(lockPkgs("foo@2.0.0", "evil@1.0.0"))
+	if len(hits) != 1 || !hits[0].Signal.Blocking() || !strings.Contains(hits[0].Evidence, "evil@1.0.0") || !strings.Contains(hits[0].Evidence, "MAL-2026-9") {
+		t.Errorf("hits = %+v, want the candidate blocked by the held package", hits)
+	}
+	if m := r.result.Malicious; len(m) != 1 || m[0].Name != "evil" || !m[0].Held {
+		t.Errorf("malicious = %+v, want evil recorded as held by the project's tree", m)
+	}
+	for _, s := range r.result.Signals {
+		if s.Name == "evil" {
+			t.Errorf("signals = %+v, want none read for a held package", s)
+		}
 	}
 }

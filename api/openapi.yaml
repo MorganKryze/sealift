@@ -1934,9 +1934,10 @@ components:
           type: array
           description: >-
             The entries of OSV's malicious-packages list that name a version
-            the update or the add brings, withdrawn entries left out, at
-            most 3 a version, sorted by name, version and id. Absent when
-            none, and from an analysis written before sealift read them.
+            a tree of the analysis holds, the project's own included,
+            withdrawn entries left out, at most 3 a version, sorted by
+            name, version and id. Absent when none, and from an analysis
+            written before sealift read them.
           items:
             $ref: "#/components/schemas/MaliciousEntry"
         signalsChecked:
@@ -2203,6 +2204,13 @@ components:
           type: string
         summary:
           type: string
+        held:
+          type: boolean
+          description: >-
+            True when the project already held the version: npm's own tree,
+            or pip's last sealed crossing. Analysing again keeps such a
+            version, so the refusal names the step that removes it. Absent
+            otherwise, and from a lookup.
       required:
         - name
         - version
@@ -2347,9 +2355,10 @@ components:
           type: array
           description: >-
             The entries of OSV's malicious-packages list that name a version
-            the last sealed crossing did not hold, withdrawn entries left
-            out, at most 3 a version, sorted by name, version and id. Absent
-            when none, and from an analysis written before sealift read them.
+            of the set, one the last sealed crossing held included,
+            withdrawn entries left out, at most 3 a version, sorted by
+            name, version and id. Absent when none, and from an analysis
+            written before sealift read them.
           items:
             $ref: "#/components/schemas/MaliciousEntry"
         signalsChecked:

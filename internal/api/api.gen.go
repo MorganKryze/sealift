@@ -459,7 +459,7 @@ type AnalysisResult struct {
 	// Families The groups of dependencies whose jumps must move together, sorted by name. Absent from an analysis written before families existed.
 	Families *[]Family `json:"families,omitempty"`
 
-	// Malicious The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
+	// Malicious The entries of OSV's malicious-packages list that name a version a tree of the analysis holds, the project's own included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
 	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
 
 	// PinOffers What Pin offers for each hidden package of an npm update that carries a signal, keyed by name@version. Absent when none, and from an analysis written before sealift could pin.
@@ -846,6 +846,8 @@ type LookupTree struct {
 
 // MaliciousEntry An entry of OSV's malicious-packages list naming a version.
 type MaliciousEntry struct {
+	// Held True when the project already held the version: npm's own tree, or pip's last sealed crossing. Analysing again keeps such a version, so the refusal names the step that removes it. Absent otherwise, and from a lookup.
+	Held      *bool   `json:"held,omitempty"`
 	Id        string  `json:"id"`
 	Modified  string  `json:"modified"`
 	Name      string  `json:"name"`
@@ -981,7 +983,7 @@ type PipAnalysisResult struct {
 	// Files Every requirements file the set was resolved from
 	Files []string `json:"files"`
 
-	// Malicious The entries of OSV's malicious-packages list that name a version the last sealed crossing did not hold, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
+	// Malicious The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
 	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
 
 	// Missing The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer.

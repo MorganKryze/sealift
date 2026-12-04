@@ -1006,7 +1006,7 @@ export interface components {
             without?: components["schemas"]["MissingDependency"][];
             /** @description Each package an update or an add brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
             signals?: components["schemas"]["Signalled"][];
-            /** @description The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            /** @description The entries of OSV's malicious-packages list that name a version a tree of the analysis holds, the project's own included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What Pin offers for each hidden package of an npm update that carries a signal, keyed by name@version. Absent when none, and from an analysis written before sealift could pin. */
@@ -1122,6 +1122,8 @@ export interface components {
             published?: string;
             modified: string;
             summary?: string;
+            /** @description True when the project already held the version: npm's own tree, or pip's last sealed crossing. Analysing again keeps such a version, so the refusal names the step that removes it. Absent otherwise, and from a lookup. */
+            held?: boolean;
         };
         /** @description When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them. */
         SignalsChecked: {
@@ -1176,7 +1178,7 @@ export interface components {
             missing?: components["schemas"]["Missing"];
             /** @description Each package the last sealed crossing did not hold at its version (every package with none) that carries a signal or a fact not read, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them. */
             signals?: components["schemas"]["Signalled"][];
-            /** @description The entries of OSV's malicious-packages list that name a version the last sealed crossing did not hold, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
+            /** @description The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */

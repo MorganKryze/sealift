@@ -168,8 +168,8 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	sc := newSignalCover(r.Signals, shipped, pip.Normalize)
 	covered, reasonProblems := pipCover(asks, r.Without, sc, reasons)
 	var c ReviewCheck
-	for _, words := range maliciousShipped(r.Malicious, shipped) {
-		words += ": change its pin and analyse again"
+	for _, m := range maliciousShipped(r.Malicious, shipped) {
+		words := maliciousWords(m) + ": change its pin and analyse again"
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}

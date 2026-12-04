@@ -196,7 +196,13 @@ func (e *PipExport) packageList(ctx context.Context, emit func(Event)) ([]PipPac
 		for i, p := range pkgs {
 			asked[i] = osv.Package{Ecosystem: "PyPI", Name: p.Name, Version: p.Version}
 		}
-		err = recheckMalicious(ctx, e.OSV, asked, e.Settings.ResolveParallelism)
+		// A pip set ships its pins whole: every hit needs its pin changed.
+		err = recheckMalicious(ctx, e.OSV, asked, func(osv.Package) bool { return true }, func(kept []string) string {
+			if len(kept) == 1 {
+				return ": change its pin and analyse again"
+			}
+			return ": change their pins and analyse again"
+		}, e.Settings.ResolveParallelism)
 	}
 	if err != nil {
 		emitFailedStep(emit, "package-list", time.Since(start), err)

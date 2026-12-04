@@ -2454,7 +2454,8 @@ func TestPipExportRefusesWhenOSVListsAShippedPackageSinceTheAnalysis(t *testing.
 	e := f.newPipExport(t)
 	e.OSV = &osv.Client{URL: fakeMalware(t, map[string]string{"idna@3.10": "MAL-2026-8"}, nil, nil).URL}
 	err := e.Run(context.Background(), noopEmit)
-	want := "OSV malicious packages now lists idna 3.10 as MAL-2026-8: analyse again"
+	// A pip set ships its pins whole: analysing again alone keeps idna.
+	want := "OSV malicious packages now lists idna 3.10 as MAL-2026-8: change its pin and analyse again"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Run = %v, want %q", err, want)
 	}

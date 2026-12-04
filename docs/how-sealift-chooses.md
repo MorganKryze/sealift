@@ -163,7 +163,7 @@ The analysis and the signed review list the packages with a signal by their numb
 
 A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. Keep, offered on a direct dependency, holds the version the project already has, as Leave out does, and asks no reason.
 
-A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
+A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The analysis asks OSV about every package a tree holds, the project's own tree included, so a version the project already held and OSV listed since blocks each candidate that keeps it, and the check refuses a selection that ships it, naming the project's tree. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
 
 ## The minimum release age
 

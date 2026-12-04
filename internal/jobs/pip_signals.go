@@ -23,7 +23,8 @@ type PipRole struct {
 }
 
 // stepReadSignals reads, for each package the previous sealed crossing did
-// not hold, the index's facts, its roles and OSV's malicious entries, into
+// not hold, the index's facts and its roles, and for every package of the
+// set, OSV's malicious entries, into
 // the result scan built. A page or OSV that does not answer stops the step
 // with the cause; roles or a provenance that do not answer are recorded as
 // not read and raise nothing. With no OSV client the step fails. The step
@@ -99,16 +100,20 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 	entering := pipEntering(*res)
 	parallel := max(r.a.Settings.ResolveParallelism, 1)
 
-	pkgs := make([]osv.Package, len(entering))
-	for i, p := range entering {
-		pkgs[i] = osv.Package{Ecosystem: "PyPI", Name: p.Name, Version: p.Version}
+	// OSV is asked about every package the set ships: a version the last
+	// crossing held and OSV lists since must refuse the seal too.
+	asked := make([]osv.Package, len(res.Packages))
+	held := map[osv.Package]bool{}
+	for i, p := range res.Packages {
+		asked[i] = osv.Package{Ecosystem: "PyPI", Name: p.Name, Version: p.Version}
+		held[asked[i]] = res.Previous != nil && p.Previous != nil && pip.SameVersion(p.Previous.Version, p.Version)
 	}
-	listed, err := r.a.OSV.Malicious(ctx, pkgs, parallel)
+	listed, err := r.a.OSV.Malicious(ctx, asked, parallel)
 	if err != nil {
 		return err
 	}
-	for _, p := range pkgs {
-		res.Malicious = append(res.Malicious, maliciousOf(p, listed[p])...)
+	for _, p := range asked {
+		res.Malicious = append(res.Malicious, maliciousOf(p, listed[p], held[p])...)
 	}
 	slices.SortFunc(res.Malicious, func(a, b Malicious) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Version, b.Version), strings.Compare(a.ID, b.ID))
@@ -383,7 +388,7 @@ func (s *Service) lookupPipSignals(ctx context.Context, req LookupRequest, proje
 		now = s.now
 	}
 	at := now().UTC()
-	if entries := maliciousOf(pkg, listed[pkg]); len(entries) > 0 {
+	if entries := maliciousOf(pkg, listed[pkg], false); len(entries) > 0 {
 		out.State, out.Refused, out.CheckedAt = LookupRefused, &Refusal{Kind: "malicious", Entries: entries}, instant(at)
 		return
 	}

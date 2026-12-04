@@ -179,7 +179,7 @@ A manifest without `review`, as every archive from 0.7.0 or earlier, reads as a 
 
 The import report keeps the project and the review's figures in `crossing`, which [The import report](#the-import-report) describes.
 
-Before it signs the review, the export asks OSV again about every package the archive ships. It fails when a malicious-package entry now names one, when OSV does not answer, or when the deployment has no OSV address. The first two failures say to analyse again; the third says to set `SEALIFT_OSV_URL` and restart sealift. This read can only refuse: the signed facts are the analysis' own, so the same selection seals to the same sha256.
+Before it signs the review, the export asks OSV again about every package the archive ships. It fails when a malicious-package entry now names one, when OSV does not answer, or when the deployment has no OSV address. The first two failures say to analyse again, except for a version the project's own files hold, which a new analysis keeps: an npm failure then names the version the project's tree holds and says to replace package.json, and a pip failure says to change the pin. The third says to set `SEALIFT_OSV_URL` and restart sealift. This read can only refuse: the signed facts are the analysis' own, so the same selection seals to the same sha256.
 
 ## manifest.json.sig
 

@@ -284,6 +284,8 @@ func (e *Export) packageList(ctx context.Context, emit func(Event)) ([]npm.LockP
 			return nil, err
 		}
 	}
+	// The versions the project's tree ships: a new analysis keeps them.
+	projectKeys := map[string]bool{}
 	if e.Request.IncludeProject {
 		lock, err := e.readLockfile(filepath.Join(e.Analysis.Dir, "project", "pnpm-lock.yaml"))
 		if err != nil {
@@ -291,6 +293,9 @@ func (e *Export) packageList(ctx context.Context, emit func(Event)) ([]npm.LockP
 			return nil, err
 		}
 		add(lock)
+		for _, p := range lock {
+			projectKeys[p.Key()] = true
+		}
 	}
 
 	keys := make([]string, 0, len(byKey))
@@ -308,7 +313,9 @@ func (e *Export) packageList(ctx context.Context, emit func(Event)) ([]npm.LockP
 		asked[i] = osv.Package{Ecosystem: "npm", Name: pkgs[i].Name, Version: pkgs[i].Version}
 		e.Request.Shipped[k] = true
 	}
-	if err := recheckMalicious(ctx, e.OSV, asked, e.Settings.ResolveParallelism); err != nil {
+	if err := recheckMalicious(ctx, e.OSV, asked, func(p osv.Package) bool { return projectKeys[p.Name+"@"+p.Version] }, func(kept []string) string {
+		return ", and the project's own tree holds " + andList(kept) + ": replace package.json and analyse again"
+	}, e.Settings.ResolveParallelism); err != nil {
 		emitFailedStep(emit, "package-list", time.Since(start), err)
 		return nil, err
 	}
@@ -1295,8 +1302,10 @@ func progressEvent(done, total, cacheHits int) Event {
 // recheckMalicious asks OSV once more about every package an export
 // ships, and refuses the export on a MAL- entry that names one, or when
 // OSV does not answer: an unread list must never read as a clean one. It
-// is the one read at seal, and it can only refuse.
-func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package, parallel int) error {
+// is the one read at seal, and it can only refuse. held reports a version
+// the project's own files hold, which analysing again keeps: heldStep
+// words the step that removes those it is given.
+func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package, held func(osv.Package) bool, heldStep func([]string) string, parallel int) error {
 	if c == nil {
 		// Analysing again meets the same missing address.
 		return fmt.Errorf("jobs: %w: set SEALIFT_OSV_URL and restart sealift", errNoOSV)
@@ -1308,17 +1317,29 @@ func recheckMalicious(ctx context.Context, c *osv.Client, shipped []osv.Package,
 		}
 		return fmt.Errorf("jobs: OSV did not answer the malware check (%w): analyse again", err)
 	}
-	var hits []string
+	var hits, kept []string
 	for _, p := range shipped {
 		for _, e := range listed[p] {
 			hits = append(hits, fmt.Sprintf("%s %s as %s", p.Name, p.Version, e.ID))
+		}
+		if len(listed[p]) > 0 && held(p) {
+			kept = append(kept, p.Name+" "+p.Version)
 		}
 	}
 	if len(hits) == 0 {
 		return nil
 	}
-	if n := len(hits); n > shownProblems {
-		hits = append(hits[:shownProblems], fmt.Sprintf("%d more", n-shownProblems))
+	step := ": analyse again"
+	if len(kept) > 0 {
+		step = heldStep(shown(kept))
 	}
-	return fmt.Errorf("jobs: OSV malicious packages now lists %s: analyse again", andList(hits))
+	return fmt.Errorf("jobs: OSV malicious packages now lists %s%s", andList(shown(hits)), step)
+}
+
+// shown is list cut to shownProblems, with a count of the rest.
+func shown(list []string) []string {
+	if n := len(list); n > shownProblems {
+		return append(list[:shownProblems:shownProblems], fmt.Sprintf("%d more", n-shownProblems))
+	}
+	return list
 }

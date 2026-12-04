@@ -309,7 +309,7 @@ func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project 
 		now = s.now
 	}
 	at := now().UTC()
-	if entries := maliciousOf(pkg, listed[pkg]); len(entries) > 0 {
+	if entries := maliciousOf(pkg, listed[pkg], false); len(entries) > 0 {
 		out.State, out.Refused, out.CheckedAt = LookupRefused, &Refusal{Kind: "malicious", Entries: entries}, instant(at)
 		return
 	}

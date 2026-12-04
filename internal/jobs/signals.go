@@ -119,7 +119,9 @@ type Signalled struct {
 	NotRead   []string        `json:"notRead,omitempty"` // facts not read for this package
 }
 
-// Malicious is one OSV malicious-packages entry naming an entering version.
+// Malicious is one OSV malicious-packages entry naming a version a tree
+// holds. Held marks a version the project already held: npm's own tree,
+// or pip's last sealed crossing.
 type Malicious struct {
 	Name      string `json:"name"`
 	Version   string `json:"version"`
@@ -127,6 +129,7 @@ type Malicious struct {
 	Published string `json:"published,omitempty"` // RFC 3339, UTC
 	Modified  string `json:"modified"`            // RFC 3339, UTC
 	Summary   string `json:"summary,omitempty"`
+	Held      bool   `json:"held,omitempty"`
 }
 
 // SignalsChecked says when and against what the signals were read.
@@ -220,7 +223,8 @@ func keepSignalled(s []Signalled) ([]Signalled, int) {
 }
 
 // stepReadSignals reads, for each package a candidate's tree holds and the
-// project's does not, the registry's facts and OSV's malicious entries. A
+// project's does not, the registry's facts, and for every package a tree
+// holds, the project's included, OSV's malicious entries. A
 // document or OSV that does not answer stops the step with the cause: a
 // fact not read must never read as no signal. With no OSV client the step
 // fails: a server that cannot ask OSV must not read as one OSV cleared.
@@ -268,21 +272,27 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	}
 	keys := entering(project, trees...)
 	held := map[string][]string{}
+	heldKeys := make(map[string]bool, len(project))
 	for _, p := range project {
 		held[p.Name] = append(held[p.Name], p.Version)
+		heldKeys[p.Key()] = true
 	}
 	parallel := max(r.a.Settings.ResolveParallelism, 1)
 
 	pkgs := make([]osv.Package, len(keys))
 	var names []string
 	for i, k := range keys {
-		name, version, _ := strings.Cut(k[1:], "@")
-		name = k[:1] + name
-		pkgs[i] = osv.Package{Ecosystem: "npm", Name: name, Version: version}
-		names = append(names, name)
+		pkgs[i] = npmPackage(k)
+		names = append(names, pkgs[i].Name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
+	// A version the project held and OSV lists since must block too: the
+	// project's tree ships with every selection that keeps it.
+	var asked []osv.Package
+	for _, k := range entering(nil, append([][]npm.LockPackage{project}, trees...)...) {
+		asked = append(asked, npmPackage(k))
+	}
 
 	packuments := make([]npm.Packument, len(names))
 	if err := limited(ctx, len(names), parallel, func(ctx context.Context, i int) error {
@@ -300,13 +310,13 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 		byName[n] = packuments[i]
 	}
 
-	listed, err := r.a.OSV.Malicious(ctx, pkgs, parallel)
+	listed, err := r.a.OSV.Malicious(ctx, asked, parallel)
 	if err != nil {
 		return err
 	}
 	r.malicious = map[string][]Malicious{}
-	for _, p := range pkgs {
-		if ms := maliciousOf(p, listed[p]); len(ms) > 0 {
+	for _, p := range asked {
+		if ms := maliciousOf(p, listed[p], heldKeys[p.Name+"@"+p.Version]); len(ms) > 0 {
 			r.result.Malicious = append(r.result.Malicious, ms...)
 			r.malicious[p.Name+"@"+p.Version] = ms
 		}
@@ -360,11 +370,18 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	return nil
 }
 
-// maliciousOf records OSV's entries naming p, at most maxListedIDs.
-func maliciousOf(p osv.Package, entries []osv.Entry) []Malicious {
+// npmPackage is OSV's name for the name@version key k.
+func npmPackage(k string) osv.Package {
+	name, version, _ := strings.Cut(k[1:], "@")
+	return osv.Package{Ecosystem: "npm", Name: k[:1] + name, Version: version}
+}
+
+// maliciousOf records OSV's entries naming p, at most maxListedIDs; held
+// marks a version the project already held.
+func maliciousOf(p osv.Package, entries []osv.Entry, held bool) []Malicious {
 	var out []Malicious
 	for _, e := range entries[:min(len(entries), maxListedIDs)] {
-		m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary}
+		m := Malicious{Name: p.Name, Version: p.Version, ID: e.ID, Modified: e.Modified.UTC().Format(time.RFC3339), Summary: e.Summary, Held: held}
 		if !e.Published.IsZero() {
 			m.Published = e.Published.UTC().Format(time.RFC3339)
 		}

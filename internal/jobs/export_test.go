@@ -2636,3 +2636,21 @@ func TestExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
 		})
 	}
 }
+
+// Analysing again keeps a version the project's own tree holds, so the
+// refusal names the step that removes it.
+func TestExportRefusesAHeldPackageOSVListsSinceTheAnalysisWithItsNextStep(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exp := h.newExport(t, analysisDir, filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp"), true)
+	exp.OSV = &osv.Client{URL: fakeMalware(t, map[string]string{"helper@3.0.0": "MAL-2026-8"}, nil, nil).URL}
+	err := exp.Run(context.Background(), noopEmit)
+	want := "OSV malicious packages now lists helper 3.0.0 as MAL-2026-8, and the project's own tree holds helper 3.0.0: replace package.json and analyse again"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Run = %v, want %q", err, want)
+	}
+	if n := h.requests.Load(); n != 0 {
+		t.Errorf("a refused export downloaded %d tarballs, want none", n)
+	}
+}

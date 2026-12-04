@@ -402,8 +402,13 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 		c.Refusals = append(c.Refusals, words)
 	}
 	// No reason lifts an OSV malicious entry, and no policy key softens it.
-	for _, words := range maliciousShipped(r.Malicious, req.Shipped) {
-		refuse(words + ": select versions whose trees do not hold it")
+	for _, m := range maliciousShipped(r.Malicious, req.Shipped) {
+		if m.Held && req.IncludeProject {
+			// Another selection keeps the project's tree, and so the entry.
+			refuse(maliciousWords(m) + ", and the project's own tree holds it: replace package.json and analyse again")
+			continue
+		}
+		refuse(maliciousWords(m) + ": select versions whose trees do not hold it")
 	}
 	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
 		refuse(words)
@@ -799,16 +804,20 @@ func singleAsk(s Signalled) signalAsk {
 	return signalAsk{keys: []string{s.Name + "@" + s.Version}, words: fmt.Sprintf("%s %s has %s, and needs a reason", s.Name, s.Version, andList(kinds))}
 }
 
-// maliciousShipped words, for each OSV entry shipped holds, the cause the
-// seal is refused for.
-func maliciousShipped(m []Malicious, shipped map[string]bool) []string {
-	var out []string
+// maliciousShipped is each OSV entry naming a version shipped holds.
+func maliciousShipped(m []Malicious, shipped map[string]bool) []Malicious {
+	var out []Malicious
 	for _, e := range m {
 		if shipped[e.Name+"@"+e.Version] {
-			out = append(out, fmt.Sprintf("OSV malicious packages lists %s %s as %s", e.Name, e.Version, e.ID))
+			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// maliciousWords is the cause the seal is refused for on entry e.
+func maliciousWords(e Malicious) string {
+	return fmt.Sprintf("OSV malicious packages lists %s %s as %s", e.Name, e.Version, e.ID)
 }
 
 // droppedSignals words the refusal of an analysis that counted signalled

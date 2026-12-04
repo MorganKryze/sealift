@@ -2384,10 +2384,11 @@ func TestAddReadsTheSignalsOfEachPackageTheAddSigns(t *testing.T) {
 	f.pnpm.trees["zod@3.23.8"] = []string{"tiny@2.0.0", "loose-envify@1.4.0"}
 	_, info := queueAdd(t, f, AddRequest{Ecosystem: store.NPM, ProjectID: p.ID, Packages: zod()})
 	r := resultOf(t, info)
-	// QueueAdd asks about zod first, then the analysis asks about what enters.
+	// QueueAdd asks about zod first, then the analysis asks about every
+	// package the trees hold, what the project held included.
 	slices.Sort(asked)
-	if asked = slices.Compact(asked); !slices.Equal(asked, []string{"tiny@2.0.0", "zod@3.23.8"}) {
-		t.Errorf("OSV asked about %q, want the named zod and the hidden tiny, never what the project held", asked)
+	if asked = slices.Compact(asked); !slices.Equal(asked, []string{"lodash@4.17.21", "loose-envify@1.4.0", "react-dom@18.3.1", "react@18.3.1", "tiny@2.0.0", "zod@3.23.8"}) {
+		t.Errorf("OSV asked about %q, want every package the trees hold", asked)
 	}
 	var signalled []string
 	for _, s := range r.Signals {

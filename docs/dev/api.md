@@ -188,7 +188,7 @@ A done npm update or add carries three more fields in `result`, and a done pip a
 | Field | Content |
 | --- | --- |
 | `signals` | Each entering package with a signal, worst first: `name`, `version`, `direct`, `path` (from a direct dependency to its parent), `published`, `dates` (earlier versions' UTC days), `notRead` and `signals`. Each signal has `kind` (`new-publisher`, `provenance-gone`, `look-alike`, `new-package` or `install-script`), `seen` (UTC day), `source` (`kind`, `host`, `list`, `project`, `crossing`) and `facts`, the kind's raw facts. Absent when none was found or the signals were not read. |
-| `malicious` | The OSV malicious-packages entries that name an entering version: `name`, `version`, `id`, `published`, `modified` and `summary`. Withdrawn entries are left out. |
+| `malicious` | The OSV malicious-packages entries that name a version a tree holds, the project's own included: `name`, `version`, `id`, `published`, `modified`, `summary` and `held`, true when the project already held the version (npm's own tree, pip's last sealed crossing). Withdrawn entries are left out. |
 | `signalsChecked` | When and against what the signals were read: `day`, `registry`, `osv`, `lists` and `count`, the signalled packages found past the ones `signals` keeps (at most 10,000 within 16 MiB). `count` is absent when `signals` holds them all. |
 
 Each kind sets its own `facts`, and leaves the others absent:
@@ -258,7 +258,7 @@ The server checks the reasons after the selection, whatever the client sends. A 
 | `xlsx 0.20.3 is not on registry.npmjs.org and needs a reason` | The analysis left the dependency out and no `missing` reason names it |
 | `left-pad 1.3.1 has Install script, and needs a reason` | The archive ships a package with a signal and no `signal` reason names it. A package kept at the version the project already ships asks nothing. |
 | `2 packages of @corp with New publisher mallory need one reason` | Two or more packages of one npm scope whose only signal is New publisher, naming one account, form a group; one reason names them all. A package with another signal asks on its own. |
-| `OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it` | The archive ships a version OSV lists as malicious. No reason and no policy key lifts it; a pip export reads `change its pin and analyse again`. |
+| `OSV malicious packages lists evil 1.0.0 as MAL-2026-1: select versions whose trees do not hold it` | The archive ships a version OSV lists as malicious. No reason and no policy key lifts it. When the project's own tree ships and holds it, the cause reads `, and the project's own tree holds it: replace package.json and analyse again`; a pip export reads `change its pin and analyse again`. |
 | `the analysis kept 10000 of 10042 signalled packages, and no reason can cover the rest: split the project and analyse each part` | The analysis counted signalled packages past the ones it keeps. A reason cannot name a package the analysis did not keep, so the export is refused whatever it selects. |
 | `reason 3 (signal) covers nothing the selection ships` | The reason's `name@version` set matches no need |
 | `reason 2 (signal) repeats the reason for left-pad 1.3.1` | An earlier reason covers the same need |
