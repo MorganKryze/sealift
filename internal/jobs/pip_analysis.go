@@ -80,6 +80,10 @@ type PipResult struct {
 	// Proposed is the proposed set; absent when nothing is proposed, and
 	// before sealift resolved a proposal.
 	Proposed *PipProposal `json:"proposed,omitempty"`
+	// ReleaseCut is the upload time the packages no pin fixes were held
+	// to, which a chosen set is held to as well; absent with no ranked
+	// pin, and before sealift kept chosen sets.
+	ReleaseCut *time.Time `json:"releaseCut,omitempty"`
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -208,6 +212,9 @@ type pipRun struct {
 	// landed lists, by pin name, every version the proposal held: the
 	// ranking's, then each one a take-back moved it to.
 	landed map[string][]string
+	// alsoHeld names the packages a chosen set holds beside those its
+	// signals read, so a look-alike of any of them is named.
+	alsoHeld []string
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }

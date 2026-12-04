@@ -90,6 +90,9 @@ func (r *pipRun) readSignals(ctx context.Context) error {
 	for _, p := range slices.Concat(res.Packages, only) {
 		read.hold(p.Name)
 	}
+	for _, name := range r.alsoHeld {
+		read.hold(name)
+	}
 	if res.Previous != nil {
 		roles, err := lastSealedRoles(r.a.Store, res.Previous)
 		if err != nil {

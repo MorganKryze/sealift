@@ -153,6 +153,17 @@ type Service struct {
 	lookups     lookupSlots
 	now         func() time.Time
 	lookupLimit time.Duration
+
+	// selections is held while a chosen set is looked up, counted and
+	// recorded, so one selection starts one resolve. selectionSlot is the
+	// pool of one its resolves run on, outside the job queue: a chosen
+	// set waits for no analysis or export. selectionLimit, the time bound
+	// of one resolve, and selectionDone, called once its record is
+	// written again, are set by tests.
+	selections     sync.Mutex
+	selectionSlot  chan struct{}
+	selectionLimit time.Duration
+	selectionDone  func(store.SelectionInfo)
 }
 
 // NewService builds a Service and registers it as the queue's finalize
@@ -162,16 +173,17 @@ type Service struct {
 // could make the queue drop.
 func NewService(st *store.Store, q *Queue, tm *tools.Manager, pnpm runner.Pnpm, trivy runner.Trivy, reg *npm.Client) *Service {
 	s := &Service{
-		store:        st,
-		queue:        q,
-		tools:        tm,
-		pnpm:         pnpm,
-		trivy:        trivy,
-		reg:          reg,
-		byQueueID:    make(map[string]*trackedJob),
-		byJobKey:     make(map[jobKey]*trackedJob),
-		byProjectID:  make(map[string]*trackedJob),
-		projectLocks: make(map[string]*projectLock),
+		store:         st,
+		queue:         q,
+		tools:         tm,
+		pnpm:          pnpm,
+		trivy:         trivy,
+		reg:           reg,
+		byQueueID:     make(map[string]*trackedJob),
+		byJobKey:      make(map[jobKey]*trackedJob),
+		byProjectID:   make(map[string]*trackedJob),
+		projectLocks:  make(map[string]*projectLock),
+		selectionSlot: make(chan struct{}, 1),
 	}
 	q.SetFinalizer(s.finalize)
 	return s

@@ -229,6 +229,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/analyses/{analysisId}/selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve the set a pip review's choices make
+         * @description Checks the selection against the pip analysis's ranked pins and, when it moves pins other than the proposal does, resolves the whole chosen set in the background, held to the analysis's index, target and release cut, and keeps it beside the analysis, which does not change. It answers 202 with a running set, or 200 with a set kept before, or with no set to resolve: the proposal and the pins as written make no record. A selection that names a package other than a ranked pin, a version other than its pinned one or a candidate, or a blocked candidate answers 400 with the cause. An analysis keeps at most 50 chosen sets; the 51st answers 409.
+         */
+        post: operations["resolveSelection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/analyses/{analysisId}/selections/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+                /** @description The chosen set's key, as the POST answered it. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        /** Get a chosen set's state and, once resolved, its set */
+        get: operations["getSelection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/analyses/{analysisId}/review-check": {
         parameters: {
             query?: never;
@@ -1184,6 +1229,11 @@ export interface components {
             /** @description Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release. */
             pins?: components["schemas"]["PipPin"][];
             proposed?: components["schemas"]["PipProposal"];
+            /**
+             * Format: date-time
+             * @description The upload time the packages no pin fixes were held to, which a chosen set is held to as well. Absent with no ranked pin, and from an analysis written before this release.
+             */
+            releaseCut?: string;
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1216,6 +1266,46 @@ export interface components {
             via?: string[];
             /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
+        };
+        /** @description A pip review's choices. */
+        PipSelectionRequest: {
+            /** @description One version per ranked pin that moves, by name: its pinned version or one of its open candidates. An empty selection is the pins as written. */
+            selection: {
+                [key: string]: string;
+            };
+        };
+        /** @description A set a pip review's choices resolve, kept beside its analysis. */
+        PipSelection: {
+            /** @description The lowercase hex sha256 of the checked selection. */
+            key: string;
+            /** @description The checked selection, by normalized name, the pins named at their pinned version left out. */
+            selection: {
+                [key: string]: string;
+            };
+            /** @description One of running, resolved, failed or interrupted: a set whose resolve a restart stopped. */
+            state: string;
+            /** @description Why the set did not resolve, cut to 2,000 characters; absent unless failed. */
+            cause?: string;
+            /** @description The pins the cause names, sorted; absent when none. */
+            pins?: string[];
+            /** Format: date-time */
+            started: string;
+            /**
+             * Format: date-time
+             * @description Absent while running, and for an interrupted set.
+             */
+            ended?: string;
+            set?: components["schemas"]["PipSelectionSet"];
+        };
+        /** @description A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds. */
+        PipSelectionSet: {
+            /** @description The set, sorted by name, as the proposed set holds its own. */
+            packages: components["schemas"]["PipPackage"][];
+            /** @description The signals of the set's packages, read at the analysis or, for the packages it alone holds, when the set resolved; absent when none. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a package of the set; absent when none. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            signalsChecked?: components["schemas"]["SignalsChecked"];
         };
         /** @description The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release. */
         PipProposal: {
@@ -1897,6 +1987,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Export"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    resolveSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipSelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description The set is kept, or there is none to resolve */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
+                };
+            };
+            /** @description The set is resolving */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+                /** @description The chosen set's key, as the POST answered it. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The chosen set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
                 };
             };
             default: components["responses"]["Problem"];

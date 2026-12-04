@@ -369,6 +369,72 @@ paths:
                 $ref: "#/components/schemas/Export"
         default:
           $ref: "#/components/responses/Problem"
+  /projects/{projectId}/analyses/{analysisId}/selections:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/AnalysisId"
+    post:
+      operationId: resolveSelection
+      tags:
+        - analyses
+      summary: Resolve the set a pip review's choices make
+      description: >
+        Checks the selection against the pip analysis's ranked pins and,
+        when it moves pins other than the proposal does, resolves the whole
+        chosen set in the background, held to the analysis's index, target
+        and release cut, and keeps it beside the analysis, which does not
+        change. It answers 202 with a running set, or 200 with a set kept
+        before, or with no set to resolve: the proposal and the pins as
+        written make no record. A selection that names a package other than
+        a ranked pin, a version other than its pinned one or a candidate, or
+        a blocked candidate answers 400 with the cause. An analysis keeps at
+        most 50 chosen sets; the 51st answers 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipSelectionRequest"
+      responses:
+        "200":
+          description: The set is kept, or there is none to resolve
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipSelection"
+        "202":
+          description: The set is resolving
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipSelection"
+        default:
+          $ref: "#/components/responses/Problem"
+  /projects/{projectId}/analyses/{analysisId}/selections/{key}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/AnalysisId"
+      - name: key
+        in: path
+        required: true
+        description: The chosen set's key, as the POST answered it.
+        schema:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+    get:
+      operationId: getSelection
+      tags:
+        - analyses
+      summary: Get a chosen set's state and, once resolved, its set
+      responses:
+        "200":
+          description: The chosen set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PipSelection"
+        default:
+          $ref: "#/components/responses/Problem"
   /projects/{projectId}/analyses/{analysisId}/review-check:
     parameters:
       - $ref: "#/components/parameters/ProjectId"
@@ -2376,6 +2442,13 @@ components:
             $ref: "#/components/schemas/PipPin"
         proposed:
           $ref: "#/components/schemas/PipProposal"
+        releaseCut:
+          type: string
+          format: date-time
+          description: >-
+            The upload time the packages no pin fixes were held to, which a
+            chosen set is held to as well. Absent with no ranked pin, and
+            from an analysis written before this release.
         advisories:
           type: object
           description: >-
@@ -2472,6 +2545,88 @@ components:
         - version
         - files
         - cves
+    PipSelectionRequest:
+      type: object
+      description: A pip review's choices.
+      required: [selection]
+      properties:
+        selection:
+          type: object
+          description: >-
+            One version per ranked pin that moves, by name: its pinned
+            version or one of its open candidates. An empty selection is the
+            pins as written.
+          additionalProperties:
+            type: string
+    PipSelection:
+      type: object
+      description: >-
+        A set a pip review's choices resolve, kept beside its analysis.
+      required: [key, selection, state, started]
+      properties:
+        key:
+          type: string
+          description: The lowercase hex sha256 of the checked selection.
+        selection:
+          type: object
+          description: >-
+            The checked selection, by normalized name, the pins named at
+            their pinned version left out.
+          additionalProperties:
+            type: string
+        state:
+          type: string
+          description: >-
+            One of running, resolved, failed or interrupted: a set whose
+            resolve a restart stopped.
+        cause:
+          type: string
+          description: >-
+            Why the set did not resolve, cut to 2,000 characters; absent
+            unless failed.
+        pins:
+          type: array
+          description: The pins the cause names, sorted; absent when none.
+          items:
+            type: string
+        started:
+          type: string
+          format: date-time
+        ended:
+          type: string
+          format: date-time
+          description: Absent while running, and for an interrupted set.
+        set:
+          $ref: "#/components/schemas/PipSelectionSet"
+    PipSelectionSet:
+      type: object
+      description: >-
+        A resolved chosen set; absent until the set resolves, and for the
+        proposal and the pins as written, which the analysis holds.
+      required: [packages]
+      properties:
+        packages:
+          type: array
+          description: The set, sorted by name, as the proposed set holds its own.
+          items:
+            $ref: "#/components/schemas/PipPackage"
+        signals:
+          type: array
+          description: >-
+            The signals of the set's packages, read at the analysis or, for
+            the packages it alone holds, when the set resolved; absent when
+            none.
+          items:
+            $ref: "#/components/schemas/Signalled"
+        malicious:
+          type: array
+          description: >-
+            The entries of OSV's malicious-packages list that name a package
+            of the set; absent when none.
+          items:
+            $ref: "#/components/schemas/MaliciousEntry"
+        signalsChecked:
+          $ref: "#/components/schemas/SignalsChecked"
     PipProposal:
       type: object
       description: >-

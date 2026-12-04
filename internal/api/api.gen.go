@@ -1046,6 +1046,9 @@ type PipAnalysisResult struct {
 	// Proposed The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release.
 	Proposed *PipProposal `json:"proposed,omitempty"`
 
+	// ReleaseCut The upload time the packages no pin fixes were held to, which a chosen set is held to as well. Absent with no ranked pin, and from an analysis written before this release.
+	ReleaseCut *time.Time `json:"releaseCut,omitempty"`
+
 	// Removed Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left.
 	Removed *[]PipRemoved `json:"removed,omitempty"`
 
@@ -1258,6 +1261,52 @@ type PipRemoved struct {
 type PipRole struct {
 	Role string `json:"role"`
 	User string `json:"user"`
+}
+
+// PipSelection A set a pip review's choices resolve, kept beside its analysis.
+type PipSelection struct {
+	// Cause Why the set did not resolve, cut to 2,000 characters; absent unless failed.
+	Cause *string `json:"cause,omitempty"`
+
+	// Ended Absent while running, and for an interrupted set.
+	Ended *time.Time `json:"ended,omitempty"`
+
+	// Key The lowercase hex sha256 of the checked selection.
+	Key string `json:"key"`
+
+	// Pins The pins the cause names, sorted; absent when none.
+	Pins *[]string `json:"pins,omitempty"`
+
+	// Selection The checked selection, by normalized name, the pins named at their pinned version left out.
+	Selection map[string]string `json:"selection"`
+
+	// Set A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
+	Set     *PipSelectionSet `json:"set,omitempty"`
+	Started time.Time        `json:"started"`
+
+	// State One of running, resolved, failed or interrupted: a set whose resolve a restart stopped.
+	State string `json:"state"`
+}
+
+// PipSelectionRequest A pip review's choices.
+type PipSelectionRequest struct {
+	// Selection One version per ranked pin that moves, by name: its pinned version or one of its open candidates. An empty selection is the pins as written.
+	Selection map[string]string `json:"selection"`
+}
+
+// PipSelectionSet A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
+type PipSelectionSet struct {
+	// Malicious The entries of OSV's malicious-packages list that name a package of the set; absent when none.
+	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
+
+	// Packages The set, sorted by name, as the proposed set holds its own.
+	Packages []PipPackage `json:"packages"`
+
+	// Signals The signals of the set's packages, read at the analysis or, for the packages it alone holds, when the set resolved; absent when none.
+	Signals *[]Signalled `json:"signals,omitempty"`
+
+	// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
 }
 
 // PipTakenBack A proposal taken back so the proposed set resolves.
@@ -1756,6 +1805,9 @@ type QueueExportJSONRequestBody = ExportRequest
 // CheckReviewJSONRequestBody defines body for CheckReview for application/json ContentType.
 type CheckReviewJSONRequestBody = ExportRequest
 
+// ResolveSelectionJSONRequestBody defines body for ResolveSelection for application/json ContentType.
+type ResolveSelectionJSONRequestBody = PipSelectionRequest
+
 // SetProjectTargetJSONRequestBody defines body for SetProjectTarget for application/json ContentType.
 type SetProjectTargetJSONRequestBody = Target
 
@@ -1949,6 +2001,12 @@ type ServerInterface interface {
 	// CheckReview Check an export request against the export's own rules
 	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
 	CheckReview(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
+	// ResolveSelection Resolve the set a pip review's choices make
+	// (POST /projects/{projectId}/analyses/{analysisId}/selections)
+	ResolveSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
+	// GetSelection Get a chosen set's state and, once resolved, its set
+	// (GET /projects/{projectId}/analyses/{analysisId}/selections/{key})
+	GetSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId, key string)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId)
@@ -2405,6 +2463,85 @@ func (siw *ServerInterfaceWrapper) CheckReview(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ResolveSelection operation middleware
+func (siw *ServerInterfaceWrapper) ResolveSelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "analysisId" -------------
+	var analysisId AnalysisId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "analysisId", r.PathValue("analysisId"), &analysisId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "analysisId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResolveSelection(w, r, projectId, analysisId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSelection operation middleware
+func (siw *ServerInterfaceWrapper) GetSelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "analysisId" -------------
+	var analysisId AnalysisId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "analysisId", r.PathValue("analysisId"), &analysisId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "analysisId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "key" -------------
+	var key string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "key", r.PathValue("key"), &key, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSelection(w, r, projectId, analysisId, key)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteExport operation middleware
 func (siw *ServerInterfaceWrapper) DeleteExport(w http.ResponseWriter, r *http.Request) {
 
@@ -2766,6 +2903,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/log", wrapper.GetAnalysisLog)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/cancel", wrapper.CancelAnalysis)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/exports", wrapper.QueueExport)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/selections", wrapper.ResolveSelection)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/selections/{key}", wrapper.GetSelection)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/review-check", wrapper.CheckReview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.DeleteExport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.GetExport)
@@ -3482,6 +3621,102 @@ func (response CheckReviewdefaultApplicationProblemPlusJSONResponse) VisitCheckR
 	return err
 }
 
+type ResolveSelectionRequestObject struct {
+	ProjectId  ProjectId  `json:"projectId"`
+	AnalysisId AnalysisId `json:"analysisId"`
+	Body       *ResolveSelectionJSONRequestBody
+}
+
+type ResolveSelectionResponseObject interface {
+	VisitResolveSelectionResponse(w http.ResponseWriter) error
+}
+
+type ResolveSelection200JSONResponse PipSelection
+
+func (response ResolveSelection200JSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSelection202JSONResponse PipSelection
+
+func (response ResolveSelection202JSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSelectiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ResolveSelectiondefaultApplicationProblemPlusJSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSelectionRequestObject struct {
+	ProjectId  ProjectId  `json:"projectId"`
+	AnalysisId AnalysisId `json:"analysisId"`
+	Key        string     `json:"key"`
+}
+
+type GetSelectionResponseObject interface {
+	VisitGetSelectionResponse(w http.ResponseWriter) error
+}
+
+type GetSelection200JSONResponse PipSelection
+
+func (response GetSelection200JSONResponse) VisitGetSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSelectiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSelectiondefaultApplicationProblemPlusJSONResponse) VisitGetSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteExportRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 	ExportId  ExportId  `json:"exportId"`
@@ -3848,6 +4083,12 @@ type StrictServerInterface interface {
 	// CheckReview Check an export request against the export's own rules
 	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
 	CheckReview(ctx context.Context, request CheckReviewRequestObject) (CheckReviewResponseObject, error)
+	// ResolveSelection Resolve the set a pip review's choices make
+	// (POST /projects/{projectId}/analyses/{analysisId}/selections)
+	ResolveSelection(ctx context.Context, request ResolveSelectionRequestObject) (ResolveSelectionResponseObject, error)
+	// GetSelection Get a chosen set's state and, once resolved, its set
+	// (GET /projects/{projectId}/analyses/{analysisId}/selections/{key})
+	GetSelection(ctx context.Context, request GetSelectionRequestObject) (GetSelectionResponseObject, error)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(ctx context.Context, request DeleteExportRequestObject) (DeleteExportResponseObject, error)
@@ -4362,6 +4603,68 @@ func (sh *strictHandler) CheckReview(w http.ResponseWriter, r *http.Request, pro
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CheckReviewResponseObject); ok {
 		if err := validResponse.VisitCheckReviewResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResolveSelection operation middleware
+func (sh *strictHandler) ResolveSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId) {
+	var request ResolveSelectionRequestObject
+
+	request.ProjectId = projectId
+	request.AnalysisId = analysisId
+
+	var body ResolveSelectionJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ResolveSelection(ctx, request.(ResolveSelectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResolveSelection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResolveSelectionResponseObject); ok {
+		if err := validResponse.VisitResolveSelectionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSelection operation middleware
+func (sh *strictHandler) GetSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId, key string) {
+	var request GetSelectionRequestObject
+
+	request.ProjectId = projectId
+	request.AnalysisId = analysisId
+	request.Key = key
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSelection(ctx, request.(GetSelectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSelection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSelectionResponseObject); ok {
+		if err := validResponse.VisitGetSelectionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

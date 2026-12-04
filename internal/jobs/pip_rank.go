@@ -133,7 +133,8 @@ func (r *pipRun) stepCandidates() error {
 	}
 	return r.runStep("rank", func() error {
 		r.rank(pins, tries, index)
-		r.result.Pins, r.releases = pins, releases
+		cut := r.releaseCut().UTC()
+		r.result.Pins, r.releases, r.result.ReleaseCut = pins, releases, &cut
 		return nil
 	})
 }
