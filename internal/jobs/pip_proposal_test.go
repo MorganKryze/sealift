@@ -346,6 +346,37 @@ func TestPipProposalGivesUpAfterTheTries(t *testing.T) {
 	})
 }
 
+func TestPipProposalComparesItsSetWithThePreviousCrossing(t *testing.T) {
+	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
+		ix.Add(piptest.Dist{Name: "idna", Version: "3.7", Tag: "py3-none-any", Uploaded: released})
+		ix.Add(piptest.Dist{Name: "chardet", Version: "5.2.0", Tag: "py3-none-any", Uploaded: released})
+	})
+	main := resolved("certifi", "2023.7.22", "django", "4.2.8", "idna", "3.7", "requests", "2.31.0", "urllib3", "1.26.18")
+	uv.setOf = func(in runner.CompileInput) []runner.Resolved {
+		if name, version, ok := aloneOf(in); ok {
+			return resolved(name, version)
+		}
+		set := honoured(main, in)
+		if strings.Contains(string(in.Requirements), "django==4.2.10") {
+			set = append(set, resolved("chardet", "5.2.0")...)
+		}
+		return set
+	}
+	idna := sealedPkg("idna", "3.7")
+	idna.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, a.Project.ID, time.Now().Add(-48*time.Hour), store.Done, sealedPkg("chardet", "5.0.0"), sealedPkg("django", "4.2.8"), idna)
+	rankedRun(t, a, st)
+	res, _ := readPipResult(t, st, a)
+	for name, want := range map[string]string{"django": "4.2.8", "chardet": "5.0.0", "idna": "3.7"} {
+		if p := proposedPackage(t, res, name); p.Previous == nil || p.Previous.Version != want || p.Previous.MajorJump {
+			t.Errorf("%s %s in the proposed set has previous %+v, want the crossing's %s, no jump", name, p.Version, p.Previous, want)
+		}
+	}
+	if got := proposedPackage(t, res, "idna").Roles; !slices.Equal(got, idna.Roles) {
+		t.Errorf("idna's roles in the proposed set = %+v, want those the pinned set holds at 3.7: %+v", got, idna.Roles)
+	}
+}
+
 func TestPipProposalKeepsUvsCauseWithNoCredentialsOrDataPaths(t *testing.T) {
 	var newer []piptest.Dist
 	var rows [][5]string
