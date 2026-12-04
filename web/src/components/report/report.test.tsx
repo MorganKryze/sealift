@@ -714,6 +714,25 @@ describe("signals in the report", () => {
     expect(screen.getByText("“<b>bold</b>”")).toBeInTheDocument()
   })
 
+  it("renders the evidence and a pin's reason as text", () => {
+    const tag = (field: string) => `<i data-hostile>${field}</i>`
+    const [gone, publisher] = FLOATING.signals
+    const hostile: Signalled = {
+      ...FLOATING,
+      signals: [
+        { ...gone, facts: { attested: false, before: { version: "1.7.3", builtBy: tag("builder"), repository: tag("repository"), workflow: tag("workflow"), ref: tag("ref"), statement: "b".repeat(64) } } },
+        { ...publisher, facts: { ...publisher.facts, earlier: [{ ...RUNS[1], publisher: tag("publisher"), repository: tag("run repository") }], earlierCount: 1 } },
+      ],
+    }
+    render(<Report report={withSignals({ signals: [hostile], pins: [{ name: "ws", from: "8.18.3", to: "8.18.2", reason: tag("pin reason") }] })} />)
+    fireEvent.click(screen.getByRole("button", { name: "Evidence for @floating-ui/dom" }))
+    expect(document.querySelector("article [data-hostile]")).toBeNull()
+    const row = document.querySelector("[data-signal-row]") as HTMLElement
+    for (const field of ["builder", "repository", "workflow", "ref", "publisher"]) expect(text(row)).toContain(tag(field))
+    expect(text(row)).toContain(`${tag("run repository")} · .github/workflows/release.yml`)
+    expect(screen.getByText(`“${tag("pin reason")}”`)).toBeInTheDocument()
+  })
+
   it("shows 20 then Show all", () => {
     const many = Array.from({ length: 25 }, (_, i) => ({ ...AXIOS, name: `package-${String(i).padStart(2, "0")}` }))
     render(<Report report={withSignals({ signals: many })} />)
