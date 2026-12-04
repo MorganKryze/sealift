@@ -205,15 +205,26 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	return c
 }
 
-// pipShipped is every signalled and listed pin: the set ships every pin,
-// and the signals and the OSV entries name entering pins only.
+// pipShipped is every signalled and listed package that Packages holds at
+// that version, spelled as the signal or the entry spells it. The signals
+// and the OSV entries also name packages only the proposed set holds, and
+// a set never ships those.
 func pipShipped(r PipResult) map[string]bool {
+	held := map[string][]string{}
+	for _, p := range r.Packages {
+		held[pip.Normalize(p.Name)] = append(held[pip.Normalize(p.Name)], p.Version)
+	}
 	shipped := map[string]bool{}
+	ship := func(name, version string) {
+		if slices.ContainsFunc(held[pip.Normalize(name)], func(v string) bool { return pip.SameVersion(v, version) }) {
+			shipped[name+"@"+version] = true
+		}
+	}
 	for _, s := range r.Signals {
-		shipped[s.Name+"@"+s.Version] = true
+		ship(s.Name, s.Version)
 	}
 	for _, m := range r.Malicious {
-		shipped[m.Name+"@"+m.Version] = true
+		ship(m.Name, m.Version)
 	}
 	return shipped
 }

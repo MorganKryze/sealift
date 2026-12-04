@@ -549,6 +549,27 @@ func TestCheckPipReasonsAsksAReasonForASignalledPin(t *testing.T) {
 	}
 }
 
+func TestCheckPipReasonsAsksNothingForWhatOnlyTheProposedSetHolds(t *testing.T) {
+	r := pipReviewResult()
+	r.Proposed = &PipProposal{Packages: append(slices.Clone(r.Packages),
+		PipPackage{Name: "chardet", Version: "5.2.0", CVEs: []PipFinding{}},
+		PipPackage{Name: "idna", Version: "3.11", CVEs: []PipFinding{}})}
+	r.Signals = []Signalled{signalledAt("chardet", "5.2.0", "", NewPackage), signalledAt("idna", "3.11", "", NewPackage)}
+	r.Signals[1].NotRead = []string{"roles"}
+	r.Malicious = []Malicious{
+		{Name: "chardet", Version: "5.2.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z"},
+		{Name: "idna", Version: "3.11", ID: "MAL-2026-2", Modified: "2026-12-01T00:00:00Z"},
+	}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+	c := pipCheckOf(r, pipReviewReasons())
+	if !c.Ready() || len(c.Refusals) != 0 || len(signalNeeds(c)) != 0 {
+		t.Errorf("problems = %q, refusals = %q, signal needs = %+v; want the pinned set ready", c.problems, c.Refusals, signalNeeds(c))
+	}
+	if got := PipReviewOf(r, pipReviewReasons()).Signals; got != nil {
+		t.Errorf("review.signals = %+v, want none: the pinned set ships neither package", got)
+	}
+}
+
 func TestCheckPipReasonsRefusesAPipSelectionThatShipsAListedPackage(t *testing.T) {
 	r := pipReviewResult()
 	r.Malicious = []Malicious{{Name: "idna", Version: "3.10", ID: "MAL-2026-3", Modified: "2026-12-01T00:00:00Z"}}
