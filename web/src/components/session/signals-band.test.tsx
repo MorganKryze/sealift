@@ -128,11 +128,26 @@ describe("SignalsBand", () => {
   })
 
   it("gives the version strip its count in words", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-20T12:00:00Z"))
     renderBand([colord], [need(colord)])
+    vi.useRealTimers()
     const strip = document.querySelector("[data-version-strip]")!
     expect(strip).toHaveAttribute("aria-hidden", "true")
     expect(strip.querySelectorAll("[data-earlier]")).toHaveLength(3)
     expect(screen.getByText("Published 29 Nov on npm registry · 3 earlier versions since Mar 2021")).toBeInTheDocument()
+  })
+
+  it("says how long ago a package was published within a week, then its date", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-02T12:00:00Z"))
+    const older: Signalled = { ...hookForm, published: "2026-11-24T09:00:00Z" }
+    const today: Signalled = { ...tarFs, published: "2026-12-02T08:00:00Z" }
+    renderBand([colord, older, today], [need(colord), need(older), need(today)])
+    vi.useRealTimers()
+    expect(screen.getByText(/^Published 3 days ago on npm registry/)).toBeInTheDocument()
+    expect(screen.getByText(/^Published 24 Nov on npm registry/)).toBeInTheDocument()
+    expect(screen.getByText(/^Published today on npm registry/)).toBeInTheDocument()
   })
 
   it("renders a registry text as text", () => {

@@ -31,6 +31,8 @@ export interface SignalsBandProps {
 const COUNT = new Intl.NumberFormat("en-US")
 const plural = (n: number, one: string, many: string) => `${COUNT.format(n)} ${n === 1 ? one : many}`
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" })
+const AGO = new Intl.RelativeTimeFormat("en-GB", { numeric: "auto" })
+const DAY_MS = 86_400_000
 /** Names a group row lists before Show all. */
 const GROUP_NAMES = 15
 
@@ -62,10 +64,17 @@ function heldOf(s: Signalled): string | undefined {
   return undefined
 }
 
+/** A publication in words: relative for a week at most, then its date. */
+function whenWords(value: string, now = new Date()): string {
+  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((start(now) - start(new Date(value))) / DAY_MS)
+  return days >= 0 && days <= 7 ? AGO.format(-days, "day") : dayWords(value, now)
+}
+
 function strip(s: Signalled) {
   const dates = s.dates ?? []
   const source = s.signals[0] ? sourceWords(s.signals[0].source) : ""
-  const published = s.published ? `Published ${dayWords(s.published)}${source ? ` on ${source}` : ""}` : ""
+  const published = s.published ? `Published ${whenWords(s.published)}${source ? ` on ${source}` : ""}` : ""
   const earlier = dates.length > 0 ? `${plural(dates.length, "earlier version", "earlier versions")} since ${MONTH.format(new Date(dates[0]))}` : ""
   return { dates, published: s.published ?? "", words: [published, earlier].filter(Boolean).join(" · ") }
 }
