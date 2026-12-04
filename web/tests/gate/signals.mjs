@@ -127,11 +127,27 @@ const WORST_REASONS = Object.fromEntries([
 ])
 const WIDTHS = [390, 1024, 1280]
 
+// Runs in the page: what pulls a hidden package in starts where the words beside its version strip start.
+const pathLinesUp = () => {
+  const found = []
+  let paths = 0
+  for (const row of document.querySelectorAll("[data-signals-band] [data-reason-row]")) {
+    const path = [...row.querySelectorAll("p")].find((p) => p.textContent.startsWith("Pulled in by"))
+    const words = row.querySelector("[data-version-strip] + p")
+    if (!path || !words) continue
+    paths += 1
+    const off = path.getBoundingClientRect().left - words.getBoundingClientRect().left
+    if (Math.abs(off) > 1) found.push(`${path.textContent.slice(0, 80)} starts ${Math.round(off)}px from the words beside its version strip`)
+  }
+  if (paths === 0) found.push("no hidden package with its version strip and what pulls it in")
+  return found
+}
+
 export const states = [
-  { path: "/crossings/signals-band", name: "the Signals band, a reason missing", ready: "Opens once 4 packages have a reason." },
+  { path: "/crossings/signals-band", name: "the Signals band, a reason missing", ready: "Opens once 4 packages have a reason.", measure: pathLinesUp },
   { path: "/crossings/signals-band", name: "the earlier versions open", click: [button("Earlier versions of colord")], ready: "Earlier version" },
   { path: "/crossings/signals-band", name: "the signals explanation open", click: [button("What signals are")], ready: "Opens once 4 packages have a reason." },
   { path: "/crossings/signals-band", name: "Signals band, ready to seal", before: reasoned(ALL_REASONS), ready: "Ready to seal" },
-  { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk")], ready: "@aws-sdk/client-014" },
+  { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk")], ready: "@aws-sdk/client-014", measure: pathLinesUp },
   { path: "/crossings/signals-worst", name: "the worst case, every name of the group", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk"), button("Show all 142 packages")], ready: "@aws-sdk/client-141" },
 ]

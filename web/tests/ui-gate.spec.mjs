@@ -620,7 +620,8 @@ async function reach(page, { file, act, click }) {
 }
 
 // A state may name its own widths (390 for a phone, 640 for 200 % zoom at 1280), a control the pointer
-// rests on, a control focused once its data arrived, and inWords to check that each signal says its kind.
+// rests on, a control focused once its data arrived, inWords to check that each signal says its kind, and
+// measure, run in the page, which returns what it finds out of place in the layout jsdom cannot see.
 for (const state of UI.states) {
   const name = state.name ?? state.open.name
   for (const width of state.widths ?? UI.widths) {
@@ -644,6 +645,10 @@ for (const state of UI.states) {
             if (state.focus) await p.getByRole(state.focus.role, { name: state.focus.name, exact: true }).focus()
             if (state.inWords) {
               const found = await p.evaluate(signalsInWords)
+              if (found.length > 0) throw new Error(found.join("\n"))
+            }
+            if (state.measure) {
+              const found = await p.evaluate(state.measure)
               if (found.length > 0) throw new Error(found.join("\n"))
             }
           },
