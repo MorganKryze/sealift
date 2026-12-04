@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -499,4 +501,25 @@ func TestPipRankingWarnsWhenAPinnedVersionDoesNotResolveAlone(t *testing.T) {
 	if django.Proposed != "" || django.Jump != "5.1.4" || !candidateOf(t, django, "4.2.10").Analysed {
 		t.Errorf("django proposed %q, jump %q, 4.2.10 %+v; want no proposal, the jump named and the candidates kept", django.Proposed, django.Jump, candidateOf(t, django, "4.2.10"))
 	}
+}
+
+func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
+	t.Run("counts the files a release lists with no sha256 for a pin written with --hash", func(t *testing.T) {
+		sha := strings.Repeat("ab", 32)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			fmt.Fprint(w, `{"meta":{"api-version":"1.1"},"name":"requests","files":[`+
+				`{"filename":"requests-2.32.3-py3-none-any.whl","url":"/f/requests-2.32.3-py3-none-any.whl","hashes":{"sha256":"`+sha+`"}},`+
+				`{"filename":"requests-2.32.3.tar.gz","url":"/f/requests-2.32.3.tar.gz","hashes":{"md5":"0123"}}]}`)
+		}))
+		t.Cleanup(srv.Close)
+		r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}},
+			a:      &PipAnalysis{Index: &pip.Client{Index: srv.URL + "/simple/"}, Project: store.Project{PipTarget: store.DefaultPipTarget}},
+			result: &PipResult{Warnings: []string{}}}
+		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
+		r.listCandidates(&p)
+		if len(p.Candidates) != 1 || !slices.Equal(p.Candidates[0].Hashes, []string{sha}) || p.Candidates[0].Missing != 1 {
+			t.Errorf("candidates = %+v, want 2.32.3 with its wheel's hash and one file missing a hash", p.Candidates)
+		}
+	})
 }

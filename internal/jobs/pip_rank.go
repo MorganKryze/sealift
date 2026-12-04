@@ -182,7 +182,7 @@ func (r *pipRun) listCandidates(p *PipPin) {
 			c.Blocks = append([]string{blockYanked}, c.Blocks...)
 		}
 		if p.Hashed {
-			c.Hashes, c.Missing = releaseHashes(rel.Files)
+			c.Hashes, c.Missing = releaseHashes(rel)
 		}
 		p.Candidates = append(p.Candidates, c)
 	}
@@ -200,23 +200,18 @@ func (r *pipRun) releasesOf(name, version string) ([]pip.Release, error) {
 }
 
 // releaseHashes returns the sha256 of each file of a release, sorted, and
-// how many files the index listed without one; past 300 files it keeps
-// none, as the rewrite then drops the pin's options.
-func releaseHashes(files []pip.IndexFile) ([]string, int) {
-	if len(files) > maxPinHashes {
-		return nil, len(files)
+// how many files the index listed without one it reads; past 300 files it
+// keeps none, as the rewrite then drops the pin's options.
+func releaseHashes(rel pip.Release) ([]string, int) {
+	if total := len(rel.Files) + rel.LeftOut; total > maxPinHashes {
+		return nil, total
 	}
-	var hashes []string
-	missing := 0
-	for _, f := range files {
-		if f.Sha256 == "" {
-			missing++
-			continue
-		}
+	hashes := make([]string, 0, len(rel.Files))
+	for _, f := range rel.Files {
 		hashes = append(hashes, f.Sha256)
 	}
 	slices.Sort(hashes)
-	return slices.Compact(hashes), missing
+	return slices.Compact(hashes), rel.LeftOut
 }
 
 // maxPinHashes is the most files of a release whose hashes a pin keeps.

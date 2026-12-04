@@ -622,9 +622,9 @@ func TestReleasesSkipsAMalformedFileAndKeepsTheOthers(t *testing.T) {
 	}
 	var versions []string
 	for _, r := range got {
-		versions = append(versions, fmt.Sprintf("%s:%d", r.Version, len(r.Files)))
+		versions = append(versions, fmt.Sprintf("%s:%d:%d", r.Version, len(r.Files), r.LeftOut))
 	}
-	if want := "1.0:1 0.9:1 0.8:0 0.7:0 0.6:0"; strings.Join(versions, " ") != want {
+	if want := "1.0:1:0 0.9:1:1 0.8:0:1 0.7:0:1 0.6:0:1"; strings.Join(versions, " ") != want {
 		t.Fatalf("releases = %v, want %q", versions, want)
 	}
 }
