@@ -30,6 +30,8 @@ const (
 	carriedYanked  = "yanked"
 	carriedPeer    = "peer"
 	carriedMissing = "missing"
+	carriedSignal  = "signal"
+	carriedPin     = "pin"
 )
 
 // Kept is what an import kept of the signed review, at the first attempt
@@ -40,17 +42,23 @@ type Kept struct {
 	Problem string    `json:"problem,omitempty"` // names the field, repeats no value
 	Dropped []string  `json:"dropped,omitempty"`
 	Carried []Carried `json:"carried"`
+	// SignalsChecked is false for a review sealed before signals, and for
+	// every record written before sealift kept it.
+	SignalsChecked bool `json:"signalsChecked,omitempty"`
 }
 
 // Carried is one thing the review carries with a reason: a dependency the
-// archive does not carry, the CVEs of one dependency and version, a jump,
-// a yanked release, or a peer conflict an add carries, whose Peer names
-// the peer.
+// archive does not carry, a signalled package with its count of signals, a
+// pin with the version the resolve would have taken, the CVEs of one
+// dependency and version, a jump, a yanked release, or a peer conflict an
+// add carries, whose Peer names the peer.
 type Carried struct {
-	Kind    string       `json:"kind"` // missing, cve, jump, yanked or peer
+	Kind    string       `json:"kind"` // missing, signal, pin, cve, jump, yanked or peer
 	Subject string       `json:"subject"`
 	IDs     []string     `json:"ids,omitempty"`
 	Moves   int          `json:"moves,omitempty"`
+	Signals int          `json:"signals,omitempty"`
+	From    string       `json:"from,omitempty"`
 	Reason  string       `json:"reason"`
 	Peer    *CarriedPeer `json:"peer,omitempty"`
 }
@@ -87,6 +95,7 @@ func (s *Store) Keep(user, id string, n int, review *archive.Review, problem str
 	kept := &Kept{Review: review != nil, Problem: problem, Carried: carriedOf(review)}
 	if review != nil {
 		kept.Dropped = review.Dropped
+		kept.SignalsChecked = review.SignalsChecked != nil
 	}
 	_, err := s.update(user, id, func(imp *Import) (string, error) {
 		if _, err := running(imp, n); err != nil {
@@ -156,9 +165,11 @@ func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 }
 
 // carriedOf lists what r carries with a reason: each dependency the
-// archive does not carry, then, in the review's order, the CVEs of each
-// dependency and version under one reason, each jump with the number of
-// packages it moves, each yanked release, each peer conflict.
+// archive does not carry, then, in the review's order, each signalled
+// package with its count of signals, each pin with the version the resolve
+// would have taken, the CVEs of each dependency and version under one
+// reason, each jump with the number of packages it moves, each yanked
+// release, each peer conflict.
 func carriedOf(r *archive.Review) []Carried {
 	out := []Carried{}
 	if r == nil {
@@ -168,6 +179,17 @@ func carriedOf(r *archive.Review) []Carried {
 	// first items only, and a build fails on this one before any other.
 	for _, m := range r.Missing {
 		out = append(out, Carried{Kind: carriedMissing, Subject: m.Dependency + "@" + m.Version, Reason: m.Reason})
+	}
+	// Signals and pins come before the CVEs, so an audit row's first items
+	// keep them: they are what a CVE database does not see.
+	for _, sp := range r.Signals {
+		if len(sp.Signals) == 0 {
+			continue // facts not read ask no reason
+		}
+		out = append(out, Carried{Kind: carriedSignal, Subject: sp.Name + "@" + sp.Version, Signals: len(sp.Signals), Reason: sp.Reason})
+	}
+	for _, p := range r.Pins {
+		out = append(out, Carried{Kind: carriedPin, Subject: p.Name + "@" + p.To, From: p.From, Reason: p.Reason})
 	}
 	type cveKey struct{ subject, reason string }
 	at := map[cveKey]int{}

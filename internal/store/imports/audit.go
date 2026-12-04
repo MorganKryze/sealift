@@ -117,7 +117,7 @@ func capCarried(a *Audited, budget int) int {
 func carriedBytes(items []Carried) int {
 	n := 0
 	for _, c := range items {
-		n += 64 + len(c.Kind) + len(c.Subject) + jsonLen(c.Reason)
+		n += 64 + len(c.Kind) + len(c.Subject) + len(c.From) + jsonLen(c.Reason)
 		for _, id := range c.IDs {
 			n += 16 + len(id)
 		}

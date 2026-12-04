@@ -1181,3 +1181,113 @@ func TestKeepsTheContractsVersion1WithTheLeftOutListAnAddition(t *testing.T) {
 		t.Error("CarriedItem's kind does not name missing")
 	}
 }
+
+// signalledReview carries the signals check, a signalled package and a pin.
+func signalledReview() *archive.Review {
+	return &archive.Review{
+		Project:        "web-portal",
+		Updates:        []archive.ReviewUpdate{{Name: "colord", From: "2.9.3", To: "2.9.4"}},
+		SignalsChecked: &archive.ReviewSignalsChecked{Day: "2026-12-02", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Lists: []string{"npm 2026-11-30 sha256:" + strings.Repeat("a", 64)}},
+		Signals: []archive.ReviewSignalled{{Name: "colord", Version: "2.9.4", Signals: []archive.ReviewSignal{{
+			Kind: "new-publisher", Seen: "2026-12-02", Source: archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"},
+			Facts: archive.ReviewFacts{Publisher: "<b>colord-release</b>", Published: "2026-11-29T09:00:00Z", EarlierCount: 1, Earlier: []archive.ReviewRun{{From: "2.0.0", To: "2.9.3", Count: 39, FirstDate: "2021-04-01", LastDate: "2025-03-14", Publisher: "omgovich"}}},
+		}}, Reason: "The maintainers moved to a release account."}},
+		Pins: []archive.ReviewPin{{Name: "ws", From: "8.18.3", To: "8.18.2", Path: []string{"puppeteer"}, Reason: "Held to the earlier publisher's last version."}},
+	}
+}
+
+func TestAnswersTheSignedSignalsOfTheKeptReviewOnly(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	// The record's carried items name a package the kept review does not:
+	// the report answers what the review signed, and nothing else.
+	imp.Kept = &imports.Kept{Review: true, SignalsChecked: true, Carried: []imports.Carried{{Kind: "signal", Subject: "evil@1.0.0", Signals: 1, Reason: "Not signed."}}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, signalledReview())
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	signed := readReport(t, rec).Review.Signed
+	if signed == nil || signed.SignalsChecked == nil || signed.Signals == nil || signed.Pins == nil {
+		t.Fatalf("signed %s, want the signals check, the signals and the pins", mustJSON(signed))
+	}
+	if c := signed.SignalsChecked; c.Day != "2026-12-02" || c.Registry != "registry.npmjs.org" || c.Osv != "api.osv.dev" || c.Lists == nil || len(*c.Lists) != 1 {
+		t.Errorf("signals check %s, want the signed one", mustJSON(c))
+	}
+	want := signalledReview()
+	var signedSignals []archive.ReviewSignalled
+	if err := json.Unmarshal([]byte(mustJSON(*signed.Signals)), &signedSignals); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(signedSignals, want.Signals) {
+		t.Errorf("signals %s, want the kept review's as signed", mustJSON(*signed.Signals))
+	}
+	pins := *signed.Pins
+	if len(pins) != 1 || pins[0].Name != "ws" || pins[0].From != "8.18.3" || pins[0].To != "8.18.2" || pins[0].Reason != want.Pins[0].Reason {
+		t.Errorf("pins %s, want the signed pin", mustJSON(pins))
+	}
+	if strings.Contains(rec.Body.String(), "evil") {
+		t.Errorf("the report names a signal the kept review does not hold: %s", rec.Body)
+	}
+}
+
+func TestSaysSignalsWereNotCheckedForAReviewWithoutTheCheck(t *testing.T) {
+	r := newReportRig(t)
+	imp := record(id1, ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{Project: "web-portal", Updates: []archive.ReviewUpdate{{Name: "six", From: "1.0.0", To: "1.1.0"}}})
+	rec := r.get("/api/reports/alice/"+id1, "b")
+	var body struct {
+		Review struct {
+			Signed map[string]json.RawMessage `json:"signed"`
+		} `json:"review"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Review.Signed == nil {
+		t.Fatalf("no signed review in %s", rec.Body)
+	}
+	for _, key := range []string{"signalsChecked", "signals", "pins"} {
+		if _, ok := body.Review.Signed[key]; ok {
+			t.Errorf("a review sealed before signals answers the key %s: %s", key, rec.Body)
+		}
+	}
+}
+
+func TestKeepsTheContractsVersion1WithTheSignalListsAnAddition(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "import.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	if !strings.Contains(spec, "\ninfo:\n  title: sealift import service\n  version: \"1\"\n") {
+		t.Error("api/import.yaml no longer says version \"1\"")
+	}
+	i := strings.Index(spec, "\n    SignedReview:\n")
+	if i < 0 {
+		t.Fatal("api/import.yaml has no schema SignedReview")
+	}
+	lines := strings.Split(spec[i+1:], "\n")
+	n := 1
+	for n < len(lines) && (lines[n] == "" || strings.HasPrefix(lines[n], "     ")) {
+		n++
+	}
+	signed := strings.Join(lines[:n], "\n") + "\n"
+	_, required, ok := strings.Cut(signed, "\n      required:\n")
+	if !ok {
+		t.Fatalf("SignedReview names no required list:\n%s", signed)
+	}
+	for _, key := range []string{"signalsChecked", "signals", "pins"} {
+		if !strings.Contains(signed, "\n        "+key+":\n") {
+			t.Errorf("SignedReview has no %s", key)
+		}
+		if strings.Contains(required, "- "+key+"\n") {
+			t.Errorf("SignedReview requires %s, which no archive sealed before signals carries", key)
+		}
+	}
+	for _, kind := range []string{"signal", "pin"} {
+		if !strings.Contains(spec, "\n            - "+kind+"\n") {
+			t.Errorf("CarriedItem's kind does not name %s", kind)
+		}
+	}
+}
