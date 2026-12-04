@@ -1976,6 +1976,25 @@ func TestReviewOfSignsTheSignalsCheck(t *testing.T) {
 	}
 }
 
+// One package can hold every kind at once, and an install script for each
+// script npm runs at install.
+func TestReviewOfSignsAPackageWithEverySignalAtOnce(t *testing.T) {
+	r := fixableResult()
+	s := signalledAt("left-pad", "1.3.1", "mallory", NewPublisher, ProvenanceGone, LookAlike, NewPackage, InstallScript, InstallScript, InstallScript)
+	for i, script := range installScripts {
+		s.Signals[4+i].Facts = Facts{Script: script, Command: "node " + script + ".js", Previous: "1.3.0"}
+	}
+	r.Signals = []Signalled{s}
+	req := shipping(map[string][]string{"express": {"4.20.0"}}, []string{"express@4.20.0", "left-pad@1.3.1"}, signalReason("We read each script.", "left-pad@1.3.1"))
+	review := ReviewOf(r, req, nil)
+	if len(review.Signals) != 1 || len(review.Signals[0].Signals) != 7 {
+		t.Fatalf("review.signals = %+v, want left-pad with its 7 signals", review.Signals)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}
+
 func TestCheckReasonsAsksOneReasonEachForScopedPackagesWithNoPublisherRead(t *testing.T) {
 	r := fixableResult()
 	r.Signals = []Signalled{

@@ -1291,6 +1291,9 @@ func TestKeepsOutAFactPastItsBoundOrWithAControlCharacter(t *testing.T) {
 		}, both("review.signals[0].signals[0].facts.earlier holds more than 20 entries")},
 		{"a list version with a control character", func(r map[string]any) { r["signalsChecked"].(map[string]any)["lists"] = []any{"owned\x00"} },
 			both("review.signalsChecked.lists[0] holds a control, line-separating, bidirectional or format character")},
+		{"8 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 8) },
+			both("review.signals[0].signals holds more than 7 entries")},
+		{"7 signals on one package", func(r map[string]any) { entryOf(r, "signals", 0)["signals"] = repeated(signalOf(r, 0, 1), 7) }, both("")},
 		{"an account of 100 characters", func(r map[string]any) { factsOf(r, 0, 0)["publisher"] = strings.Repeat("é", 100) }, both("")},
 	})
 }

@@ -813,7 +813,7 @@ var sourceKinds = []string{"registry", "popular", "project"}
 
 // Bounds on what a registry or index can make a signed signal hold.
 const (
-	maxSignalsPerPackage = 5 // one of each kind
+	maxSignalsPerPackage = 7 // one of each kind, and an install script for each of preinstall, install and postinstall
 	maxPathNames         = 100
 	maxRunsSigned        = 20
 	maxNotRead           = 20
