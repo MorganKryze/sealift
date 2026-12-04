@@ -63,7 +63,7 @@ export const initialAnalysisEventsState: AnalysisEventsState = {
 }
 
 // The analysis' steps in run order: a step reports itself when it ends, so the one running is the next one.
-const ANALYSIS_ORDER = ["validate", "prepare-tools", "resolve-project", "scan-project", "list-candidates", "resolve-candidates", "scan-candidates", "rank", "check-combined"]
+const ANALYSIS_ORDER = ["validate", "prepare-tools", "resolve-project", "scan-project", "list-candidates", "resolve-candidates", "scan-candidates", "read-signals", "rank", "check-combined"]
 
 const SHORT_NAMES: Record<string, string> = {
   validate: "check",
@@ -73,6 +73,7 @@ const SHORT_NAMES: Record<string, string> = {
   "list-candidates": "newer",
   "resolve-candidates": "candidate",
   "scan-candidates": "candidate",
+  "read-signals": "signals",
   rank: "rank",
   "check-combined": "combined",
   "package-list": "list",
