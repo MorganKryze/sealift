@@ -65,6 +65,7 @@ type pinInput struct {
 	packuments map[string]npm.Packument
 	askers     map[string][]string // by name, the name@version keys whose dependencies name it, sorted
 	held       map[string][]string // the project's versions by name
+	rooted     map[string]bool     // names a resolved tree's root names
 	now        time.Time
 	minDays    int
 }
@@ -87,6 +88,11 @@ func pinOffers(r Result, in pinInput) map[string]PinOffer {
 func offerOf(r Result, s Signalled, in pinInput) PinOffer {
 	var o PinOffer
 	o.Held = newest(in.held[s.Name])
+	// An override holds a name wherever it sits, the root included.
+	if in.rooted[s.Name] {
+		o.Cause = "a pin would also change " + s.Name + " where a resolved tree names it as a direct dependency"
+		return o
+	}
 	p, ok := in.packuments[s.Name]
 	if !ok {
 		o.Cause = "the registry's document of " + s.Name + " was not read"
@@ -223,7 +229,7 @@ func newest(versions []string) string {
 // trees, and their registry documents. A document that does not answer is
 // left out, and the offer then names it as its cause.
 func (r *run) pinFacts(ctx context.Context, signalled []Signalled, outcomes []candidateOutcome, byName map[string]npm.Packument, parallel int) pinInput {
-	in := pinInput{packuments: maps.Clone(byName), askers: map[string][]string{}, held: map[string][]string{}, minDays: r.a.Settings.MinReleaseAgeDays}
+	in := pinInput{packuments: maps.Clone(byName), askers: map[string][]string{}, held: map[string][]string{}, rooted: map[string]bool{}, minDays: r.a.Settings.MinReleaseAgeDays}
 	in.now = time.Now()
 	if r.a.now != nil {
 		in.now = r.a.now()
@@ -252,7 +258,7 @@ func (r *run) pinFacts(ctx context.Context, signalled []Signalled, outcomes []ca
 		}
 	}
 	for _, lock := range locks {
-		addAskers(lock, hidden, askers)
+		addAskers(lock, hidden, askers, in.rooted)
 	}
 	var missing []string
 	for name, keys := range askers {
@@ -285,9 +291,14 @@ func (r *run) pinFacts(ctx context.Context, signalled []Signalled, outcomes []ca
 }
 
 // addAskers adds, for each name of names, the snapshot keys of lock whose
-// dependencies name it.
-func addAskers(lock []byte, names map[string]bool, askers map[string]map[string]bool) {
+// dependencies name it, and marks in rooted each one an importer names.
+func addAskers(lock []byte, names map[string]bool, askers map[string]map[string]bool, rooted map[string]bool) {
 	var raw struct {
+		Importers map[string]struct {
+			Dependencies         map[string]any `yaml:"dependencies"`
+			DevDependencies      map[string]any `yaml:"devDependencies"`
+			OptionalDependencies map[string]any `yaml:"optionalDependencies"`
+		} `yaml:"importers"`
 		Snapshots map[string]struct {
 			Dependencies         map[string]string `yaml:"dependencies"`
 			OptionalDependencies map[string]string `yaml:"optionalDependencies"`
@@ -295,6 +306,15 @@ func addAskers(lock []byte, names map[string]bool, askers map[string]map[string]
 	}
 	if len(lock) == 0 || yaml.Unmarshal(lock, &raw) != nil {
 		return
+	}
+	for _, imp := range raw.Importers {
+		for _, deps := range []map[string]any{imp.Dependencies, imp.DevDependencies, imp.OptionalDependencies} {
+			for n := range deps {
+				if names[n] {
+					rooted[n] = true
+				}
+			}
+		}
 	}
 	for key, s := range raw.Snapshots {
 		k, _, _ := strings.Cut(key, "(")
@@ -384,11 +404,48 @@ func (s *Service) pinsFor(project store.Project, retry string, req []PinRequest)
 	if err != nil {
 		return nil, err
 	}
-	carried, err := pinsOf(info)
-	if err != nil || req == nil {
-		return carried, err
+	list, err := pinsOf(info)
+	if err == nil && req != nil {
+		list, err = choosePins(project.Ecosystem, info, list, req)
 	}
-	return choosePins(project.Ecosystem, info, carried, req)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	named, err := namedBy(project)
+	if err != nil {
+		return nil, err
+	}
+	// A bare-name override would hold the project's own dependency too.
+	for _, p := range list {
+		if named[p.Name] {
+			return nil, fmt.Errorf("%w: the project names %s itself, and a pin holds a hidden dependency only", ErrPin, p.Name)
+		}
+	}
+	return list, nil
+}
+
+// namedBy is the names project's package.json lists, of every kind.
+func namedBy(project store.Project) (map[string]bool, error) {
+	raw, err := readAllRegular(filepath.Join(project.Dir, "package.json"))
+	if err != nil {
+		return nil, fmt.Errorf("jobs: read package.json: %w", err)
+	}
+	var doc struct {
+		Dependencies         map[string]json.RawMessage `json:"dependencies"`
+		DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
+		OptionalDependencies map[string]json.RawMessage `json:"optionalDependencies"`
+		PeerDependencies     map[string]json.RawMessage `json:"peerDependencies"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("jobs: parse package.json: %w", err)
+	}
+	named := map[string]bool{}
+	for _, deps := range []map[string]json.RawMessage{doc.Dependencies, doc.DevDependencies, doc.OptionalDependencies, doc.PeerDependencies} {
+		for n := range deps {
+			named[n] = true
+		}
+	}
+	return named, nil
 }
 
 // pinsOf reads the pins an analysis held from its pins.json, nil when it

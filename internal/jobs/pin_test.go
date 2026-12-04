@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -295,5 +296,43 @@ func TestPinRefusesAPinOnADirectDependencyOrAnAdd(t *testing.T) {
 	_, err = f.svc.AnalyseWithPins(f.project.ID, "20261201T130000Z", []PinRequest{{Name: "tiny", Version: "1.1.0", Reason: "Held."}})
 	if !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), "analysis 20261201T130000Z is an add, whose hidden packages go back to Check") {
 		t.Errorf("AnalyseWithPins on an add = %v, want it refused", err)
+	}
+}
+
+func TestPinOfferGivesTheCauseWhenAResolvedTreeNamesThePackageAtItsRoot(t *testing.T) {
+	lock := []byte("lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      tiny:\n        specifier: 2.0.0\n        version: 2.0.0\n" +
+		"snapshots:\n  parent@1.0.0:\n    dependencies:\n      tiny: 1.3.0\n")
+	in := tinyInput("^1.0.0")
+	in.askers = map[string][]string{}
+	askers, rooted := map[string]map[string]bool{}, map[string]bool{}
+	addAskers(lock, map[string]bool{"tiny": true}, askers, rooted)
+	in.askers["tiny"] = slices.Sorted(maps.Keys(askers["tiny"]))
+	in.rooted = rooted
+	o := pinOffers(hiddenTiny(), in)["tiny@1.3.0"]
+	want := "a pin would also change tiny where a resolved tree names it as a direct dependency"
+	if o.Version != "" || o.Cause != want {
+		t.Errorf("offer = %+v, want the cause %q", o, want)
+	}
+}
+
+func TestPinRefusesAPinOnANameTheProjectNamesItself(t *testing.T) {
+	f := pinFixture(t)
+	manifest := `{"name":"shop","dependencies":{"xlsx":"0.20.3","react":"18.2.0","lodash":"4.17.21","zod":"3.23.8","dayjs":"1.11.13"},"devDependencies":{"tiny":"2.0.0"}}`
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "package.json"), []byte(manifest), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	before := f.analyses(t)
+	want := "the project names tiny itself, and a pin holds a hidden dependency only"
+	_, err := f.svc.AnalyseWithPins(f.project.ID, "20261201T120000Z", []PinRequest{{Name: "tiny", Version: "1.1.0", Reason: "Held."}})
+	if !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("AnalyseWithPins = %v, want %q", err, want)
+	}
+	writeRanking(t, f, "20261201T130000Z", "pins.json", `[{"name":"tiny","from":"1.3.0","to":"1.1.0","path":["react","parent"],"reason":"Held."}]`)
+	before = append(before, "20261201T130000Z")
+	if _, err := f.svc.RetryAnalysis(f.project.ID, "20261201T130000Z"); !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("RetryAnalysis = %v, want the carried pin refused with %q", err, want)
+	}
+	if after := f.analyses(t); !slices.Equal(after, before) {
+		t.Errorf("analyses = %v, want %v: nothing queued", after, before)
 	}
 }
