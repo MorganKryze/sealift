@@ -383,6 +383,59 @@ func TestPipProposalLeavesOutABlockedPackageItNoLongerHolds(t *testing.T) {
 	}
 }
 
+func TestPipProposalStandsWhenItCuresABlock(t *testing.T) {
+	t.Run("a pin whose hash the index does not publish", func(t *testing.T) {
+		a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget,
+			reqFile("requirements.txt", "attrs==23.1.0 --hash=sha256:"+strings.Repeat("0", 64)+"\nzipp==3.19.0\n"))
+		a.Settings.MinReleaseAgeDays = 7
+		main := resolved("attrs", "23.1.0", "zipp", "3.19.0")
+		a.Uv = &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {
+			if name, version, ok := aloneOf(in); ok {
+				return resolved(name, version)
+			}
+			return honoured(main, in)
+		}}
+		ix := serveWheels(t, a, main)
+		ix.Add(piptest.Dist{Name: "attrs", Version: "23.1.1", Tag: "py3-none-any", Uploaded: released})
+		a.Trivy = &sbomTrivy{rows: [][5]string{{"attrs", "23.1.0", "CVE-2099-0001", "LOW", "23.1.1"}}}
+		pins := rankedRun(t, a, st)
+		res, _ := readPipResult(t, st, a)
+		if !slices.ContainsFunc(res.Blocking, func(b PipBlocking) bool { return b.Name == "attrs" && b.Kind == "hash-mismatch" }) {
+			t.Fatalf("blocking = %+v, want attrs blocked for its hashes", res.Blocking)
+		}
+		if res.Proposed == nil || len(res.Proposed.TakenBack) != 0 || pins["attrs"].Proposed != "23.1.1" {
+			t.Fatalf("proposed = %+v, attrs proposes %q; want 23.1.1 proposed and nothing taken back", res.Proposed, pins["attrs"].Proposed)
+		}
+		if p := proposedPackage(t, res, "attrs"); p.Version != "23.1.1" || p.Wheel == nil {
+			t.Errorf("attrs in the proposed set = %+v, want 23.1.1 with its wheel", p)
+		}
+	})
+
+	t.Run("a pulled-in package the proposal moves to a release with a wheel", func(t *testing.T) {
+		a, st := epsScenario(t, func(set []runner.Resolved) []runner.Resolved {
+			for i := range set {
+				if set[i].Name == "eps" {
+					set[i].Version = "1.1"
+				}
+			}
+			return set
+		})
+		pins := rankedRun(t, a, st)
+		res, _ := readPipResult(t, st, a)
+		if len(res.Proposed.TakenBack) != 0 {
+			t.Errorf("taken back %+v, want nothing: the proposed set resolves", res.Proposed.TakenBack)
+		}
+		for name, want := range map[string]string{"requests": "2.32.3", "django": "4.2.10", "certifi": "2024.8.30", "urllib3": "1.26.19"} {
+			if pins[name].Proposed != want {
+				t.Errorf("%s proposes %q, want %s", name, pins[name].Proposed, want)
+			}
+		}
+		if p := proposedPackage(t, res, "eps"); p.Version != "1.1" || p.Wheel == nil {
+			t.Errorf("eps in the proposed set = %+v, want 1.1 with its wheel", p)
+		}
+	})
+}
+
 func TestPipProposalComparesItsSetWithThePreviousCrossing(t *testing.T) {
 	a, st, uv := rankScenario(t, func(ix *piptest.Index) {
 		ix.Add(piptest.Dist{Name: "idna", Version: "3.7", Tag: "py3-none-any", Uploaded: released})

@@ -873,10 +873,9 @@ func (r *pipRun) targetPins() []pip.Pin {
 }
 
 // checkPins refuses a resolution that gave one of pins another version, or
-// left out a requirement whose line has no marker. A constraint only limits
-// a package something else needs, so it may be absent. A blocked pin that
-// came back at another version is a package another one needs, and the
-// refusal names it with why it has no wheel.
+// left out a requirement whose line has no marker, as pinsHeld does. A
+// blocked pin that came back at another version is a package another one
+// needs, and the refusal names it with why it has no wheel.
 func (r *pipRun) checkPins(set []runner.Resolved, pins []pip.Pin) error {
 	resolved := make(map[string]string, len(set))
 	for _, p := range set {
@@ -890,6 +889,17 @@ func (r *pipRun) checkPins(set []runner.Resolved, pins []pip.Pin) error {
 	}
 	if len(needed) > 0 {
 		return r.neededBlocking(needed)
+	}
+	return r.pinsHeld(set, pins)
+}
+
+// pinsHeld refuses a resolution that gave one of pins another version, or
+// left out a requirement whose line has no marker. A constraint only limits
+// a package something else needs, so it may be absent.
+func (r *pipRun) pinsHeld(set []runner.Resolved, pins []pip.Pin) error {
+	resolved := make(map[string]string, len(set))
+	for _, p := range set {
+		resolved[p.Name] = p.Version
 	}
 	for _, p := range pins {
 		if version, ok := resolved[p.Key]; ok && !pip.SameVersion(version, p.Version) {

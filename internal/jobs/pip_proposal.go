@@ -241,7 +241,10 @@ func (r *pipRun) resolveProposal(dir string, proposal map[string]string) ([]runn
 		}
 	}
 	slices.SortStableFunc(set, func(a, b runner.Resolved) int { return strings.Compare(a.Name, b.Name) })
-	if err := r.checkPins(set, pins); err != nil {
+	// A blocked package the proposal moves or drops is cured, which is no
+	// conflict; a blocked pin it does not move went in as a constraint, so
+	// pinsHeld still finds it at its version.
+	if err := r.pinsHeld(set, pins); err != nil {
 		return nil, err
 	}
 	return set, nil
