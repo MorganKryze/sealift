@@ -382,6 +382,16 @@ func TestPipProposalRecordsAFixWithNoWheelForTheTarget(t *testing.T) {
 	// its releases take on pypi.org (read on 2026-12-04).
 	mac := "cp312-cp312-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2"
 	long := "orjson-3.9.15-" + mac + ".whl"
+	// 25 macOS wheels and the sdist: the wheels sort first, cp310 to cp334.
+	var many []piptest.Dist
+	var first20 []string
+	for n := 10; n < 35; n++ {
+		tag := fmt.Sprintf("cp3%d-cp3%d-macosx_11_0_arm64", n, n)
+		many = append(many, piptest.Dist{Name: "orjson", Version: "3.9.15", Tag: tag, Uploaded: released})
+		if n < 30 {
+			first20 = append(first20, "orjson-3.9.15-"+tag+".whl")
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		later []piptest.Dist
@@ -390,6 +400,8 @@ func TestPipProposalRecordsAFixWithNoWheelForTheTarget(t *testing.T) {
 		{"records a CVE whose fixing releases publish no wheel for the target, with the files in full",
 			[]piptest.Dist{{Name: "orjson", Version: "3.9.15", Tag: mac, Uploaded: released}, {Name: "orjson", Version: "3.10.0", Tag: mac, Uploaded: released}},
 			&PipNoWheelFix{Version: "3.9.15", Publishes: "other-platforms", Files: []string{long, "orjson-3.9.15.tar.gz"}}},
+		{"lists the first 20 file names of a fixing release that publishes more",
+			many, &PipNoWheelFix{Version: "3.9.15", Publishes: "other-platforms", Files: first20}},
 		{"counts a fix with a wheel for the target as a fix",
 			[]piptest.Dist{{Name: "orjson", Version: "3.10.0", Tag: "py3-none-any", Uploaded: released}}, nil},
 	} {
