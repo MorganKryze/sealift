@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/internal/runner"
 	"github.com/MorganKryze/sealift/internal/store"
 	"github.com/MorganKryze/sealift/npm"
 )
@@ -110,14 +112,41 @@ func TestPinHoldsThePinnedVersionInEveryResolve(t *testing.T) {
 		t.Fatalf("pnpm ran %d times, want 3", len(pnpm.ages))
 	}
 	for i, call := range pnpm.ages {
-		var doc struct {
-			Pnpm struct {
-				Overrides map[string]string `json:"overrides"`
-			} `json:"pnpm"`
+		if len(call.overrides) != 1 || call.overrides["tiny"] != "1.1.0" {
+			t.Errorf("resolve %d overrides = %v, want tiny held at 1.1.0", i, call.overrides)
 		}
-		if err := json.Unmarshal([]byte(call.manifest), &doc); err != nil || doc.Pnpm.Overrides["tiny"] != "1.1.0" {
-			t.Errorf("resolve %d manifest = %s, want tiny overridden to 1.1.0", i, call.manifest)
+		if strings.Contains(call.manifest, "overrides") {
+			t.Errorf("resolve %d manifest = %s, want the overrides in the workspace file alone", i, call.manifest)
 		}
+	}
+}
+
+// lockPnpm answers every resolve with one lockfile.
+type lockPnpm struct{ lock string }
+
+func (p lockPnpm) Resolve(context.Context, runner.ResolveInput) (runner.ResolveResult, error) {
+	return runner.ResolveResult{Lockfile: []byte(p.lock)}, nil
+}
+
+func TestPinFailsAResolveWhoseLockfileHoldsThePinnedPackageAtAnotherVersion(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const integrity = "    resolution: {integrity: sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==}\n"
+	held := "lockfileVersion: '9.0'\npackages:\n  app@1.0.0:\n" + integrity + "  tiny@1.1.0:\n" + integrity
+	ignored := held + "  tiny@1.3.0:\n" + integrity
+	manifest := buildProbeManifest("app", "1.0.0", nil, nil)
+	pins := []PinChoice{{Name: "tiny", From: "1.3.0", To: "1.1.0"}}
+
+	a := &Analysis{Store: st, Pnpm: lockPnpm{held}, Pins: pins}
+	if _, _, err := a.resolve(t.Context(), manifest); err != nil {
+		t.Errorf("resolve of a lockfile that holds tiny at 1.1.0 = %v, want no error", err)
+	}
+	a.Pnpm = lockPnpm{ignored}
+	_, _, err = a.resolve(t.Context(), manifest)
+	if err == nil || err.Error() != "pnpm did not hold tiny at 1.1.0: the lockfile holds tiny 1.3.0" {
+		t.Errorf("resolve = %v, want the version pnpm took in place of the pin named", err)
 	}
 }
 

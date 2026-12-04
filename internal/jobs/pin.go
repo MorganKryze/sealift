@@ -325,29 +325,39 @@ func lockHeld(lock []byte) (map[string][]string, error) {
 	return held, nil
 }
 
-// withPins adds each pin to manifest's pnpm.overrides, by its bare name.
-func withPins(manifest []byte, pins []PinChoice) []byte {
+// pinOverrides is the version each pin holds, by its bare name; nil when
+// there is no pin.
+func pinOverrides(pins []PinChoice) map[string]string {
 	if len(pins) == 0 {
-		return manifest
+		return nil
 	}
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(manifest, &doc) != nil {
-		return manifest
+	out := make(map[string]string, len(pins))
+	for _, p := range pins {
+		out[p.Name] = p.To
 	}
-	pnpm := map[string]json.RawMessage{}
-	if raw, ok := doc["pnpm"]; ok {
-		_ = json.Unmarshal(raw, &pnpm)
+	return out
+}
+
+// heldAtPins refuses a lockfile that holds a pinned name at a version
+// other than its pin's: a pnpm that ignores the override would otherwise
+// ship the version the review says was held back.
+func heldAtPins(lock []byte, pins []PinChoice) error {
+	if len(pins) == 0 {
+		return nil
 	}
-	overrides := map[string]string{}
-	if raw, ok := pnpm["overrides"]; ok {
-		_ = json.Unmarshal(raw, &overrides)
+	held, err := lockHeld(lock)
+	if err != nil {
+		return fmt.Errorf("read the lockfile for the pins: %w", err)
 	}
 	for _, p := range pins {
-		overrides[p.Name] = p.To
+		versions := slices.Sorted(slices.Values(held[p.Name]))
+		for _, v := range versions {
+			if v != p.To {
+				return fmt.Errorf("pnpm did not hold %s at %s: the lockfile holds %s %s", p.Name, p.To, p.Name, v)
+			}
+		}
 	}
-	pnpm["overrides"] = mustJSON(overrides)
-	doc["pnpm"] = mustJSON(pnpm)
-	return mustJSON(doc)
+	return nil
 }
 
 // AnalyseWithPins queues an update of project that holds each pinned

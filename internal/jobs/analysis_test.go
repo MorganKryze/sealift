@@ -48,14 +48,15 @@ type fakePnpm struct {
 	// can prove which of Project.Target and Settings.Target actually
 	// reached pnpm.
 	targets []store.Target
-	// ages records, in call order, the manifest of each Resolve call and
-	// the minimum release age it asked for.
+	// ages records, in call order, the manifest of each Resolve call, the
+	// minimum release age and the overrides it asked for.
 	ages []resolvedAge
 }
 
 type resolvedAge struct {
-	manifest string
-	days     int
+	manifest  string
+	days      int
+	overrides map[string]string
 }
 
 func (f *fakePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.ResolveResult, error) {
@@ -63,7 +64,7 @@ func (f *fakePnpm) Resolve(ctx context.Context, in runner.ResolveInput) (runner.
 	f.calls++
 	f.dirs = append(f.dirs, in.Dir)
 	f.targets = append(f.targets, in.Target)
-	f.ages = append(f.ages, resolvedAge{string(in.Manifest), in.MinReleaseAgeDays})
+	f.ages = append(f.ages, resolvedAge{string(in.Manifest), in.MinReleaseAgeDays, in.Overrides})
 	if info, statErr := os.Stat(in.Dir); statErr == nil {
 		f.dirModes = append(f.dirModes, info.Mode().Perm())
 	}
