@@ -307,7 +307,7 @@ func (s *Service) AnalyseWithout(projectID, analysisID string, names []string) (
 	if names == nil {
 		names = []string{}
 	}
-	return s.queueAnalysis(projectID, analysisID, names)
+	return s.queueAnalysis(projectID, analysisID, names, nil)
 }
 
 // withoutOf is the list an analysis retrying retried leaves out when asked

@@ -263,6 +263,7 @@ const (
 	ReasonKindMajorJump     ReasonKind = "major-jump"
 	ReasonKindMissing       ReasonKind = "missing"
 	ReasonKindPeerMismatch  ReasonKind = "peer-mismatch"
+	ReasonKindPin           ReasonKind = "pin"
 	ReasonKindSignal        ReasonKind = "signal"
 	ReasonKindYanked        ReasonKind = "yanked"
 )
@@ -277,6 +278,8 @@ func (e ReasonKind) Valid() bool {
 	case ReasonKindMissing:
 		return true
 	case ReasonKindPeerMismatch:
+		return true
+	case ReasonKindPin:
 		return true
 	case ReasonKindSignal:
 		return true
@@ -458,6 +461,12 @@ type AnalysisResult struct {
 
 	// Malicious The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them.
 	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
+
+	// PinOffers What Pin offers for each hidden package of an npm update that carries a signal, keyed by name@version. Absent when none, and from an analysis written before sealift could pin.
+	PinOffers *map[string]PinOffer `json:"pinOffers,omitempty"`
+
+	// Pins The hidden dependencies every resolve of this analysis held, sorted by name. Absent when it pinned none, and from an analysis written before sealift could pin.
+	Pins *[]PinChoice `json:"pins,omitempty"`
 
 	// Signals Each package an update or an add brings that carries a signal, worst first: most signals, then the first kind in the order new-publisher, provenance-gone, look-alike, new-package, install-script, then the newest, then name and version. Absent when none was found or the signals were not read, and from an analysis written before sealift read them.
 	Signals *[]Signalled `json:"signals,omitempty"`
@@ -934,6 +943,30 @@ type Pin struct {
 	Version string `json:"version"`
 }
 
+// PinChoice A hidden dependency every resolve of the analysis held at to, where the resolve took from, with path from a direct dependency to its parent and the reason given.
+type PinChoice struct {
+	From   string    `json:"from"`
+	Name   string    `json:"name"`
+	Path   *[]string `json:"path,omitempty"`
+	Reason string    `json:"reason"`
+	To     string    `json:"to"`
+}
+
+// PinOffer What Pin offers for a hidden dependency: version, the newest version by an account that published the earlier versions that every range asking for the package accepts and the minimum release age allows; held, the version the project held (absent when it held none); cves, the held version's CVEs whose fix lies above version; or cause, why no version fits.
+type PinOffer struct {
+	Cause   *string   `json:"cause,omitempty"`
+	Cves    *[]string `json:"cves,omitempty"`
+	Held    *string   `json:"held,omitempty"`
+	Version *string   `json:"version,omitempty"`
+}
+
+// PinRequest One hidden dependency to hold at the version offered, with its reason.
+type PinRequest struct {
+	Name    string `json:"name"`
+	Reason  string `json:"reason"`
+	Version string `json:"version"`
+}
+
 // PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 type PipAnalysisResult struct {
 	// Add What an add's analysis found. Absent from an update and from every analysis written before adds.
@@ -1274,12 +1307,13 @@ type PublisherRun struct {
 	Workflow   *string `json:"workflow,omitempty"`
 }
 
-// QueueAnalysisRequest The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names.
+// QueueAnalysisRequest The dependencies the analysis leaves out, by name, or the hidden dependencies it pins; a body names one of the two, and a request with a body names the analysis it retries. Each dependency left out must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. Each pin names a hidden npm dependency of an update and the version the retried analysis offers for it in pinOffers, with its reason; at most 20 with the pins the retried analysis held, which the new one keeps. A body without pins was the only form before sealift could pin.
 type QueueAnalysisRequest struct {
-	Without []string `json:"without"`
+	Pins    *[]PinRequest `json:"pins,omitempty"`
+	Without *[]string     `json:"without,omitempty"`
 }
 
-// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group.
+// Reason Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group. `pin` names one hidden dependency the analysis pinned; absent before sealift could pin.
 type Reason struct {
 	// Dependencies The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. A signal reason names each package it covers as name@version, at most 471 bytes: one package, or every package of one group.
 	Dependencies []string   `json:"dependencies"`
@@ -1300,7 +1334,7 @@ type ReasonNeed struct {
 	From         *string   `json:"from,omitempty"`
 	Group        *string   `json:"group,omitempty"`
 
-	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal.
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken.
 	Kind        string  `json:"kind"`
 	Peer        *string `json:"peer,omitempty"`
 	PeerVersion *string `json:"peerVersion,omitempty"`

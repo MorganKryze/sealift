@@ -877,9 +877,31 @@ export interface components {
             message: string;
             missing?: components["schemas"]["Missing"];
         };
-        /** @description The dependencies the analysis leaves out, by name. Each must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. */
+        /** @description The dependencies the analysis leaves out, by name, or the hidden dependencies it pins; a body names one of the two, and a request with a body names the analysis it retries. Each dependency left out must be one the retried analysis found missing under an offer, or one it left out itself; at most 10 with those it left out, and fewer than half of the dependencies the project's set names. Each pin names a hidden npm dependency of an update and the version the retried analysis offers for it in pinOffers, with its reason; at most 20 with the pins the retried analysis held, which the new one keeps. A body without pins was the only form before sealift could pin. */
         QueueAnalysisRequest: {
-            without: string[];
+            without?: string[];
+            pins?: components["schemas"]["PinRequest"][];
+        };
+        /** @description One hidden dependency to hold at the version offered, with its reason. */
+        PinRequest: {
+            name: string;
+            version: string;
+            reason: string;
+        };
+        /** @description What Pin offers for a hidden dependency: version, the newest version by an account that published the earlier versions that every range asking for the package accepts and the minimum release age allows; held, the version the project held (absent when it held none); cves, the held version's CVEs whose fix lies above version; or cause, why no version fits. */
+        PinOffer: {
+            version?: string;
+            held?: string;
+            cves?: string[];
+            cause?: string;
+        };
+        /** @description A hidden dependency every resolve of the analysis held at to, where the resolve took from, with path from a direct dependency to its parent and the reason given. */
+        PinChoice: {
+            name: string;
+            from: string;
+            to: string;
+            path?: string[];
+            reason: string;
         };
         /** @description The dependencies an npm analysis that stopped while resolving the project found the registry does not hold, each confirmed by the registry's own answer, or named from pnpm's words when the registry holds every dependency the project's set names. Set only on a failed resolve; absent from an analysis written before sealift recorded it, and when the registry read failed or did not answer in time. A pip analysis records here, in its result, each pin whose project the index does not know or whose version the index names in no file; in its failure, the package uv stopped on when no pin names it, from uv's words, with no offer. */
         Missing: {
@@ -987,6 +1009,12 @@ export interface components {
             /** @description The entries of OSV's malicious-packages list that name a version the update or the add brings, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description What Pin offers for each hidden package of an npm update that carries a signal, keyed by name@version. Absent when none, and from an analysis written before sealift could pin. */
+            pinOffers?: {
+                [key: string]: components["schemas"]["PinOffer"];
+            };
+            /** @description The hidden dependencies every resolve of this analysis held, sorted by name. Absent when it pinned none, and from an analysis written before sealift could pin. */
+            pins?: components["schemas"]["PinChoice"][];
             /** @description What each CVE id that the result's cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1286,10 +1314,10 @@ export interface components {
             /** @description The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000. */
             reasons?: components["schemas"]["Reason"][];
         };
-        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group. */
+        /** @description Why a selection takes a jump, keeps a CVE that no version fixes, carries a yanked release, keeps a package the add brings or moves whose peer range excludes the project's version, or seals without a dependency the registry or index does not hold. `yanked` is for a pip export only: an npm export refuses it. `peer-mismatch` is for an npm add only and names one package the add brings or moves. `missing` names one dependency the analysis left out. `signal` names, as name@version, one package the selection ships with a supply-chain signal, or every package of a need's group. `pin` names one hidden dependency the analysis pinned; absent before sealift could pin. */
         Reason: {
             /** @enum {string} */
-            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing" | "signal";
+            kind: "major-jump" | "cve-without-fix" | "yanked" | "peer-mismatch" | "missing" | "signal" | "pin";
             /** @description The dependencies the reason covers, by name, each at most 214 bytes. A pip reason names one package. A signal reason names each package it covers as name@version, at most 471 bytes: one package, or every package of one group. */
             dependencies: string[];
             /** @description 1 to 300 characters once trimmed, on one line, with no control, line-separating, bidirectional or other format character. */
@@ -1308,7 +1336,7 @@ export interface components {
         };
         /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
             kind: string;
             dependencies: string[];
             version: string;

@@ -1585,10 +1585,17 @@ components:
     QueueAnalysisRequest:
       type: object
       description: >-
-        The dependencies the analysis leaves out, by name. Each must be one
-        the retried analysis found missing under an offer, or one it left
-        out itself; at most 10 with those it left out, and fewer than half
-        of the dependencies the project's set names.
+        The dependencies the analysis leaves out, by name, or the hidden
+        dependencies it pins; a body names one of the two, and a request
+        with a body names the analysis it retries. Each dependency left out
+        must be one the retried analysis found missing under an offer, or
+        one it left out itself; at most 10 with those it left out, and fewer
+        than half of the dependencies the project's set names. Each pin
+        names a hidden npm dependency of an update and the version the
+        retried analysis offers for it in pinOffers, with its reason; at
+        most 20 with the pins the retried analysis held, which the new one
+        keeps. A body without pins was the only form before sealift could
+        pin.
       properties:
         without:
           type: array
@@ -1597,8 +1604,73 @@ components:
           items:
             type: string
             maxLength: 214
+        pins:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/PinRequest"
+    PinRequest:
+      type: object
+      description: One hidden dependency to hold at the version offered, with its reason.
+      properties:
+        name:
+          type: string
+          maxLength: 214
+        version:
+          type: string
+          maxLength: 256
+        reason:
+          type: string
+          maxLength: 1200
       required:
-        - without
+        - name
+        - version
+        - reason
+    PinOffer:
+      type: object
+      description: >-
+        What Pin offers for a hidden dependency: version, the newest version
+        by an account that published the earlier versions that every range
+        asking for the package accepts and the minimum release age allows;
+        held, the version the project held (absent when it held none); cves,
+        the held version's CVEs whose fix lies above version; or cause, why
+        no version fits.
+      properties:
+        version:
+          type: string
+        held:
+          type: string
+        cves:
+          type: array
+          items:
+            type: string
+        cause:
+          type: string
+    PinChoice:
+      type: object
+      description: >-
+        A hidden dependency every resolve of the analysis held at to, where
+        the resolve took from, with path from a direct dependency to its
+        parent and the reason given.
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        path:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+      required:
+        - name
+        - from
+        - to
+        - reason
     Missing:
       type: object
       description: >-
@@ -1869,6 +1941,22 @@ components:
             $ref: "#/components/schemas/MaliciousEntry"
         signalsChecked:
           $ref: "#/components/schemas/SignalsChecked"
+        pinOffers:
+          type: object
+          description: >-
+            What Pin offers for each hidden package of an npm update that
+            carries a signal, keyed by name@version. Absent when none, and
+            from an analysis written before sealift could pin.
+          additionalProperties:
+            $ref: "#/components/schemas/PinOffer"
+        pins:
+          type: array
+          description: >-
+            The hidden dependencies every resolve of this analysis held,
+            sorted by name. Absent when it pinned none, and from an analysis
+            written before sealift could pin.
+          items:
+            $ref: "#/components/schemas/PinChoice"
         advisories:
           type: object
           description: >-
@@ -2617,7 +2705,9 @@ components:
         npm add only and names one package the add brings or moves.
         `missing` names one dependency the analysis left out. `signal`
         names, as name@version, one package the selection ships with a
-        supply-chain signal, or every package of a need's group.
+        supply-chain signal, or every package of a need's group. `pin`
+        names one hidden dependency the analysis pinned; absent before
+        sealift could pin.
       properties:
         kind:
           type: string
@@ -2628,6 +2718,7 @@ components:
             - peer-mismatch
             - missing
             - signal
+            - pin
         dependencies:
           type: array
           minItems: 1
@@ -2700,7 +2791,7 @@ components:
       properties:
         kind:
           type: string
-          description: A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing and signal.
+          description: A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken.
         dependencies:
           type: array
           items:

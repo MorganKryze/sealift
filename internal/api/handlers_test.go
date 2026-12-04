@@ -3858,3 +3858,37 @@ func TestASignalReasonNamingAPackageAtItsBoundsPassesTheBound(t *testing.T) {
 		t.Errorf("the export refused a signal reason at its bounds: %s", data)
 	}
 }
+
+const pinOfferRanking = `{"target":{"os":"linux","cpu":"x64","libc":"glibc","node":"22.17.1","pnpmVer":"10.34.5"},"before":[0,0,0,0,0],"dependencies":[],"warnings":[],` +
+	`"signals":[{"name":"tiny","version":"1.3.0","path":["react","parent"],"signals":[{"kind":"new-publisher","seen":"2026-12-03","source":{"kind":"registry","host":"registry.npmjs.org"},"facts":{"publisher":"mallory"}}]}],` +
+	`"pinOffers":{"tiny@1.3.0":{"version":"1.1.0","held":"1.0.0"}}}`
+
+func TestQueuesAnAnalysisWithPins(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking})
+	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.1.0","reason":"The earlier maintainer's line."}]}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("status = %d (%v), want 202", status, body)
+	}
+	id, _ := body["id"].(string)
+	waitForTerminalState(t, h, p.ID, "analysis", id)
+	info, err := h.Store.AnalysisInfo(p.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pins []jobs.PinChoice
+	if err := json.Unmarshal(info.Pins, &pins); err != nil || len(pins) != 1 || pins[0].Name != "tiny" || pins[0].From != "1.3.0" || pins[0].To != "1.1.0" {
+		t.Errorf("pins.json = %s (%v), want tiny 1.3.0 held at 1.1.0", info.Pins, err)
+	}
+}
+
+func TestAnswers400WithTheCauseForAPinNotOffered(t *testing.T) {
+	srv, h := newTestServer(t)
+	p := newWithoutProject(t, h)
+	writeAnalysisFiles(t, h.Store, p.ID, "20261201T120000Z", map[string]string{"status.json": `{"state":"done"}`, "ranking.json": pinOfferRanking})
+	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.2.0","reason":"A newer one."}]}`)
+	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "does not offer tiny 1.2.0") {
+		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}

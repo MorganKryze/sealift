@@ -308,7 +308,11 @@ func cover(r Result, asks []asked, sc *signalCover, reasons []Reason) (coverage,
 	}
 	// A name listed under two dependency kinds has two entries: it needs
 	// what either of them needs.
-	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
+	needs := map[ReasonKind]map[string]bool{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}, PinReason: {}}
+	for _, p := range r.Pins {
+		known[p.Name] = true
+		needs[PinReason][p.Name] = true
+	}
 	for _, w := range r.Without {
 		known[w.Name] = true
 		needs[MissingReason][w.Name] = true
@@ -318,7 +322,7 @@ func cover(r Result, asks []asked, sc *signalCover, reasons []Reason) (coverage,
 		needs[CVEWithoutFixReason][a.dep.Name] = needs[CVEWithoutFixReason][a.dep.Name] || a.noFix()
 		needs[PeerMismatchReason][a.dep.Name] = needs[PeerMismatchReason][a.dep.Name] || len(a.peers) > 0
 	}
-	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}}
+	covered := coverage{MajorJumpReason: {}, CVEWithoutFixReason: {}, PeerMismatchReason: {}, MissingReason: {}, PinReason: {}}
 	var problems []string
 	for i, reason := range reasons {
 		if reason.Kind == SignalReason && sc != nil {
@@ -341,6 +345,10 @@ func cover(r Result, asks []asked, sc *signalCover, reasons []Reason) (coverage,
 		}
 		if n := len(reason.Dependencies); reason.Kind == PeerMismatchReason && n > 1 {
 			problems = append(problems, fmt.Sprintf("%s names %d packages, and a peer-mismatch reason covers one", at, n))
+			continue
+		}
+		if n := len(reason.Dependencies); reason.Kind == PinReason && n > 1 {
+			problems = append(problems, fmt.Sprintf("%s names %d dependencies, and a pin reason covers one", at, n))
 			continue
 		}
 		if n := len(reason.Dependencies); reason.Kind == MissingReason && n > 1 {
@@ -406,6 +414,7 @@ func checkOf(r Result, req ExportRequest, p policy.Review) ReviewCheck {
 		_, ok := covered[MissingReason][w.Name]
 		c.need(ReasonNeed{Kind: MissingReason, Dependencies: []string{w.Name}, Version: w.Version, Covered: ok}, missingWords(w))
 	}
+	pinNeeds(r, covered, &c)
 	for _, a := range asks {
 		d := a.dep
 		for _, v := range a.jumps {
@@ -590,6 +599,7 @@ func ReviewOf(r Result, req ExportRequest, projected *rank.Vector) archive.Revie
 	review.Missing = missingOf(r.Without, reasons)
 	review.SignalsChecked = signedCheck(r.SignalsChecked)
 	review.Signals = sc.signed(r.Signals, reasons)
+	review.Pins = signedPins(r.Pins, reasonFor)
 	if r.Add != nil {
 		// The asks of an add are the packages it brings: the unchanged
 		// count is the project's packages the add leaves as they were,

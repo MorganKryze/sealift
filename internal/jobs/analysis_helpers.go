@@ -79,8 +79,9 @@ func buildFullManifest(manifest npm.Manifest, overrides map[string]string) []byt
 // resolve runs one pnpm resolution in a fresh directory under the volume's
 // cache and returns the raw lockfile bytes and pnpm's combined output.
 // Every resolution holds to the minimum release age: any of these lockfiles
-// can reach an archive.
+// can reach an archive, and every pin holds in each of them.
 func (a *Analysis) resolve(ctx context.Context, manifest []byte) ([]byte, string, error) {
+	manifest = withPins(manifest, a.Pins)
 	dir, err := a.Store.NewResolveDir()
 	if err != nil {
 		return nil, "", err

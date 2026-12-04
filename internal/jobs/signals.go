@@ -350,6 +350,9 @@ func (r *run) readSignals(ctx context.Context, project []npm.LockPackage, outcom
 	}
 	orderSignalled(all)
 	r.result.Signals, checked.Count = keepSignalled(all)
+	if r.a.Add == nil {
+		r.pin = r.pinFacts(ctx, r.result.Signals, outcomes, byName, parallel)
+	}
 	r.result.SignalsChecked = checked
 	return nil
 }

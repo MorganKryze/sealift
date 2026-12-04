@@ -199,20 +199,21 @@ func (s *Service) SetOSV(c *osv.Client) {
 // committing that directory, on every path including failure and
 // cancellation.
 func (s *Service) QueueAnalysis(projectID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, "", nil)
+	return s.queueAnalysis(projectID, "", nil, nil)
 }
 
 // RetryAnalysis queues the analysis analysisID of project again: its add,
 // moves included, when it is an add that stopped, an update otherwise,
 // leaving out what that update left out.
 func (s *Service) RetryAnalysis(projectID, analysisID string) (store.AnalysisInfo, error) {
-	return s.queueAnalysis(projectID, analysisID, nil)
+	return s.queueAnalysis(projectID, analysisID, nil, nil)
 }
 
 // queueAnalysis queues an update of project, or the analysis retry names
 // again. names, when not nil, are the dependencies the update leaves out
-// (see AnalyseWithout).
-func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.AnalysisInfo, error) {
+// (see AnalyseWithout); pins, when not nil, the hidden dependencies it
+// holds (see AnalyseWithPins). A retry keeps the retried analysis' pins.
+func (s *Service) queueAnalysis(projectID, retry string, names []string, pins []PinRequest) (store.AnalysisInfo, error) {
 	unlock := s.lockProject(projectID)
 	defer unlock()
 	s.queueing.RLock()
@@ -228,7 +229,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 	if project.Ecosystem == store.Pip && (uv == nil || index == nil) {
 		return store.AnalysisInfo{}, errors.New("jobs: this server is not set up to analyse pip projects")
 	}
-	if retry != "" && names == nil {
+	if retry != "" && names == nil && pins == nil {
 		add, err := s.stoppedAdd(projectID, retry)
 		if err != nil {
 			return store.AnalysisInfo{}, err
@@ -237,7 +238,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			return s.queueAddLocked(project, *add)
 		}
 	}
-	if names != nil {
+	if names != nil || pins != nil {
 		s.mu.Lock()
 		_, busy := s.byProjectID[projectID]
 		s.mu.Unlock()
@@ -246,6 +247,10 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 		}
 	}
 	without, err := s.withoutFor(project, retry, names)
+	if err != nil {
+		return store.AnalysisInfo{}, err
+	}
+	pinned, err := s.pinsFor(project, retry, pins)
 	if err != nil {
 		return store.AnalysisInfo{}, err
 	}
@@ -271,6 +276,12 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 			return store.AnalysisInfo{}, fmt.Errorf("jobs: write without.json: %w", err)
 		}
 	}
+	if len(pinned) > 0 {
+		if err := s.store.WriteJSON(filepath.Join(pending.Path(), "pins.json"), pinned); err != nil {
+			_ = pending.Discard()
+			return store.AnalysisInfo{}, fmt.Errorf("jobs: write pins.json: %w", err)
+		}
+	}
 	createdAt, _ := store.JobCreatedAt(pending.ID())
 	if err := s.seedPending(pending, createdAt, project); err != nil {
 		_ = pending.Discard()
@@ -290,6 +301,7 @@ func (s *Service) queueAnalysis(projectID, retry string, names []string) (store.
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 		Without:  without,
+		Pins:     pinned,
 	}
 	if project.Ecosystem == store.Pip {
 		job = &PipAnalysis{

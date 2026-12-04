@@ -2062,3 +2062,36 @@ func TestCheckReasonsAsksOneReasonEachForScopedPackagesWithNoPublisherRead(t *te
 		t.Errorf("needs = %+v, want one each: an account not read names no group", got)
 	}
 }
+
+func TestAsksOnePinReasonPerPin(t *testing.T) {
+	r := Result{Pins: []PinChoice{
+		{Name: "tiny", From: "1.3.0", To: "1.1.0", Reason: "Held."},
+		{Name: "@scope/small", From: "2.0.0", To: "1.9.0", Reason: "Held."},
+	}}
+	c := checkOf(r, ExportRequest{Reasons: []Reason{{Kind: PinReason, Dependencies: []string{"tiny"}, Text: "The earlier maintainer's line."}}}, askReasons())
+	var needs []ReasonNeed
+	for _, n := range c.Needs {
+		if n.Kind == PinReason {
+			needs = append(needs, n)
+		}
+	}
+	if len(needs) != 2 || !needs[0].Covered || needs[1].Covered || needs[1].Dependencies[0] != "@scope/small" || needs[1].Version != "1.9.0" || needs[1].From != "2.0.0" {
+		t.Errorf("pin needs = %+v, want tiny covered and @scope/small 2.0.0 to 1.9.0 asked", needs)
+	}
+	if !slices.Contains(c.problems, "@scope/small held at 1.9.0 in place of 2.0.0 needs a reason") {
+		t.Errorf("problems = %q, want the uncovered pin named", c.problems)
+	}
+}
+
+func TestSignsAPinWithTheVersionTheResolveWouldHaveTaken(t *testing.T) {
+	r := Result{Pins: []PinChoice{{Name: "tiny", From: "1.3.0", To: "1.1.0", Path: []string{"react", "parent"}, Reason: "Held."}}}
+	req := ExportRequest{Reasons: []Reason{{Kind: PinReason, Dependencies: []string{"tiny"}, Text: " The earlier maintainer's line. "}}}
+	review := ReviewOf(r, req, nil)
+	want := []archive.ReviewPin{{Name: "tiny", From: "1.3.0", To: "1.1.0", Path: []string{"react", "parent"}, Reason: "The earlier maintainer's line."}}
+	if !reflect.DeepEqual(review.Pins, want) {
+		t.Errorf("review.pins = %+v, want %+v", review.Pins, want)
+	}
+	if err := archive.CheckReview(review, archive.NPM); err != nil {
+		t.Errorf("the import would keep the review out: %v", err)
+	}
+}

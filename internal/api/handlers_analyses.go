@@ -3,14 +3,17 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
+	"github.com/MorganKryze/sealift/internal/jobs"
 	"github.com/MorganKryze/sealift/internal/store"
 )
 
 // QueueAnalysis queues an analysis for the project, or retries the one
-// the request names, leaving out the dependencies a body names.
+// the request names, leaving out the dependencies a body names or holding
+// the hidden ones it pins.
 func (h *Handlers) QueueAnalysis(_ context.Context, req QueueAnalysisRequestObject) (QueueAnalysisResponseObject, error) {
 	if missing := h.notReady(); missing != nil {
 		return QueueAnalysisdefaultApplicationProblemPlusJSONResponse(toolsMissingProblem(missing)), nil
@@ -25,9 +28,26 @@ func (h *Handlers) QueueAnalysis(_ context.Context, req QueueAnalysisRequestObje
 		if req.Params.Retry != nil {
 			retry = *req.Params.Retry
 		}
-		names := req.Body.Without
-		queue = func(projectID string) (store.AnalysisInfo, error) {
-			return h.Service.AnalyseWithout(projectID, retry, names)
+		switch body := *req.Body; {
+		case body.Pins != nil && body.Without != nil:
+			return QueueAnalysisdefaultApplicationProblemPlusJSONResponse(autoProblem("queue analysis",
+				fmt.Errorf("%w: a request either leaves dependencies out or pins them", jobs.ErrPin))), nil
+		case body.Pins != nil:
+			pins := make([]jobs.PinRequest, len(*body.Pins))
+			for i, p := range *body.Pins {
+				pins[i] = jobs.PinRequest{Name: p.Name, Version: p.Version, Reason: p.Reason}
+			}
+			queue = func(projectID string) (store.AnalysisInfo, error) {
+				return h.Service.AnalyseWithPins(projectID, retry, pins)
+			}
+		default:
+			names := []string{}
+			if body.Without != nil {
+				names = *body.Without
+			}
+			queue = func(projectID string) (store.AnalysisInfo, error) {
+				return h.Service.AnalyseWithout(projectID, retry, names)
+			}
 		}
 	}
 	info, err := queue(req.ProjectId)

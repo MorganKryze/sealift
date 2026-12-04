@@ -38,6 +38,9 @@ type Analysis struct {
 	// Without lists the dependencies of the set this update leaves out,
 	// as without.json holds them; nil when it leaves none out.
 	Without []MissingDependency
+	// Pins holds hidden dependencies at an earlier publisher's version in
+	// every resolve, as pins.json holds them; nil when it pins none.
+	Pins []PinChoice
 
 	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
 
@@ -62,6 +65,11 @@ type Result struct {
 	Signals        []Signalled     `json:"signals,omitempty"`
 	Malicious      []Malicious     `json:"malicious,omitempty"`
 	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+	// The version Pin offers for each hidden signalled package, by
+	// name@version, and the pins every resolve held; absent when none,
+	// and before sealift could pin.
+	PinOffers map[string]PinOffer `json:"pinOffers,omitempty"`
+	Pins      []PinChoice         `json:"pins,omitempty"`
 }
 
 // Advisory is what one CVE does, from the Trivy report, cleaned and bounded.
@@ -286,6 +294,8 @@ type run struct {
 	missing *Missing
 	// malicious holds OSV's entries by name@version, once read.
 	malicious map[string][]Malicious
+	// pin is what the pin offers read, gathered with the signals.
+	pin pinInput
 }
 
 // warn records msg as one of the result's warnings, cleaned as a failure
@@ -488,6 +498,8 @@ func (a *Analysis) Run(ctx context.Context, emit func(Event)) (err error) {
 	}
 
 	r.stepCheckCombined(manifest)
+	r.result.PinOffers = pinOffers(*r.result, r.pin)
+	r.result.Pins = a.Pins
 
 	if werr := a.Store.WriteJSON(filepath.Join(a.Dir, "ranking.json"), r.result); werr != nil {
 		return fmt.Errorf("jobs: write ranking.json: %w", werr)
