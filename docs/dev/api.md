@@ -201,9 +201,9 @@ Each kind sets its own `facts`, and leaves the others absent:
 | `new-package` | `created`, the first version's date, and `versions`, the number published. |
 | `install-script` | `script`, its `command` cut to 200 characters, and `previous`, the version compared. |
 
-A signal's `notRead` names the facts it could not read, such as the earlier version's attestation.
+A signal's `notRead` names the facts it could not read, such as the earlier version's attestation. A pip package's `notRead` lists `roles` when the index served none, and `roles: no earlier record` when the last sealed crossing held it at another version and recorded no roles to compare with.
 
-A pip package also carries `roles`, the accounts with a role on its project (`role`, `user`). A package the last sealed crossing held at its version, or whose roles the index did not serve, carries the roles that crossing recorded; a pip New publisher's `facts.recorded` names them, and `facts.notRead` says when this analysis read none. An analysis written before sealift read signals has none of these fields.
+A pip package also carries `roles`, the accounts with a role on its project (`role`, `user`). A package the last sealed crossing held at its version, or whose roles the index did not serve, carries the roles that crossing recorded. Only a package held at its version is sure to carry them: `signals` keeps a bounded number of entries, so the one that lists `roles` under `notRead` may be left out. A pip New publisher's `facts.recorded` names them, and `facts.notRead` says when this analysis read none. An analysis written before sealift read signals has none of these fields.
 
 ## Exports
 

@@ -1029,7 +1029,7 @@ type PipPackage struct {
 	// Previous The package as the previous crossing held it. Absent for a package new since then, and when the analysis records no previous crossing.
 	Previous *PipPrevious `json:"previous,omitempty"`
 
-	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. Carried roles are the ones of a package whose `previous.version` is its version, or whose entry in `signals` lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them.
+	// Roles The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them.
 	Roles   *[]PipRole `json:"roles,omitempty"`
 	Version string     `json:"version"`
 
@@ -1428,7 +1428,7 @@ type Signalled struct {
 	Direct *bool  `json:"direct,omitempty"`
 	Name   string `json:"name"`
 
-	// NotRead Facts the registry did not answer, which raised no signal. Absent when every fact was read.
+	// NotRead Facts the registry did not answer, which raised no signal, such as `roles`. A pip package whose roles were read, held by the last sealed crossing at another version that recorded none, lists `roles: no earlier record`. Absent when every fact was read.
 	NotRead *[]string `json:"notRead,omitempty"`
 
 	// Path The shortest path of names from a direct dependency to the package that pulls this one in, first in name order on a tie. Absent for a direct dependency.

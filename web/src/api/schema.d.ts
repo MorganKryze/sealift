@@ -1005,7 +1005,7 @@ export interface components {
             /** @description The UTC days of the earlier versions, oldest first, the newest 500. */
             dates?: string[];
             signals: components["schemas"]["PackageSignal"][];
-            /** @description Facts the registry did not answer, which raised no signal. Absent when every fact was read. */
+            /** @description Facts the registry did not answer, which raised no signal, such as `roles`. A pip package whose roles were read, held by the last sealed crossing at another version that recorded none, lists `roles: no earlier record`. Absent when every fact was read. */
             notRead?: string[];
         };
         /** @description One signal, with the day it was read, its source and its raw facts. */
@@ -1179,7 +1179,7 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
-            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. Carried roles are the ones of a package whose `previous.version` is its version, or whose entry in `signals` lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
+            /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
         };
         /** @description A line of a requirements file that pins a package */
