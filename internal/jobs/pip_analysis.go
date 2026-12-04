@@ -204,6 +204,10 @@ type pipRun struct {
 	listed     int                          // newer releases the ranking lists, up to maxListedPerAnalysis
 	hashesKept int                          // sha256 values the ranking stores, up to maxStoredHashes
 	alone      map[string][]runner.Resolved // each pin's own resolution the ranking ran, by name@version
+	releases   [][]pip.Release              // each ranked pin's newer releases, in its candidates' order
+	// landed lists, by pin name, every version the proposal held: the
+	// ranking's, then each one a take-back moved it to.
+	landed map[string][]string
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -304,6 +308,7 @@ func (r *pipRun) resolveAndScan() error {
 	if err := r.stepProposal(); err != nil {
 		return err
 	}
+	r.storeHashes(r.result.Pins, r.releases)
 	return r.stepReadSignals()
 }
 

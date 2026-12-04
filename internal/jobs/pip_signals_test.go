@@ -432,6 +432,28 @@ func TestPipReadSignalsKeepsTheRolesOfAPackageHeldAtTheSameVersion(t *testing.T)
 	}
 }
 
+func TestPipReadSignalsKeepsTheRolesOfAPackageOnlyTheProposedSetHoldsAtTheLastSealedVersion(t *testing.T) {
+	st, project := pipSignalStore(t)
+	sealed := sealedPkg("demo", "2.0")
+	sealed.Roles = []PipRole{{Role: "Owner", User: "alice"}}
+	sealedCrossing(t, st, project.ID, signalsNow.Add(-48*time.Hour), store.Done, sealed)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})
+	index.roles["demo"] = ownership("Owner mallory")
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("demo", "1.0"))
+	proposed := enteringPkg("demo", "2.0")
+	proposed.Previous = &PipPrevious{Version: "2.0", CVEs: []PipFinding{}}
+	r.result.Proposed = &PipProposal{Packages: []PipPackage{proposed}}
+	if err := r.stepReadSignals(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.result.Proposed.Packages[0].Roles; !slices.Equal(got, sealed.Roles) {
+		t.Errorf("the proposed demo 2.0 has roles %+v, want alice carried from the last sealed crossing", got)
+	}
+	if got := r.result.Packages[0].Roles; len(got) != 1 || got[0].User != "mallory" {
+		t.Errorf("the pinned demo 1.0 has roles %+v, want mallory as the index serves them", got)
+	}
+}
+
 func TestPipReadSignalsRecordsWhatOSVLists(t *testing.T) {
 	st, project := pipSignalStore(t)
 	index := newFakeSignalIndex(t, map[string][]pipRel{"demo": oldRels("0.9", "1.0", "2.0")})

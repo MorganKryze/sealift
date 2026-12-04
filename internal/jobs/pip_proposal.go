@@ -60,9 +60,11 @@ const (
 // answer, fails the step: no proposal is taken back for it.
 func (r *pipRun) stepProposal() error {
 	proposal := map[string]string{}
+	r.landed = map[string][]string{}
 	for _, p := range r.result.Pins {
 		if p.Proposed != "" {
 			proposal[p.Name] = p.Proposed
+			r.landed[p.Name] = []string{p.Proposed}
 		}
 	}
 	if len(proposal) == 0 {
@@ -112,6 +114,7 @@ func (r *pipRun) stepProposal() error {
 			delete(proposal, name)
 			if to != pin.Version {
 				pin.Proposed, proposal[name] = to, to
+				r.landed[name] = append(r.landed[name], to)
 			}
 		}
 		// Every proposal went back to its pinned version: the pins as

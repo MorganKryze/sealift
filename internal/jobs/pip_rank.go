@@ -133,8 +133,7 @@ func (r *pipRun) stepCandidates() error {
 	}
 	return r.runStep("rank", func() error {
 		r.rank(pins, tries, index)
-		r.storeHashes(pins, releases)
-		r.result.Pins = pins
+		r.result.Pins, r.releases = pins, releases
 		return nil
 	})
 }
@@ -216,15 +215,16 @@ func (r *pipRun) listCandidates(p *PipPin) []pip.Release {
 }
 
 // storeHashes gives each open candidate of a pin written with --hash its
-// release's hashes once the ranking has run: the proposed versions first,
-// then the other analysed ones, then the rest, each pass by pin name and
-// newest first, so past maxStoredHashes the candidates left without are
-// the least likely chosen. A blocked candidate is never chosen, so it
+// release's hashes once the proposal stands: every version the proposal
+// landed on first, then the other analysed ones, then the rest, each pass
+// by pin name and newest first, so past maxStoredHashes the candidates
+// left without are the least likely chosen, and a take-back never loses
+// the hashes its pin needs. A blocked candidate is never chosen, so it
 // keeps none.
 func (r *pipRun) storeHashes(pins []PipPin, releases [][]pip.Release) {
 	pass := func(p PipPin, c PipCandidate) int {
 		switch {
-		case c.Version == p.Proposed:
+		case c.Version == p.Proposed || slices.Contains(r.landed[p.Name], c.Version):
 			return 0
 		case c.Analysed:
 			return 1

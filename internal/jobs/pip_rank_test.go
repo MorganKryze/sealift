@@ -811,6 +811,7 @@ func TestPipRankingStoresTheLikelyChoicesHashesFirst(t *testing.T) {
 			if err := r.stepCandidates(); err != nil {
 				t.Fatalf("stepCandidates: %v", err)
 			}
+			r.storeHashes(r.result.Pins, r.releases)
 			if len(r.result.Pins) != 2 || r.result.Pins[1].Proposed != "3.19.1" {
 				t.Fatalf("pins = %+v, want attrs and zipp, zipp proposing 3.19.1", r.result.Pins)
 			}
@@ -833,6 +834,73 @@ func TestPipRankingStoresTheLikelyChoicesHashesFirst(t *testing.T) {
 				t.Errorf("%d hashes kept, want %d", r.hashesKept, maxStoredHashes)
 			}
 		})
+	}
+}
+
+// TestPipRankingKeepsTheHashesOfTheVersionATakeBackLandsOn ranks two pins
+// written with --hash with room for three more hashes: zipp proposes
+// 3.19.2, whose set does not resolve, so the proposal goes back to 3.19.1.
+// Every version the proposal lands on keeps its hash before attrs's
+// analysed 25.1.0, and attrs's 23.1.1 gets none.
+func TestPipRankingKeepsTheHashesOfTheVersionATakeBackLandsOn(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	a, _ := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget,
+		reqFile("requirements.txt", "attrs==23.1.0 --hash=sha256:"+sha+"\nzipp==3.19.0 --hash=sha256:"+sha+"\n"))
+	a.Settings.MinReleaseAgeDays = 7
+	main := resolved("attrs", "23.1.0", "zipp", "3.19.0")
+	a.Uv = &fakeUv{
+		setOf: func(in runner.CompileInput) []runner.Resolved {
+			if name, version, ok := aloneOf(in); ok {
+				return resolved(name, version)
+			}
+			return honoured(main, in)
+		},
+		errOf: func(in runner.CompileInput) error {
+			if _, _, ok := aloneOf(in); !ok && strings.Contains(string(in.Requirements), "zipp==3.19.2") {
+				return errors.New("No solution found when resolving dependencies")
+			}
+			return nil
+		},
+	}
+	ix := serveWheels(t, a, main)
+	for _, v := range []string{"23.1.1", "25.1.0"} {
+		ix.Add(piptest.Dist{Name: "attrs", Version: v, Tag: "py3-none-any", Uploaded: released})
+	}
+	for _, v := range []string{"3.19.1", "3.19.2"} {
+		ix.Add(piptest.Dist{Name: "zipp", Version: v, Tag: "py3-none-any", Uploaded: released})
+	}
+	a.Trivy = &sbomTrivy{rows: [][5]string{
+		{"zipp", "3.19.0", "CVE-2024-5569", "LOW", "3.19.2"},
+		{"zipp", "3.19.1", "CVE-2024-5569", "LOW", "3.19.2"},
+	}}
+	r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}}, a: a,
+		start: time.Now().Truncate(time.Second), resolved: main, result: &PipResult{Warnings: []string{}}}
+	if err := r.stepValidate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	r.pins = r.targetPins()
+	r.hashesKept = maxStoredHashes - 3
+	if err := r.stepCandidates(); err != nil {
+		t.Fatalf("stepCandidates: %v", err)
+	}
+	if err := r.stepProposal(); err != nil {
+		t.Fatalf("stepProposal: %v", err)
+	}
+	r.storeHashes(r.result.Pins, r.releases)
+	if got := r.result.Pins[1].Proposed; got != "3.19.1" {
+		t.Fatalf("zipp proposes %q, want 3.19.1 after the take-back", got)
+	}
+	kept := []string{"zipp 3.19.2", "zipp 3.19.1", "attrs 25.1.0"}
+	for _, p := range r.result.Pins {
+		for _, c := range p.Candidates {
+			want := 0
+			if slices.Contains(kept, p.Name+" "+c.Version) {
+				want = 1
+			}
+			if len(c.Hashes) != want {
+				t.Errorf("%s %s (analysed %t) keeps %d hashes, want %d", p.Name, c.Version, c.Analysed, len(c.Hashes), want)
+			}
+		}
 	}
 }
 
