@@ -1245,9 +1245,9 @@ export interface components {
             vector?: number[];
             /** @description The pin's own CVE ids it fixes; absent when none. */
             fixes?: string[];
-            /** @description The sha256 of each file of the release, sorted, for a pin written with --hash; absent otherwise and past 300 files. */
+            /** @description The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise and past 300 files. */
             hashes?: string[];
-            /** @description Files of the release the index listed without a sha256; absent when none. */
+            /** @description Files of the release its hashes leave out: listed without a sha256, yanked, or uploaded inside the minimum release age or at no known time; absent when none. */
             missingHashes?: number;
         };
         /** @description A line of a requirements file that pins a package */

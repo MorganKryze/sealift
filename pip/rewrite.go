@@ -28,7 +28,7 @@ const maxHashBytes = len(hashOption) + 64 + maxSeparatorBytes
 type Move struct {
 	Version string
 	Hashes  []string // sha256 hex of each file of the release that had one
-	Missing int      // files of the release the index listed without a sha256
+	Missing int      // files of the release Hashes leaves out
 }
 
 // HashState says what a rewrite did to a pin's --hash options.

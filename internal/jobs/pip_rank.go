@@ -182,7 +182,7 @@ func (r *pipRun) listCandidates(p *PipPin) {
 			c.Blocks = append([]string{blockYanked}, c.Blocks...)
 		}
 		if p.Hashed {
-			c.Hashes, c.Missing = releaseHashes(rel)
+			c.Hashes, c.Missing = releaseHashes(rel, cut)
 		}
 		p.Candidates = append(p.Candidates, c)
 	}
@@ -199,19 +199,26 @@ func (r *pipRun) releasesOf(name, version string) ([]pip.Release, error) {
 	return r.a.Index.Releases(r.ctx, name)
 }
 
-// releaseHashes returns the sha256 of each file of a release, sorted, and
-// how many files the index listed without one it reads; past 300 files it
-// keeps none, as the rewrite then drops the pin's options.
-func releaseHashes(rel pip.Release) ([]string, int) {
+// releaseHashes returns the sha256 of each file of a release that passes
+// the gates a chosen wheel passes, sorted, and how many files it leaves
+// out: one with no sha256, a yanked one, or one with no upload time or
+// uploaded after cut, which a later upload to an old release would be.
+// Past 300 files it keeps none, as the rewrite then drops the options.
+func releaseHashes(rel pip.Release, cut time.Time) ([]string, int) {
 	if total := len(rel.Files) + rel.LeftOut; total > maxPinHashes {
 		return nil, total
 	}
 	hashes := make([]string, 0, len(rel.Files))
+	missing := rel.LeftOut
 	for _, f := range rel.Files {
+		if f.Yanked || f.UploadTime.IsZero() || f.UploadTime.After(cut) {
+			missing++
+			continue
+		}
 		hashes = append(hashes, f.Sha256)
 	}
 	slices.Sort(hashes)
-	return slices.Compact(hashes), rel.LeftOut
+	return slices.Compact(hashes), missing
 }
 
 // maxPinHashes is the most files of a release whose hashes a pin keeps.

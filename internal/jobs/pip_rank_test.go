@@ -512,23 +512,57 @@ func TestPipRankingWarnsWhenAPinnedVersionDoesNotResolveAlone(t *testing.T) {
 	}
 }
 
+// pageRun returns a run whose index serves requests' page with files, each
+// a JSON file entry, the release cut seven days before now.
+func pageRun(t *testing.T, files ...string) *pipRun {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+		fmt.Fprint(w, `{"meta":{"api-version":"1.1"},"name":"requests","files":[`+strings.Join(files, ",")+`]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}},
+		a: &PipAnalysis{Index: &pip.Client{Index: srv.URL + "/simple/"}, Project: store.Project{PipTarget: store.DefaultPipTarget},
+			Settings: store.Settings{MinReleaseAgeDays: 7}},
+		start: time.Now(), result: &PipResult{Warnings: []string{}}}
+}
+
+// pageFile is one file entry of a JSON simple page; uploaded "" leaves the
+// upload time out.
+func pageFile(name, sha, uploaded string, yanked bool) string {
+	f := `{"filename":"` + name + `","url":"/f/` + name + `","hashes":{"sha256":"` + sha + `"}`
+	if uploaded != "" {
+		f += `,"upload-time":"` + uploaded + `"`
+	}
+	if yanked {
+		f += `,"yanked":true`
+	}
+	return f + "}"
+}
+
 func TestPipRankingCountsTheFilesOfARelease(t *testing.T) {
+	old := time.Now().AddDate(0, -6, 0).UTC().Format(time.RFC3339)
+	wheel := strings.Repeat("ab", 32)
 	t.Run("counts the files a release lists with no sha256 for a pin written with --hash", func(t *testing.T) {
-		sha := strings.Repeat("ab", 32)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
-			fmt.Fprint(w, `{"meta":{"api-version":"1.1"},"name":"requests","files":[`+
-				`{"filename":"requests-2.32.3-py3-none-any.whl","url":"/f/requests-2.32.3-py3-none-any.whl","hashes":{"sha256":"`+sha+`"}},`+
-				`{"filename":"requests-2.32.3.tar.gz","url":"/f/requests-2.32.3.tar.gz","hashes":{"md5":"0123"}}]}`)
-		}))
-		t.Cleanup(srv.Close)
-		r := &pipRun{stepLog: stepLog{ctx: context.Background(), emit: func(Event) {}},
-			a:      &PipAnalysis{Index: &pip.Client{Index: srv.URL + "/simple/"}, Project: store.Project{PipTarget: store.DefaultPipTarget}},
-			result: &PipResult{Warnings: []string{}}}
+		r := pageRun(t, pageFile("requests-2.32.3-py3-none-any.whl", wheel, old, false),
+			`{"filename":"requests-2.32.3.tar.gz","url":"/f/requests-2.32.3.tar.gz","hashes":{"md5":"0123"},"upload-time":"`+old+`"}`)
 		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
 		r.listCandidates(&p)
-		if len(p.Candidates) != 1 || !slices.Equal(p.Candidates[0].Hashes, []string{sha}) || p.Candidates[0].Missing != 1 {
+		if len(p.Candidates) != 1 || !slices.Equal(p.Candidates[0].Hashes, []string{wheel}) || p.Candidates[0].Missing != 1 {
 			t.Errorf("candidates = %+v, want 2.32.3 with its wheel's hash and one file missing a hash", p.Candidates)
+		}
+	})
+	t.Run("hashes only the files uploaded before the release cut and not yanked, the rest missing", func(t *testing.T) {
+		late := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+		r := pageRun(t, pageFile("requests-2.32.3-py3-none-any.whl", wheel, old, false),
+			pageFile("requests-2.32.3.tar.gz", strings.Repeat("cd", 32), late, false),
+			pageFile("requests-2.32.3-cp312-cp312-win_amd64.whl", strings.Repeat("ef", 32), old, true),
+			pageFile("requests-2.32.3-cp312-cp312-macosx_11_0_arm64.whl", strings.Repeat("01", 32), "", false))
+		p := PipPin{Name: "requests", Version: "2.31.0", Hashed: true, Candidates: []PipCandidate{}}
+		r.listCandidates(&p)
+		if len(p.Candidates) != 1 || len(p.Candidates[0].Blocks) != 0 ||
+			!slices.Equal(p.Candidates[0].Hashes, []string{wheel}) || p.Candidates[0].Missing != 3 {
+			t.Errorf("candidates = %+v, want 2.32.3 open with its old wheel's hash and the late, yanked and undated files missing", p.Candidates)
 		}
 	})
 }

@@ -1069,13 +1069,13 @@ type PipCandidate struct {
 	// Fixes The pin's own CVE ids it fixes; absent when none.
 	Fixes *[]string `json:"fixes,omitempty"`
 
-	// Hashes The sha256 of each file of the release, sorted, for a pin written with --hash; absent otherwise and past 300 files.
+	// Hashes The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise and past 300 files.
 	Hashes *[]string `json:"hashes,omitempty"`
 
 	// Key True for a key version, analysed first; absent otherwise.
 	Key *bool `json:"key,omitempty"`
 
-	// MissingHashes Files of the release the index listed without a sha256; absent when none.
+	// MissingHashes Files of the release its hashes leave out: listed without a sha256, yanked, or uploaded inside the minimum release age or at no known time; absent when none.
 	MissingHashes *int `json:"missingHashes,omitempty"`
 
 	// Uploaded The day, YYYY-MM-DD in UTC, the file for the target was uploaded; absent when the index gives no time or has no file for the target.

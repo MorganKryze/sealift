@@ -2537,15 +2537,17 @@ components:
         hashes:
           type: array
           description: >-
-            The sha256 of each file of the release, sorted, for a pin written
+            The sha256 of each file of the release that is not yanked and was
+            uploaded before the minimum release age, sorted, for a pin written
             with --hash; absent otherwise and past 300 files.
           items:
             type: string
         missingHashes:
           type: integer
           description: >-
-            Files of the release the index listed without a sha256; absent
-            when none.
+            Files of the release its hashes leave out: listed without a
+            sha256, yanked, or uploaded inside the minimum release age or at
+            no known time; absent when none.
     PipPlace:
       type: object
       description: A line of a requirements file that pins a package
