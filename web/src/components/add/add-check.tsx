@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { Box, CircleX, FlaskConical, FolderGit2, LoaderCircle, PackagePlus, Plus, RotateCcw, RotateCw, TriangleAlert } from "lucide-react"
+import { Ban, Box, CircleX, FlaskConical, FolderGit2, LoaderCircle, PackagePlus, PenLine, Plus, RotateCcw, RotateCw, TriangleAlert } from "lucide-react"
 import { useEffect, useId, useRef, useState } from "react"
 
 import { lookupPackage, queueAdd, type Lookup } from "@/api/adds"
@@ -10,6 +10,7 @@ import { getInstance, getSettings } from "@/api/settings"
 import { AddConflict, MissingPeerRow } from "@/components/add/add-conflict"
 import { AddTable } from "@/components/add/add-table"
 import { ProjectHead, ProjectPick } from "@/components/add/project-pick"
+import { RefusedBlock } from "@/components/add/refused-block"
 import { StepBar, stepBarStep } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -106,9 +107,10 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
     look({ ...row, version }, ecosystem, true)
   }
 
-  function add(input: string) {
-    const next = addNames(rows, input, ecosystem)
-    const fresh = next.rows.filter((row) => !rows.includes(row))
+  // `from` is the rows the names join: the page's, or those left once a refused row is replaced.
+  function add(input: string, from = rows) {
+    const next = addNames(from, input, ecosystem)
+    const fresh = next.rows.filter((row) => !from.includes(row))
     setNotAdded(next.notAdded)
     if (fresh.length === 0) return
     setRows(next.rows)
@@ -141,6 +143,24 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
     setRows((now) => now.filter((row) => row.key !== key))
     setNotAdded(0)
     refocus.current = true
+  }
+
+  const keyOf = (name: string) => rows.find((row) => (row.lookup?.name ?? row.name) === name)?.key
+
+  function removeRefused(name: string) {
+    const key = keyOf(name)
+    if (key) remove(key)
+  }
+
+  // A refused pip release leaves for its binary package at the same version, looked up as a new row.
+  function useInstead(name: string, alternative: string) {
+    const row = rows.find((r) => (r.lookup?.name ?? r.name) === name)
+    if (!row) return
+    asked.current.get(row.key)?.abort()
+    asked.current.delete(row.key)
+    const version = row.lookup?.version ?? row.version
+    const typed = version ? (ecosystem === "pip" ? `${alternative}==${version}` : `${alternative}@${version}`) : alternative
+    add(typed, rows.filter((r) => r.key !== row.key))
   }
 
   function choose(key: string, version: string) {
@@ -201,7 +221,12 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
     refocus.current = false
     field.current?.focus()
   })
-  const reason = waiting ? "Choose a project first" : blockingWords(rows, missing.length)
+  const refused = rows.filter((row) => row.state === "refused")
+  const counted = rows.filter((row) => row.state !== "refused")
+  const blocking = waiting ? "Choose a project first" : blockingWords(rows, missing.length)
+  const refusedFirst = !waiting && refused.length > 0 && !blocking?.startsWith("Looking up")
+  const reason = refusedFirst ? `${refused.length} ${refused.length === 1 ? "refused package" : "refused packages"} to remove first` : blocking
+  const asking = counted.filter((row) => row.state !== "looking-up" && (row.lookup?.signals?.length ?? 0) > 0).length
   const target = settingsQuery.data?.target
   const pipTarget = instanceQuery.data?.policy.pipTarget
   const locked = rows.length > 0 || start.isPending
@@ -368,6 +393,11 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
             {`${packages(notAdded)} not added: an add holds at most ${MAX_ADD_PACKAGES}.`}
           </p>
         ) : null}
+        {refused.length > 0 ? (
+          <div className="border-t border-rule-2 p-3">
+            <RefusedBlock rows={refused.flatMap((row) => (row.lookup ? [row.lookup] : []))} onRemove={removeRefused} onUse={useInstead} />
+          </div>
+        ) : null}
         {conflicts.length > 0 ? (
           <div className="grid gap-3 border-t border-rule-2 p-3">
             {conflicts.map((conflict) => (
@@ -375,10 +405,10 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
             ))}
           </div>
         ) : null}
-        {rows.length > 0 ? (
+        {counted.length > 0 ? (
           <div className="border-t border-rule-2 px-1 pb-1">
             <AddTable
-              rows={rows}
+              rows={counted}
               ecosystem={ecosystem}
               withProject={Boolean(picked)}
               onRemove={remove}
@@ -411,9 +441,15 @@ export function AddCheck({ project, from }: { project?: string; from?: string })
       ) : null}
 
       <div className="mt-7 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        {asking > 0 ? (
+          <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-2">
+            <PenLine aria-hidden="true" className="size-4 text-warn" />
+            {`${packages(asking)} ${asking === 1 ? "asks" : "ask"} a reason in Review`}
+          </span>
+        ) : null}
         {reason ? (
           <span id={reasonId} className="inline-flex items-center gap-1.5 text-[13px] text-muted">
-            {rows.length > 0 && !reason.startsWith("Looking up") ? <TriangleAlert aria-hidden="true" className="size-4 text-warn" /> : null}
+            {refusedFirst ? <Ban aria-hidden="true" className="size-4 text-bad" /> : rows.length > 0 && !reason.startsWith("Looking up") ? <TriangleAlert aria-hidden="true" className="size-4 text-warn" /> : null}
             {reason}
           </span>
         ) : null}

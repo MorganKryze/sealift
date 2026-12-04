@@ -1,18 +1,23 @@
-import { ChevronDown, CircleX, LoaderCircle, TriangleAlert, X } from "lucide-react"
+import { CircleCheck, ChevronDown, CircleX, LoaderCircle, Package, TriangleAlert, X } from "lucide-react"
 import { Fragment, useState, type ReactNode } from "react"
 
 import type { LookupCve } from "@/api/adds"
 import type { components } from "@/api/schema"
 import { SeverityMark, severityOf } from "@/components/session/review-panels"
 import { Button } from "@/components/ui/button"
-import { Term } from "@/components/ui/term"
-import { cveCounts, legendTotals, licenceShown, severityCounts, type AddRow, type Ecosystem } from "@/lib/addRows"
+import { KIND_TERMS, SignalFacts } from "@/components/signals/signal-facts"
+import { Term, type TermId } from "@/components/ui/term"
+import { cveCounts, legendTotals, licenceShown, needsFix, severityCounts, type AddRow, type Ecosystem } from "@/lib/addRows"
+import { orderSignalled, suites } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
 const SEVERITIES = ["critical", "high", "medium", "low"] as const
 const REGISTRY: Record<Ecosystem, string> = { npm: "npm", pip: "PyPI" }
 const COUNT = new Intl.NumberFormat("en-US")
 const plural = (n: number, one: string, many: string) => `${COUNT.format(n)} ${n === 1 ? one : many}`
+
+// From this many packages on, the signalled ones come in counted suites and the ones with no signal fold into one row.
+const FOLD_AT = 20
 
 // Dates read in the viewer's zone, the year only when it is not this one.
 function day(value: string, now = new Date()): string {
@@ -21,11 +26,19 @@ function day(value: string, now = new Date()): string {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) }).format(date)
 }
 
+const timeOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date)
+
+/** When Check read the signals, against what, and the CVE database's date. */
+export function checkedWords(checkedAt: string, ecosystem: Ecosystem, database: string | undefined, now = new Date()): string {
+  const date = new Date(checkedAt)
+  const when = date.toDateString() === now.toDateString() ? `today at ${timeOf(date)}` : `${day(checkedAt, now)} at ${timeOf(date)}`
+  return database ? `Checked ${when} against ${REGISTRY[ecosystem]}, OSV and the CVE database of ${day(database, now)}` : `Checked ${when} against ${REGISTRY[ecosystem]} and OSV`
+}
+
 /** When the CVE lists were last updated: today with its time, else the day and the time. */
 export function updated(value: string, now = new Date()): string {
   const date = new Date(value)
-  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date)
-  return date.toDateString() === now.toDateString() ? `today, ${time}` : `${day(value, now)}, ${time}`
+  return date.toDateString() === now.toDateString() ? `today, ${timeOf(date)}` : `${day(value, now)}, ${timeOf(date)}`
 }
 
 function fixOf(cve: LookupCve, ecosystem: Ecosystem): string {
@@ -63,7 +76,24 @@ interface AddTableProps {
 /** The packages of an add, one row each, every fact in its fixed column under the legend and its totals. */
 export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, after }: AddTableProps) {
   const [open, setOpen] = useState<Record<string, Open | undefined>>({})
+  const [unfolded, setUnfolded] = useState(false)
   const totals = legendTotals(rows)
+  const answered = rows.filter((row) => row.state !== "looking-up")
+  const checkedAt = answered.map((row) => row.lookup?.checkedAt).filter((d): d is string => Boolean(d)).sort().at(-1)
+  const signalCount = answered.reduce((sum, row) => sum + (row.lookup?.signals?.length ?? 0), 0)
+  const notChecked = answered.filter((row) => row.state === "found" && !row.lookup?.signals).length
+  const signalled = orderSignalled(answered.flatMap((row) => (row.lookup?.signals?.length ? [{ row, name: row.lookup.name, version: row.lookup.version ?? "", published: row.lookup.published, signals: row.lookup.signals }] : [])))
+  const rest = rows.filter((row) => !signalled.some((s) => s.row === row))
+  const long = rows.length >= FOLD_AT && signalled.length > 0
+  const folded = long ? rest.filter((row) => row.state === "found" && !needsFix(row)) : []
+  // Each term opens at its first appearance only, in the order the rows are drawn.
+  const termsOf = new Map<string, TermId[]>()
+  const defined = new Set<TermId>()
+  for (const s of signalled) {
+    const fresh = [...new Set(s.signals.map((signal) => KIND_TERMS[signal.kind]).filter((t): t is TermId => t !== undefined && !defined.has(t)))]
+    fresh.forEach((t) => defined.add(t))
+    termsOf.set(s.row.key, fresh)
+  }
   const split = totals.cves.some((n) => n > 0)
   const database = rows.map((row) => row.lookup?.tree?.cveDatabase).filter((d): d is string => Boolean(d)).sort().at(-1)
   const facts = 5 + (withProject ? 1 : 0)
@@ -105,7 +135,21 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                   <span className="figure text-[15px] text-ink">{COUNT.format(totals.packages)}</span> {totals.packages === 1 ? "package" : "packages"}
                   {withProject && totals.hidden > 0 ? <span>{` · ${plural(totals.hidden, "hidden dependency", "hidden dependencies")}`}</span> : null}
                 </span>
-                {database ? <span className="text-xs text-muted">{`CVE lists updated ${updated(database)}`}</span> : null}
+                {checkedAt ? (
+                  <span className="inline-flex items-center gap-0.5">
+                    <span className={cn("inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs font-semibold", signalCount > 0 ? "border-warn-line text-warn" : "border-ok-line text-ok")}>
+                      {signalCount > 0 ? <TriangleAlert aria-hidden="true" className="size-3.5" /> : <CircleCheck aria-hidden="true" className="size-3.5" />}
+                      {plural(signalCount, "signal", "signals")}
+                    </span>
+                    <Term id="signals" />
+                  </span>
+                ) : null}
+                {notChecked > 0 ? <span className="text-xs text-muted">{`Signals not available for ${plural(notChecked, "package", "packages")}`}</span> : null}
+                {checkedAt ? (
+                  <span className="text-xs text-muted">{checkedWords(checkedAt, ecosystem, database)}</span>
+                ) : database ? (
+                  <span className="text-xs text-muted">{`CVE lists updated ${updated(database)}`}</span>
+                ) : null}
               </span>
             </th>
             {split ? (
@@ -123,7 +167,29 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
+          {(long ? suites(signalled, true) : [{ label: "", rows: signalled }]).map((suite) => (
+            <Fragment key={suite.label}>
+              {suite.label ? (
+                <tr>
+                  <th scope="colgroup" colSpan={columns} className="px-3 pt-4 pb-1.5 text-left text-xs font-normal text-muted">
+                    <span className="font-semibold text-ink">{suite.label.slice(0, suite.label.indexOf(" with "))}</span>
+                    {suite.label.slice(suite.label.indexOf(" with "))}
+                  </th>
+                </tr>
+              ) : null}
+              {suite.rows.map((s) => draw(s.row))}
+            </Fragment>
+          ))}
+          {rest.filter((row) => !folded.includes(row)).map((row) => draw(row))}
+          {folded.length > 0 ? <FoldRow rows={folded} split={split} withProject={withProject} open={unfolded} onToggle={() => setUnfolded(!unfolded)} /> : null}
+          {unfolded ? folded.map((row) => draw(row)) : null}
+          {after?.(columns)}
+        </tbody>
+      </table>
+    </div>
+  )
+
+  function draw(row: AddRow) {
             const lookup = row.lookup
             const name = row.name
             const remove = (
@@ -153,7 +219,9 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
               )
             }
 
-            const tone: Tone = row.state === "too-new" ? "warn" : undefined
+            const signals = lookup?.signals ?? []
+            const tooNew = row.state === "too-new"
+            const tone: Tone = tooNew || signals.length > 0 ? "warn" : undefined
             const shown = open[row.key]
             const counts = cveCounts(lookup)
             const tree = lookup?.tree
@@ -162,7 +230,8 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
             const looking = row.state === "looking-up"
             const licence = lookup?.licence
             const shownLicence = licence?.state === "stated" && licence.expression ? licenceShown(licence.expression) : undefined
-            const detail = shown !== undefined || tone === "warn"
+            const detail = shown !== undefined || tooNew || signals.length > 0
+            const newPublisher = signals.some((signal) => signal.kind === "new-publisher")
 
             const facts: ReactNode = looking ? (
               <>
@@ -197,7 +266,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                 </td>
                 <td className={cn(cell, "whitespace-nowrap")}>
                   {lookup?.published ? (
-                    tone === "warn" ? (
+                    tooNew ? (
                       <span className="inline-flex items-center gap-1 font-medium text-warn">
                         <TriangleAlert aria-hidden="true" className="size-3.5" />
                         <span className="text-warn">{day(lookup.published)}</span>
@@ -211,7 +280,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                 </td>
                 <td className={cn(cell, "[overflow-wrap:anywhere]")}>
                   {lookup?.publisher.state === "named" && lookup.publisher.name ? (
-                    <span className="text-ink-2">{lookup.publisher.name}</span>
+                    <span className={newPublisher ? "font-medium text-warn" : "text-ink-2"}>{lookup.publisher.name}</span>
                   ) : lookup?.publisher.state === "no-attestation" ? (
                     <span className="text-ink-2">No attestation</span>
                   ) : (
@@ -297,8 +366,21 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                   {facts}
                   {remove}
                 </tr>
+                {signals.length > 0 ? (
+                  <tr data-tone="warn" className={edges(tone, false, shown === undefined && !tooNew)}>
+                    <td className={cn(cell, "pt-1 align-top")}>
+                      <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-warn">
+                        <TriangleAlert aria-hidden="true" className="size-4 flex-none" />
+                        {plural(signals.length, "signal", "signals")}
+                      </span>
+                    </td>
+                    <td colSpan={columns - 1} className={cn(cell, "pt-1")}>
+                      <SignalFacts signals={signals} publisherShown={lookup?.publisher.state === "named"} terms={termsOf.get(row.key) ?? []} />
+                    </td>
+                  </tr>
+                ) : null}
                 {shown === "version" && !looking ? (
-                  <Detail label="Version" columns={columns} tone={tone} last={tone !== "warn"}>
+                  <Detail label="Version" columns={columns} tone={tone} last={!tooNew}>
                     <span role="group" aria-label={`Versions of ${name}`} className="inline-flex flex-wrap gap-1 rounded-lg border border-rule-2 bg-hover p-0.5">
                       {majors.map((major, i) => (
                         <button
@@ -319,7 +401,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                   </Detail>
                 ) : null}
                 {shown === "cves" && tree ? (
-                  <Detail label="Known CVEs" columns={columns} tone={tone} last={tone !== "warn"}>
+                  <Detail label="Known CVEs" columns={columns} tone={tone} last={!tooNew}>
                     <ul aria-label={`Known CVEs of ${name}`} className="grid gap-1">
                       {tree.cves.map((cve) => (
                         <li key={`${cve.id} ${cve.package ?? ""}`} className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5">
@@ -332,14 +414,14 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                   </Detail>
                 ) : null}
                 {shown === "licence" && licence?.expression ? (
-                  <Detail label="Licence" columns={columns} tone={tone} last={tone !== "warn"}>
+                  <Detail label="Licence" columns={columns} tone={tone} last={!tooNew}>
                     <span className="text-ink-2 [overflow-wrap:anywhere]">{licence.expression}</span>
                   </Detail>
                 ) : null}
                 {shown === "hidden" && tree
-                  ? tree.hidden.map((dep, i) => <HiddenRow key={`${dep.name} ${dep.version}`} dep={dep} split={split} tone={tone} last={tone !== "warn" && i === tree.hidden.length - 1} withProject={withProject} />)
+                  ? tree.hidden.map((dep, i) => <HiddenRow key={`${dep.name} ${dep.version}`} dep={dep} split={split} tone={tone} last={!tooNew && i === tree.hidden.length - 1} withProject={withProject} />)
                   : null}
-                {tone === "warn" ? (
+                {tooNew ? (
                   <Detail label="Version" columns={columns} tone={tone} last>
                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-2">
                       <span className="inline-flex items-center gap-1.5 font-medium text-ink">
@@ -356,12 +438,7 @@ export function AddTable({ rows, ecosystem, withProject, onRemove, onVersion, af
                 ) : null}
               </Fragment>
             )
-          })}
-          {after?.(columns)}
-        </tbody>
-      </table>
-    </div>
-  )
+  }
 }
 
 type Hidden = components["schemas"]["AddedPackage"]
@@ -385,6 +462,45 @@ function HiddenRow({ dep, split, tone, last, withProject }: { dep: Hidden; split
       </td>
       <td className={cell} />
       {withProject ? <td className={cell} /> : null}
+      {split ? (
+        counts.map((n, i) => (
+          <td key={SEVERITIES[i]} className={cn(cell, "text-center")}>
+            {n > 0 ? <SeverityMark severity={SEVERITIES[i]} count={n} /> : <span className={muted}>0</span>}
+          </td>
+        ))
+      ) : (
+        <td className={cn(cell, "text-right")}>
+          <span className={muted}>0</span>
+        </td>
+      )}
+      <td className={cell} />
+    </tr>
+  )
+}
+
+// The packages with no signal of a long add, folded into one row that keeps their CVE counts under their columns.
+function FoldRow({ rows, split, withProject, open, onToggle }: { rows: AddRow[]; split: boolean; withProject: boolean; open: boolean; onToggle(): void }) {
+  const counts = rows.reduce<number[]>((sum, row) => cveCounts(row.lookup).map((n, i) => sum[i] + n), [0, 0, 0, 0])
+  const hidden = rows.reduce((sum, row) => sum + (row.lookup?.tree?.hidden.length ?? 0), 0)
+  const cves = counts.flatMap((n, i) => (n > 0 ? [`, ${n} ${SEVERITIES[i]} ${n === 1 ? "CVE" : "CVEs"}`] : [])).join("")
+  return (
+    <tr className={edges(undefined, false, true)}>
+      <td colSpan={5} className={cell}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={`${plural(rows.length, "package", "packages")} with no signal${cves}`}
+          onClick={onToggle}
+          className="inline-flex min-h-8 items-center gap-2 rounded-md px-1.5 text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+        >
+          <Package aria-hidden="true" className="size-4 flex-none text-muted" />
+          <span>
+            <span className="font-semibold text-ink">{plural(rows.length, "package", "packages")}</span> with no signal
+          </span>
+          <ChevronDown aria-hidden="true" className={cn("size-3.5 flex-none text-muted transition-transform duration-200 ease-out motion-reduce:transition-none", open && "rotate-180")} />
+        </button>
+      </td>
+      {withProject ? <td className={cn(cell, "text-right font-semibold text-ink")}>{COUNT.format(hidden)}</td> : null}
       {split ? (
         counts.map((n, i) => (
           <td key={SEVERITIES[i]} className={cn(cell, "text-center")}>
