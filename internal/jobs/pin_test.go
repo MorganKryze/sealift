@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -348,5 +349,41 @@ func TestPinOfferSkipsEveryVersionTheNewAccountPublished(t *testing.T) {
 	p.Time["1.1.5"] = json.RawMessage(`"2026-10-02T00:00:00Z"`)
 	if o := pinOffers(hiddenTiny(), in)["tiny@1.3.0"]; o.Version != "1.1.0" || o.Cause != "" {
 		t.Errorf("offer = %+v, want alice's 1.1.0 and never mallory's 1.1.5", o)
+	}
+}
+
+func TestPinRefusesARequestPastTheBoundWithThePinsItCarries(t *testing.T) {
+	f := pinFixture(t)
+	carried := make([]PinChoice, maxPins)
+	for i := range carried {
+		carried[i] = PinChoice{Name: fmt.Sprintf("held-%02d", i), From: "2.0.0", To: "1.0.0", Reason: "Held."}
+	}
+	writeRanking(t, f, "20261201T130000Z", "pins.json", string(mustJSON(carried)))
+	_, err := f.svc.AnalyseWithPins(f.project.ID, "20261201T130000Z", []PinRequest{{Name: "tiny", Version: "1.1.0", Reason: "Held."}})
+	want := "at most 20 pins, with those analysis 20261201T130000Z held the request makes 21"
+	if !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("AnalyseWithPins = %v, want %q", err, want)
+	}
+}
+
+func TestPinRefusesAReasonTheReasonRulesRefuse(t *testing.T) {
+	f := pinFixture(t)
+	_, err := f.svc.AnalyseWithPins(f.project.ID, "20261201T120000Z", []PinRequest{{Name: "tiny", Version: "1.1.0", Reason: strings.Repeat("a", maxReasonTextRunes+1)}})
+	want := fmt.Sprintf("the reason for tiny is longer than %d characters before trimming", maxReasonTextRunes)
+	if !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("AnalyseWithPins = %v, want %q", err, want)
+	}
+}
+
+func TestPinRefusesPinsThatNameNoAnalysisToRetry(t *testing.T) {
+	f := pinFixture(t)
+	before := f.analyses(t)
+	_, err := f.svc.AnalyseWithPins(f.project.ID, "", []PinRequest{{Name: "tiny", Version: "1.1.0", Reason: "Held."}})
+	want := "a request that pins dependencies names the analysis it retries"
+	if !errors.Is(err, ErrPin) || !strings.Contains(err.Error(), want) {
+		t.Errorf("AnalyseWithPins = %v, want %q", err, want)
+	}
+	if after := f.analyses(t); !slices.Equal(after, before) {
+		t.Errorf("analyses = %v, want %v: nothing queued", after, before)
 	}
 }
