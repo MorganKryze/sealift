@@ -118,6 +118,29 @@ describe("SignalsBand", () => {
     expect(onDecide).toHaveBeenCalledWith(`signal:${group.dependencies.join(",")}`)
   })
 
+  it("gives a group row the version its packages share, and none when they differ", () => {
+    const groupOf = (versions: string[], held: string[]) => {
+      const members: Signalled[] = versions.map((version, i) => ({ name: `@aws-sdk/client-${i}`, version, direct: true, signals: [newPublisher("aws-sdk-release-bot"), provenanceGone(held[i])] }))
+      const group: ReasonNeed = { kind: "signal", dependencies: members.map((m) => `${m.name}@${m.version}`), version: "", group: "@aws-sdk aws-sdk-release-bot", covered: false }
+      const view = render(<SignalsBand needs={[group]} signalled={members} reasons={[]} onDecide={vi.fn()} />)
+      const row = view.container.querySelector("[data-reason-row]") as HTMLElement
+      return { row, unmount: view.unmount }
+    }
+
+    const shared = groupOf(["3.901.0", "3.901.0"], ["3.900.0", "3.900.0"])
+    expect(shared.row.querySelector("[data-version-change]")).toHaveTextContent("3.900.0 to 3.901.0")
+    shared.unmount()
+
+    const movedFromMany = groupOf(["3.901.0", "3.901.0"], ["3.900.0", "3.899.0"])
+    expect(movedFromMany.row.querySelector("[data-version-change]")).toBeNull()
+    expect(within(movedFromMany.row).getByText("3.901.0")).toBeInTheDocument()
+    movedFromMany.unmount()
+
+    const mixed = groupOf(["3.901.0", "3.902.0"], ["3.900.0", "3.900.0"])
+    expect(mixed.row.querySelector("[data-version-change]")).toBeNull()
+    expect(within(mixed.row).queryByText(/3\.90[12]\.0/)).not.toBeInTheDocument()
+  })
+
   it("opens the earlier versions in place", () => {
     renderBand([colord], [need(colord)])
     const opener = screen.getByRole("button", { name: "Earlier versions of colord" })
