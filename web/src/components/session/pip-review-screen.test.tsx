@@ -648,3 +648,27 @@ describe("the pip Review while the instance prepares its tools", () => {
     expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 })
+
+describe("signals on a pip update", () => {
+  it("shows the Signals band for a pip update", async () => {
+    const roles = { kind: "new-publisher" as const, seen: "2026-12-02", source: { kind: "registry", host: "pypi.org" }, facts: { roles: [{ user: "attrs-release", role: "Maintainer" }], recorded: [{ user: "hynek", role: "Owner" }] } }
+    const result = resultOf(PACKAGES, {
+      signals: [{ name: "attrs", version: "24.2.0", direct: true, published: "2026-11-30T09:00:00Z", signals: [roles] }],
+      signalsChecked: { day: "2026-12-02", registry: "pypi.org", osv: "api.osv.dev", lists: [] },
+    })
+    const need = (covered: boolean) => ({ kind: "signal", dependencies: ["attrs@24.2.0"], version: "24.2.0", covered })
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) =>
+      req.reasons?.some((r) => r.kind === "signal") ? checked({ needs: [need(true)] }) : checked({ ready: false, needs: [need(false)] }),
+    )
+    renderReview(result, WRITTEN)
+    const band = await screen.findByRole("group", { name: /^1 signal in 1 of 6 packages/ })
+    expect(within(band).getByText("New role for attrs-release (Maintainer); the last crossing recorded hynek.")).toBeInTheDocument()
+    expect(within(band).getByText(/Published .* on PyPI/)).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(within(band).getByRole("button", { name: "Decide attrs" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The project added a release account." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["attrs@24.2.0"], text: "The project added a release account." }))
+  })
+})

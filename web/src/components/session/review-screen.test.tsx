@@ -516,3 +516,78 @@ describe("the update Review while the instance prepares its tools", () => {
     expect(seal()).toHaveAttribute("aria-disabled", "true")
   })
 })
+
+describe("a review whose update brings signalled packages", () => {
+  const colord = {
+    name: "colord",
+    version: "2.9.4",
+    direct: true,
+    published: "2026-11-29T09:00:00Z",
+    dates: ["2021-03-02"],
+    signals: [{ kind: "new-publisher" as const, seen: "2026-12-02", source: { kind: "registry", host: "registry.npmjs.org" }, facts: { publisher: "colord-release" } }],
+  }
+  const checkedOn = { day: "2026-12-02", registry: "registry.npmjs.org", osv: "api.osv.dev", lists: ["npm 2026-11-30"] }
+  const signalled = (() => {
+    const analysis = analysisOf("20261203T101500Z", [update("colord", "2.9.3", "2.9.4", [])])
+    return { ...analysis, result: { ...analysis.result, signals: [colord], signalsChecked: checkedOn } } as Analysis
+  })()
+  const need = (covered: boolean) => ({ kind: "signal", dependencies: ["colord@2.9.4"], version: "2.9.4", covered })
+  const answered = (req: { reasons?: { kind: string; dependencies: string[]; text: string }[] }) =>
+    req.reasons?.some((r) => r.kind === "signal" && r.dependencies[0] === "colord@2.9.4")
+      ? checked({ needs: [need(true)] })
+      : checked({ ready: false, needs: [need(false)] })
+
+  it("takes the band's needs from the server's check and keeps Seal disabled until it is ready", async () => {
+    let answer: (check: ReviewCheck) => void = () => undefined
+    vi.mocked(checkReview).mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    renderReview(signalled)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    // The record holds the signal; no band, and no Seal, until the server's check asks for it.
+    expect(screen.queryByRole("group", { name: /signal/ })).not.toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Checking the review.")
+    act(() => answer(answered({})))
+    const band = await screen.findByRole("group", { name: /^1 signal in 1 package/ })
+    expect(within(band).getByText("New publisher")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    expect(seal()).toHaveAccessibleDescription("Opens once 1 package has a reason.")
+
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    fireEvent.click(within(band).getByRole("button", { name: "Decide colord" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The maintainers moved to a release account." } })
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["colord@2.9.4"], text: "The maintainers moved to a release account." })
+  })
+
+  it("shows the refusal first in Review", async () => {
+    const refusal = "OSV malicious packages lists colord 2.9.4 as MAL-2026-1234"
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, refusals: [refusal], needs: [need(false)] }))
+    renderReview(signalled)
+    const refused = await screen.findByRole("region", { name: "Refused" })
+    expect(within(refused).getByText(refusal)).toBeInTheDocument()
+    const band = screen.getByRole("group", { name: /^1 signal/ })
+    expect(precedes(refused, band)).toBe(true)
+    expect(screen.getByRole("heading", { level: 1, name: "2 things need you" })).toBeInTheDocument()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("shows the old publisher note only for a result with no signals", () => {
+    const note = "Published by a different account than the previous version"
+    const noted = (extra: object) => {
+      const dep = update("chalk", "5.3.0", "5.4.0", [])
+      dep.candidates = [candidate("5.4.0", { signals: [{ name: "publisher-changed", evidence: note, blocking: false }] })]
+      const analysis = analysisOf("20261203T111500Z", [dep])
+      return { ...analysis, result: { ...analysis.result, ...extra } } as Analysis
+    }
+    renderReview(noted({}))
+    fireEvent.click(screen.getByRole("button", { name: /packages? updated/ }))
+    expect(screen.getByText(note)).toBeInTheDocument()
+    cleanup()
+    renderReview(noted({ signalsChecked: checkedOn }))
+    fireEvent.click(screen.getByRole("button", { name: /packages? updated/ }))
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+  })
+})

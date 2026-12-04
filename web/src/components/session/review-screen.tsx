@@ -8,7 +8,8 @@ import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { ReadySummary } from "@/components/session/ready-summary"
-import { MissingRows, ReasonsBlock } from "@/components/session/reasons-block"
+import { MissingRows, ReasonsBlock, RefusedRows } from "@/components/session/reasons-block"
+import { signalDecision } from "@/components/session/signals-band"
 import { AddDecidePanel, DecidePanel, JumpPanel, SeverityCounts, VersionChange, releaseAge } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,7 @@ import { Term } from "@/components/ui/term"
 import { useReasons, useSelection } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
-import { needKey, reasonsFor } from "@/lib/addReview"
+import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import { exportSelection } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
 import { reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
@@ -38,7 +39,7 @@ function andList(items: string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
 }
 
-type Opened = { kind: "decide" | "jump" | "missing"; name: string }
+type Opened = { kind: "decide" | "jump" | "missing" | "signal"; name: string }
 
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
@@ -99,10 +100,13 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   const missingNeeds = lastNeeds.filter((n) => n.kind === "missing")
   const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
+  // A signal's need, its group included, comes from the check alone: the page counts none of its own.
+  const signalNeeds = lastNeeds.filter((n) => n.kind === "signal")
+  const signalReasons = reasonsFor(signalNeeds, reasons.reasons)
   const request: ExportRequest = {
     selection: toExport,
     includeProject: false,
-    reasons: [...reasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons],
+    reasons: [...reasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons],
   }
   const asked = JSON.stringify(request)
   const settled = useSettled(asked, SETTLE_MS)
@@ -165,9 +169,14 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   const checkedTogether = !departs && result.after !== undefined
   const after = checkedTogether && result.after ? result.after : afterVectorOf(dependencies, picked)
   const missingWaiting = missingNeeds.filter((n) => !n.covered).map((n) => n.dependencies[0])
-  const ready = waiting.length === 0 && missingWaiting.length === 0
+  const signalWaiting = needGroups(signalNeeds).filter((g) => !g.covered).length
+  const refusals = answer?.refusals ?? []
+  const ready = waiting.length === 0 && missingWaiting.length === 0 && signalWaiting === 0 && refusals.length === 0
   const changed = Object.keys(toExport).length
-  const things = waiting.length + missingWaiting.length
+  const reasonsWaiting = waiting.length + missingWaiting.length + signalWaiting
+  const things = reasonsWaiting + refusals.length
+  // A result written before signals were read keeps its old publisher note; a newer one shows the band instead.
+  const oldNotes = result.signals === undefined && result.signalsChecked === undefined
 
   const hasCveBand = needed.some((n) => n.kind === "cve-without-fix")
   const hasJumpBand = needed.some((n) => n.kind === "major-jump")
@@ -193,7 +202,11 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
           : `${plural(things, "thing", "things")} need you`
   const names = [...missingWaiting, ...waiting.map((n) => n.label)]
   const cause = toolsWait ? "Opens once its tools are ready." :
-    names.length > 0
+    refusals.length > 0
+      ? refusals.join(" ")
+      : signalWaiting > 0
+      ? `Opens once ${plural(reasonsWaiting, "package has", "packages have")} a reason.`
+      : names.length > 0
       ? `Opens once ${andList(names)} ${names.length === 1 ? "has" : "have"} a reason.`
       : changed === 0
         ? "Opens once a package changes version."
@@ -254,6 +267,8 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
       </div>
       {ready ? <ReadySummary before={result.before} after={after} checkedTogether={checkedTogether} directDependencies={dependencies.length} /> : null}
 
+      <RefusedRows refusals={refusals} />
+
       <AnalysisWarnings warnings={result.warnings} />
 
       <MissingRows needs={missingNeeds} without={result.without ?? []} reasons={missingReasons} onDecide={(name) => setOpened({ kind: "missing", name })} />
@@ -266,6 +281,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
         explainCves={!ready}
         onDecide={(name) => setOpened({ kind: "decide", name })}
         onJump={(name) => setOpened({ kind: "jump", name })}
+        signals={{ needs: signalNeeds, signalled: result.signals ?? [], reasons: signalReasons, onDecide: (key) => setOpened({ kind: "signal", name: key }) }}
       />
 
       {(["updated", "kept", "unchanged"] as const).some((key) => groups[key].length > 0) ? (
@@ -282,6 +298,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
                 open={open.has(key)}
                 onToggle={() => toggle(key)}
                 explainJump={key === "kept" && !hasJumpBand}
+                oldNotes={oldNotes}
                 severityAt={severityRow?.key === key ? severityRow.d.name : undefined}
                 onJump={(name) => setOpened({ kind: "jump", name })}
               />
@@ -324,6 +341,27 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
           }}
         />
       ) : null}
+      {opened?.kind === "signal"
+        ? (() => {
+            const decision = signalDecision(opened.name, signalNeeds, result.signals ?? [])
+            if (!decision) return null
+            return (
+              <AddDecidePanel
+                name={decision.name}
+                version={decision.version}
+                cves={[]}
+                publisher={decision.publisher}
+                fact={decision.fact}
+                reason={reasons.reasons[opened.name] ?? ""}
+                onClose={() => setOpened(null)}
+                onRecord={(choice) => {
+                  if (choice.carry) reasons.setReason(opened.name, choice.reason)
+                  setOpened(null)
+                }}
+              />
+            )
+          })()
+        : null}
       {opened?.kind === "missing"
         ? (() => {
             const left = result.without?.find((d) => d.name === opened.name)
@@ -413,12 +451,14 @@ interface GroupProps {
   open: boolean
   onToggle: () => void
   explainJump: boolean
+  /** Whether rows show the old publisher note, for a result written before signals were read. */
+  oldNotes: boolean
   /** The dependency whose row explains severities, when this group holds the first one. */
   severityAt?: string
   onJump: (name: string) => void
 }
 
-function Group({ kind, first, dependencies, picked, open, onToggle, explainJump, severityAt, onJump }: GroupProps) {
+function Group({ kind, first, dependencies, picked, open, onToggle, explainJump, oldNotes, severityAt, onJump }: GroupProps) {
   const look = GROUPS[kind]
   const Icon = look.icon
   const vectors = dependencies.map((d) => rowVectors(kind, d, picked(d)))
@@ -468,7 +508,7 @@ function Group({ kind, first, dependencies, picked, open, onToggle, explainJump,
                 const version = picked(dependency)
                 const [fixedVector, leftVector] = vectors[index]
                 const candidate = dependency.candidates.find((c) => c.version === version)
-                const notes = (candidate?.signals ?? []).filter((s) => s.name === "publisher-changed")
+                const notes = oldNotes ? (candidate?.signals ?? []).filter((s) => s.name === "publisher-changed") : []
                 const fixes = fixesOf(dependency, version)
                 const explain = severityAt === dependency.name ? <Term id="severity" /> : null
                 return (

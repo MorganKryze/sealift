@@ -8,13 +8,14 @@ import { checkReview, queueExport, type Analysis, type AnalysisResult, type Expo
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
 import { AddDecidePanel, CveId, SeverityMark, releaseAge, severityOf } from "@/components/session/review-panels"
+import { SignalsSection, signalDecision } from "@/components/session/signals-band"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
-import { addAfter, addSelection, cvesOf, hiddenBy, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
+import { addAfter, addSelection, cvesOf, hiddenBy, nameOf, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
 
@@ -139,7 +140,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   }
   const peerGroups = groups.filter((g) => g.kind === "peer-mismatch")
   const cveGroups = groups.filter((g) => g.kind === "cve-without-fix")
-  const otherGroups = groups.filter((g) => g.kind !== "peer-mismatch" && g.kind !== "cve-without-fix")
+  const otherGroups = groups.filter((g) => g.kind !== "peer-mismatch" && g.kind !== "cve-without-fix" && g.kind !== "signal")
   const peerCount = peerGroups.reduce((n, g) => n + g.needs.length, 0)
   const openIds = new Set(cveGroups.flatMap((g) => g.needs.flatMap((n) => n.cves ?? []))).size
   const peerOf = (dependency: string, peer?: string) => signed.peers.find((p) => p.dependency === dependency && p.peer === peer)
@@ -153,7 +154,14 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   }
 
   const openedGroup = groups.find((g) => g.key === opened)
-  const openedCarrier = openedGroup ? (openedGroup.kind === "cve-without-fix" ? carrierOf(openedGroup) : packageOf(openedGroup.dependencies[0])) : undefined
+  const openedSignal = openedGroup?.kind === "signal" ? signalDecision(openedGroup.key, answer?.needs ?? [], result.signals ?? []) : undefined
+  const openedCarrier = openedGroup
+    ? openedGroup.kind === "cve-without-fix"
+      ? carrierOf(openedGroup)
+      : openedSignal
+        ? openedGroup.dependencies.length === 1 ? packageOf(nameOf(openedGroup.dependencies[0])) : undefined
+        : packageOf(openedGroup.dependencies[0])
+    : undefined
   const openedPeer = openedGroup?.kind === "peer-mismatch" ? openedGroup.needs[0] : undefined
 
   return (
@@ -206,6 +214,14 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
               })}
             </section>
           ) : null}
+          <SignalsSection
+            className="mb-0"
+            needs={answer?.needs ?? []}
+            signalled={result.signals ?? []}
+            reasons={request.reasons ?? []}
+            total={result.add?.packages.length}
+            onDecide={(key) => setOpened(key)}
+          />
           {peerGroups.length > 0 ? (
             <section aria-label="Peer conflicts" className="tinted-warn overflow-hidden rounded-xl">
               <p className="flex items-center gap-2 px-4 py-2.5 text-[15px] text-ink-2">
@@ -440,16 +456,16 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
 
       {openedGroup ? (
         <AddDecidePanel
-          name={openedCarrier?.name ?? openedGroup.dependencies.join(", ")}
-          version={openedCarrier?.version ?? openedGroup.needs[0].version}
+          name={openedSignal?.name ?? openedCarrier?.name ?? openedGroup.dependencies.join(", ")}
+          version={openedSignal?.version ?? openedCarrier?.version ?? openedGroup.needs[0].version}
           via={openedPeer ? undefined : openedCarrier?.via}
           cves={cvesOf(result, [...new Set(openedGroup.needs.flatMap((n) => n.cves ?? []))])}
           advisories={result.advisories}
           newest={openedCarrier && !openedCarrier.via ? openedCarrier.version : undefined}
-          publisher={openedCarrier?.publisher ?? { state: "not-available" }}
+          publisher={openedCarrier?.publisher ?? openedSignal?.publisher ?? { state: "not-available" }}
           peer={openedPeer ? { peer: openedPeer.peer ?? "", range: peerOf(openedGroup.dependencies[0], openedPeer.peer)?.range ?? "", projectVersion: openedPeer.peerVersion ?? "" } : undefined}
-          fact={openedGroup.kind === "major-jump" || openedGroup.kind === "yanked" ? factOf(openedGroup) : undefined}
-          leaves={remove ? openedGroup.dependencies[0] : undefined}
+          fact={openedSignal?.fact ?? (openedGroup.kind === "major-jump" || openedGroup.kind === "yanked" ? factOf(openedGroup) : undefined)}
+          leaves={remove && !openedSignal ? openedGroup.dependencies[0] : undefined}
           reason={reasons.reasons[openedGroup.key] ?? ""}
           onClose={() => setOpened(null)}
           onRecord={(choice) => {

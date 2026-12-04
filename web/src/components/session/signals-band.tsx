@@ -8,8 +8,8 @@ import { VersionChange } from "@/components/session/review-panels"
 import { VersionStrip } from "@/components/session/version-strip"
 import { KIND_TERMS, SignalFacts } from "@/components/signals/signal-facts"
 import { Term, type TermId } from "@/components/ui/term"
-import { nameOf, needKey } from "@/lib/addReview"
-import { dayWords, orderSignalled, sourceWords, suites, type Signal } from "@/lib/signals"
+import { andList, nameOf, needKey } from "@/lib/addReview"
+import { dayWords, kindWords, orderSignalled, sourceWords, suites, type Signal } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
 export type Signalled = components["schemas"]["Signalled"]
@@ -284,6 +284,20 @@ export function SignalsBand({ needs, signalled, reasons, onDecide, total }: Sign
       {unread.length > 0 ? <Unread rows={unread} /> : null}
     </div>
   )
+}
+
+/** What Decide states of a signal need, by its reason key: the package or the group, and its signals in words. */
+export function signalDecision(key: string, needs: ReasonNeed[], signalled: Signalled[]) {
+  const need = needs.find((n) => n.kind === "signal" && needKey(n) === key)
+  if (!need) return undefined
+  const item = itemOf(need, new Map(signalled.map((s) => [`${s.name}@${s.version}`, s])))
+  const account = item.signals.find((s) => s.kind === "new-publisher")?.facts.publisher
+  const kinds = [...new Set(item.signals.map((s) => kindWords(s.kind)))]
+  const fact = need.group
+    ? `${plural(need.dependencies.length, "package", "packages")} of ${item.name} have a new publisher${account ? `, ${account}` : ""}.`
+    : `${item.name} ${item.version} has ${kinds.length > 0 ? andList(kinds) : "a signal"}.`
+  const publisher = account ? { state: "named" as const, name: account } : { state: "not-available" as const }
+  return { name: item.name, version: need.group ? "" : item.version, fact, publisher }
 }
 
 /** The band in its own frame, for a Review whose other reasons are not in ReasonsBlock. */
