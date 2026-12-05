@@ -2807,3 +2807,24 @@ func TestPipReviewCountsThePreviousCVEsOfAPinTheChosenSetDrops(t *testing.T) {
 		t.Errorf("cves.before = %v, want %v: the dropped pin's CVE counted", got, want)
 	}
 }
+
+func TestResolveSelectionCauseNamesNoIndexCredentials(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.setErrOf(func(in runner.CompileInput) error {
+		if _, _, alone := aloneOf(in); alone {
+			return nil
+		}
+		return errors.New("uv pip compile: zipp==3.19.2 not found at https://reader:s3cret@index.example/simple/zipp/")
+	})
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	if got.State != store.SelectionFailed || strings.Contains(got.Cause, "s3cret") || strings.Contains(got.Cause, "reader") || !strings.Contains(got.Cause, "index.example") {
+		t.Errorf("record = %+v, want failed with a cause that names the index without its credentials", got)
+	}
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if words := fmt.Sprint(check.Refusals); strings.Contains(words, "s3cret") || !strings.Contains(words, "does not resolve") {
+		t.Errorf("refusals = %v, want the failed set named without the index's credentials", check.Refusals)
+	}
+}
