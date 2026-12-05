@@ -2897,6 +2897,18 @@ func TestPipExportSealsAKeptSetsOwnReadWhereTheImportReadsIt(t *testing.T) {
 	if !reflect.DeepEqual(m.Review.ChosenChecked, want) {
 		t.Errorf("sealed chosenChecked = %+v, want the set's own read %+v:\n%s", m.Review.ChosenChecked, want, manifest)
 	}
+	// The manifest's own bytes carry the key, whatever the parser keeps.
+	var raw struct {
+		Review struct {
+			ChosenChecked *archive.ReviewSignalsChecked `json:"chosenChecked"`
+		} `json:"review"`
+	}
+	if err := json.Unmarshal(manifest, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(raw.Review.ChosenChecked, want) {
+		t.Errorf("manifest.json review.chosenChecked = %+v, want %+v", raw.Review.ChosenChecked, want)
+	}
 }
 
 func TestPipReviewSignsNoChosenReadUnlessAKeptSetReadPackages(t *testing.T) {
