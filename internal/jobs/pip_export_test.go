@@ -3246,3 +3246,32 @@ func TestPipMovesCarryTheShippedReleasesHashesAndItsFilesWithout(t *testing.T) {
 		t.Errorf("moves = %+v, want %+v", moves, want)
 	}
 }
+
+func TestPipExportIndexesFilesWhoseChangedLinesPassTheStoresReadBound(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// JSON spells "<" in six bytes, so each file's two moved lines weigh
+	// about 1.4 MiB in the index, before and after: 14 files pass 16 MiB.
+	comment := " # " + strings.Repeat("<", 60_000) + "\n"
+	for i := range 14 {
+		setAnalysisCopy(t, e, fmt.Sprintf("extra%02d.txt", i), "attrs==23.1.0"+comment+"zipp==3.19.0"+comment)
+	}
+	m, info := sealedRequirements(t, e)
+	if len(m.Requirements) != 15 {
+		t.Errorf("the manifest signs %d files, want 15", len(m.Requirements))
+	}
+	if size := len(readFile(t, filepath.Join(e.Dir, "requirements.json"))); size > 16<<20 {
+		t.Errorf("requirements.json holds %d bytes, past the 16 MiB the store reads back", size)
+	}
+	if !info.InArchive || len(info.Files) != 15 {
+		t.Fatalf("requirements.json lists %d files, in the archive %t; want 15 in it", len(info.Files), info.InArchive)
+	}
+	for _, file := range info.Files {
+		if len(file.Pins) == 0 || file.Pins[0].Name != "attrs" || file.Pins[0].To != "23.1.1" {
+			t.Errorf("%s: pins = %+v, want attrs moved to 23.1.1", file.Name, file.Pins)
+		}
+	}
+}

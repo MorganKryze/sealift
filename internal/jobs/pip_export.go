@@ -966,7 +966,7 @@ func (e *PipExport) writeRequirements(status analysisStatus) ([]archive.Requirem
 	if !info.InArchive {
 		signed = nil
 	}
-	if err := e.Store.WriteJSON(filepath.Join(e.Dir, "requirements.json"), info); err != nil {
+	if err := e.Store.WriteRequirementsInfo(e.Dir, info); err != nil {
 		return nil, fmt.Errorf("jobs: write requirements.json: %w", withoutPath(err))
 	}
 	return signed, nil
