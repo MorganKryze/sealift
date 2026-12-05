@@ -58,6 +58,9 @@ type PipSelectionSet struct {
 	Packages  []PipPackage `json:"packages"` // sorted by name
 	Signals   []Signalled  `json:"signals,omitempty"`
 	Malicious []Malicious  `json:"malicious,omitempty"`
+	// Advisories holds, by CVE id, what each CVE its packages name does:
+	// the export reads it and never scans.
+	Advisories map[string]Advisory `json:"advisories,omitempty"`
 	// SignalsChecked is the analysis's read, which the signals of the
 	// packages it held come from. ChosenChecked is the read of the
 	// packages only this set holds; absent when it holds none.
@@ -302,12 +305,34 @@ func (s *Service) resolveChosen(ctx context.Context, run selectionRun) (PipSelec
 	if err := r.keepProposal(dir, set, chosen, nil); err != nil {
 		return PipSelectionSet{}, nil, err
 	}
-	pkgs := r.result.Proposed.Packages
+	pkgs, advisories := r.result.Proposed.Packages, r.result.Advisories
 	out, err := r.chosenSignals(res, pkgs)
 	if err != nil {
 		return PipSelectionSet{}, nil, err
 	}
+	out.Advisories = advisoriesOf(pkgs, advisories)
 	return out, nil, nil
+}
+
+// advisoriesOf keeps, of all, the advisory of each CVE pkgs name, at
+// their version or the previous crossing's; nil when none.
+func advisoriesOf(pkgs []PipPackage, all map[string]Advisory) map[string]Advisory {
+	var out map[string]Advisory
+	for _, p := range pkgs {
+		cves := p.CVEs
+		if p.Previous != nil {
+			cves = slices.Concat(cves, p.Previous.CVEs)
+		}
+		for _, c := range cves {
+			if a, ok := all[c.ID]; ok {
+				if out == nil {
+					out = map[string]Advisory{}
+				}
+				out[c.ID] = a
+			}
+		}
+	}
+	return out
 }
 
 // readAnalysisSet parses the analysis's copy of its requirements files and

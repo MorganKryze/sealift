@@ -472,3 +472,25 @@ func TestChosenSignalsNamesALookAlikeOfAPackageTheAnalysisRead(t *testing.T) {
 		t.Errorf("signals = %+v, want de-mo named a look-alike of demo, which the set holds", out.Signals)
 	}
 }
+
+func TestResolveSelectionKeepsTheAdvisoryOfACVEOnlyTheChosenSetHolds(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.a.Trivy.(*sbomTrivy).rows = append(f.a.Trivy.(*sbomTrivy).rows, [5]string{"zipp", "3.19.2", "CVE-2099-0002", "HIGH", "3.19.3"})
+	if _, ok := f.result.Advisories["CVE-2099-0002"]; ok {
+		t.Fatal("the analysis holds the advisory of CVE-2099-0002, want it only in the chosen set")
+	}
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
+	if err != nil || set == nil {
+		t.Fatalf("Selection: %v, %v", set, err)
+	}
+	if a, ok := set.Advisories["CVE-2099-0002"]; !ok || a.Title != "test finding" {
+		t.Errorf("advisories = %+v, want CVE-2099-0002's, which only zipp 3.19.2 has", set.Advisories)
+	}
+	if _, ok := set.Advisories["CVE-2099-0001"]; !ok {
+		t.Errorf("advisories = %+v, want attrs 23.1.0's CVE-2099-0001 too", set.Advisories)
+	}
+	if _, ok := set.Advisories["CVE-2024-5569"]; ok {
+		t.Errorf("advisories = %+v, want none for zipp 3.19.0, which the set does not hold", set.Advisories)
+	}
+}
