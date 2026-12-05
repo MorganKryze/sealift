@@ -1047,7 +1047,16 @@ func pipWheels(t *testing.T) []importtest.WheelFile {
 // seedPip puts a pip archive of wheels, signed with the trusted key, in alice's folder.
 func (r *importRig) seedPip(t *testing.T, archiveAt, manifestAt string, wheels ...importtest.WheelFile) {
 	t.Helper()
+	r.seedPipEdited(t, archiveAt, manifestAt, nil, wheels...)
+}
+
+// seedPipEdited is seedPip with edit applied to the manifest before it is signed.
+func (r *importRig) seedPipEdited(t *testing.T, archiveAt, manifestAt string, edit func(map[string]any), wheels ...importtest.WheelFile) {
+	t.Helper()
 	f := importtest.PipArchive(t, t.TempDir(), testPriv, wheels...)
+	if edit != nil {
+		importtest.EditManifest(t, f, testPriv, edit)
+	}
 	var b testBundle
 	for _, file := range []struct {
 		path string
@@ -1915,5 +1924,64 @@ func TestGetImportSaysWhyNoRequirementsFileWasKept(t *testing.T) {
 	none := keptRequirementsImport(t, r, nil, "")
 	if got := importOf(t, r.get("/api/imports/"+none.ID, "t"), http.StatusOK); got.Requirements != nil {
 		t.Errorf("an import with no list answered requirements %+v", got.Requirements)
+	}
+}
+
+// pipRequirements signs files as a pip manifest's requirements list.
+func pipRequirements(files ...archive.RequirementsFile) func(map[string]any) {
+	return func(doc map[string]any) { doc["requirements"] = files }
+}
+
+func pipRequirementsFiles() []archive.RequirementsFile {
+	return []archive.RequirementsFile{
+		requirementsFile("requirements.txt", "six==1.16.0\nidna==3.6\n"),
+		requirementsFile("constraints.txt", "idna==3.6\n"),
+	}
+}
+
+func TestPipImportKeepsTheRequirementsFilesItsManifestSigns(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true)})
+	files := pipRequirementsFiles()
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(files...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	done := waitEnded(t, r.store, id)
+	if done.Outcome() != importer.OutcomeComplete || !done.ArchiveRemoved() {
+		t.Fatalf("outcome %q (%s), archive removed %v; want complete and removed", done.Outcome(), done.Attempts[0].Report.Reason, done.ArchiveRemoved())
+	}
+
+	kept, problem, err := r.store.Requirements("alice", id)
+	want := []imports.RequirementsEntry{{Name: "constraints.txt", Size: int64(len(files[1].Text))}, {Name: "requirements.txt", Size: int64(len(files[0].Text))}}
+	if err != nil || problem != "" || !reflect.DeepEqual(kept, want) {
+		t.Fatalf("kept %+v, problem %q, err %v; want %+v", kept, problem, err, want)
+	}
+	rec := r.get("/api/imports/"+id+"/requirements/requirements.txt", "t")
+	if rec.Code != http.StatusOK || rec.Body.String() != files[0].Text {
+		t.Errorf("status %d, body %q; want 200 and the signed text", rec.Code, rec.Body)
+	}
+}
+
+func TestPipImportThatCannotKeepItsRequirementsFilesStillImports(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true), hold: true})
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(pipRequirementsFiles()...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	waitEntered(t, r)
+	// A file where the kept files' directory goes makes their keep fail.
+	if err := os.WriteFile(filepath.Join(r.data, "alice", id, "requirements"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(r.release)
+	done := waitEnded(t, r.store, id)
+
+	rep := done.Attempts[0].Report
+	if done.Outcome() != importer.OutcomeComplete || n.Uploads() != 2 || len(rep.Packages) != 2 || rep.Packages[0].State != importer.Published || rep.Packages[1].State != importer.Published {
+		t.Fatalf("outcome %q (%s), %d uploads, packages %+v; want both wheels published", done.Outcome(), rep.Reason, n.Uploads(), rep.Packages)
+	}
+	if kept, problem, err := r.store.Requirements("alice", id); err != nil || len(kept) != 0 || problem != "" {
+		t.Errorf("kept %+v, problem %q, err %v; want nothing kept", kept, problem, err)
+	}
+	if !strings.Contains(r.logs.String(), "could not keep the signed requirements files") {
+		t.Errorf("the log does not say the files were not kept: %s", r.logs)
 	}
 }
