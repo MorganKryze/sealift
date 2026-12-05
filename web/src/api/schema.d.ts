@@ -243,7 +243,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve the set a pip review's choices make
-         * @description Checks the selection against the pip analysis's ranked pins and, when it moves pins other than the proposal does, resolves the whole chosen set in the background, held to the analysis's index, target and release cut, and keeps it beside the analysis, which does not change. It answers 202 with a running set, or 200 with a set kept before, or with no set to resolve: the proposal and the pins as written make no record. A selection that names a package other than a ranked pin, a version other than its pinned one or a candidate, or a blocked candidate answers 400 with the cause. An analysis keeps at most 50 chosen sets; the 51st answers 409.
+         * @description Checks the selection against the pip analysis's ranked pins and, when it moves pins other than the proposal does, resolves the whole chosen set in the background, held to the analysis's target and release cut and read from the server's current index, and keeps it beside the analysis, which does not change. It answers 202 with a running set, or 200 with a set kept before, or with no set to resolve: the proposal and the pins as written make no record. A selection that names a package other than a ranked pin, a version other than its pinned one or a candidate, or a blocked candidate answers 400 with the cause. An analysis keeps at most 50 chosen sets; the 51st answers 409.
          */
         post: operations["resolveSelection"];
         delete?: never;

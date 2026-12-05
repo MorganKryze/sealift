@@ -158,8 +158,8 @@ func (s *Service) clock() time.Time {
 
 // ResolveSelection checks a pip review's selection against its analysis
 // and, when it moves pins other than the proposal does, resolves the
-// whole chosen set in the background, held to the analysis's index,
-// target and release cut. It answers the set's record at once, and true
+// whole chosen set in the background, held to the analysis's target and
+// release cut and read from the server's current index. It answers the set's record at once, and true
 // when nothing is left to resolve: the set was kept before, or the
 // selection is the proposal or the pins as written, which make no record.
 func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]string) (store.SelectionInfo, bool, error) {
