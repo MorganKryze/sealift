@@ -39,7 +39,7 @@ A package Check cannot let cross shows in a red Refused block before the table. 
 | Cause | What the row says | The way out |
 | --- | --- | --- |
 | OSV's malicious-packages list names the version | What the entry says, then its id and `OSV malicious packages, listed 29 Nov` | **Remove** |
-| A pip release publishes no wheel for the target: the project's, or the default pip target for Add only | `Only a source distribution for Python 3.11 on linux x86_64.` | **Use psycopg2-binary** when the index holds `<name>-binary` at the same version with a wheel for the target, else **Remove** |
+| A pip release publishes no wheel for the target: the project's, or the default pip target for Add only | `Only a source distribution for Python 3.11 on linux x86_64.` for a release with no wheel, or `No wheel for Python 3.11 on linux x86_64, only wheels for other platforms.` for one whose every wheel is for another platform or Python version | **Use psycopg2-binary** when the index holds `<name>-binary` at the same version with a wheel for the target, else **Remove** |
 
 Use looks the binary package up as a new row in place of the refused one. While the block holds a package, Analyse stays disabled with `1 refused package to remove first`. The server refuses an add that still names such a package, so nothing is analysed.
 
