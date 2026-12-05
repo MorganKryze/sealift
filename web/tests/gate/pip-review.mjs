@@ -3,7 +3,7 @@
 // pip-result.json holds it: the fields this branch records (pinnedAt, yanked, previous, uploadedAt,
 // the previous crossing, removed, advisories) on new analyses, none of them on the one 0.7.0 wrote. A
 // running analysis' event stream carries the events the pip analysis emits (a step event as each step
-// ends, progress while check-pins and choose-wheels read index pages, uv's lines), and a stopped one's
+// ends, progress while a step counts, uv's lines), and a stopped one's
 // log is log.txt's lines.
 
 const ID = "ledger-service"
@@ -143,8 +143,10 @@ const refusing = (before) => async (page) => {
 
 // One frame per event, as internal/api writes them.
 const frame = (kind, data) => `event: ${kind}\ndata: ${JSON.stringify({ kind, job: "analysis-9", storeId: AT, data })}\n\n`
-const ORDER = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"]
-const ended = (count) => ORDER.slice(0, count).map((name, i) => frame("step", { name, state: "done", durationMs: [90, 2400, 31_000, 8200, 12_500][i] }))
+const ORDER = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan", "list-candidates", "resolve-candidates", "scan-candidates", "rank", "resolve-proposal", "read-signals"]
+const ended = (count) => ORDER.slice(0, count).map((name, i) => frame("step", { name, state: "done", durationMs: [90, 2400, 31_000, 8200, 12_500, 9100, 14_000, 252_000, 61_000, 40, 18_300][i] }))
+// The ranking's progress as internal/jobs counts it: a pin's index page each, a newer version resolved
+// alone each (with the time left), the two scans of the candidates, a try of the proposed set each.
 const RUNNING = [
   [],
   [frame("log", { line: "uv 0.13.7 ready" })],
@@ -152,6 +154,12 @@ const RUNNING = [
   [frame("progress", { step: "check-pins", done: 486, total: 486 }), frame("log", { line: "uv: Resolved 1,284 packages in 7.92s" })],
   [frame("progress", { step: "choose-wheels", done: 40, total: 120 })],
   [frame("progress", { step: "choose-wheels", done: 120, total: 120 }), frame("log", { line: "trivy: scanning 1,284 packages" })],
+  [frame("progress", { step: "list-candidates", done: 96, total: 150 })],
+  [frame("progress", { step: "list-candidates", done: 150, total: 150 }), frame("log", { line: "uv: Resolved 14 packages in 412ms" }), frame("progress", { step: "resolve-candidates", done: 212, total: 486, estimatedRemainingMs: 300_000 })],
+  [frame("progress", { step: "resolve-candidates", done: 486, total: 486, estimatedRemainingMs: 0 }), frame("progress", { step: "scan-candidates", done: 1, total: 2 })],
+  [frame("progress", { step: "scan-candidates", done: 2, total: 2 })],
+  [frame("progress", { step: "resolve-proposal", done: 2, total: 77 }), frame("log", { line: "uv: Resolved 1,284 packages in 8.10s" })],
+  [frame("progress", { step: "resolve-proposal", done: 2, total: 77 })],
 ]
 const running = (i) => async (page) => {
   await answer(page, projectWith([analysis({ state: "running" })]))
@@ -173,7 +181,20 @@ const WHEEL_TEXT = "A wheel is a package built ahead for one Python version and 
 const CVE_TEXT = "A CVE is a publicly listed security flaw, named by an id such as CVE-2024-4068. Known CVEs counts the ones the scan found in these versions."
 
 export const states = [
-  ...["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs"].map((title, i) => ({
+  ...[
+    "Reading the requirements files",
+    "Preparing uv and the CVE database",
+    "Checking a wheel for each pin",
+    "Resolving the set",
+    "Choosing a wheel per package",
+    "Scanning for known CVEs",
+    "96 of 150 index pages read",
+    "212 of 486 newer versions tried",
+    "Scanning the newer versions",
+    "Ranking the versions",
+    "Resolving the proposal as one set",
+    "Reading the supply-chain signals",
+  ].map((title, i) => ({
     path: PATH,
     name: `analyse running, ${ORDER[i]}`,
     before: running(i),
