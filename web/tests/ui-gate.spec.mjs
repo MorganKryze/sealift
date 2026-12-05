@@ -604,8 +604,11 @@ async function inspect(page, { where, capture, url, width, theme, prepare, ready
   if (CAPTURES) {
     mkdirSync(CAPTURES, { recursive: true })
     // A full-page capture keeps the sticky header where the page was scrolled, over the content there.
+    // The checks after it read a scrolled state where its route left it, so the page goes back there.
+    const scrolled = await page.evaluate(() => window.scrollY)
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.screenshot({ path: join(CAPTURES, `${capture}-${width}-${theme}.png`), fullPage: true, animations: "disabled" })
+    await page.evaluate((y) => window.scrollTo(0, y), scrolled)
   }
   failures.push(...(await extra?.(page) ?? []))
   for (const v of await page.evaluate(() => window.__violations ?? [])) failures.push(`${where} · content security policy: ${v}`)
