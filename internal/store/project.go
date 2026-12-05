@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MorganKryze/sealift/archive"
 )
 
 // ErrNotFound is returned when a project ID has no matching directory.
@@ -119,16 +121,13 @@ type RequirementsFile struct {
 	Data []byte
 }
 
-// requirementsNameRE bounds a requirements file name before it joins a path.
-var requirementsNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-
 // ErrInvalidRequirements means the files given for a pip project cannot be stored.
 var ErrInvalidRequirements = errors.New("invalid requirements files")
 
 // ValidRequirementsName refuses a requirements file name the store cannot
 // keep. The refusal never quotes the name, which may be of any length.
 func ValidRequirementsName(name string) error {
-	if !requirementsNameRE.MatchString(name) || strings.Contains(name, "..") {
+	if !archive.ValidRequirementsName(name) {
 		return fmt.Errorf("%w: a file name is 1 to 128 characters, letters, digits, dots, dashes and underscores, starting with a letter or digit, with no two dots in a row", ErrInvalidRequirements)
 	}
 	return nil

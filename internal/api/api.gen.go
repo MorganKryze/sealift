@@ -160,16 +160,16 @@ func (e LookupRefusalFiles) Valid() bool {
 
 // Defines values for LookupRefusalKind.
 const (
-	Malicious LookupRefusalKind = "malicious"
-	NoWheel   LookupRefusalKind = "no-wheel"
+	LookupRefusalKindMalicious LookupRefusalKind = "malicious"
+	LookupRefusalKindNoWheel   LookupRefusalKind = "no-wheel"
 )
 
 // Valid indicates whether the value is a known member of the LookupRefusalKind enum.
 func (e LookupRefusalKind) Valid() bool {
 	switch e {
-	case Malicious:
+	case LookupRefusalKindMalicious:
 		return true
-	case NoWheel:
+	case LookupRefusalKindNoWheel:
 		return true
 	default:
 		return false
@@ -224,6 +224,51 @@ func (e PipBlockingKind) Valid() bool {
 	case PipBlockingKindOtherPlatforms:
 		return true
 	case PipBlockingKindSourceOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PipCandidateBlocks.
+const (
+	PipCandidateBlocksNoWheel      PipCandidateBlocks = "no-wheel"
+	PipCandidateBlocksTooRecent    PipCandidateBlocks = "too-recent"
+	PipCandidateBlocksUnresolvable PipCandidateBlocks = "unresolvable"
+	PipCandidateBlocksYanked       PipCandidateBlocks = "yanked"
+)
+
+// Valid indicates whether the value is a known member of the PipCandidateBlocks enum.
+func (e PipCandidateBlocks) Valid() bool {
+	switch e {
+	case PipCandidateBlocksNoWheel:
+		return true
+	case PipCandidateBlocksTooRecent:
+		return true
+	case PipCandidateBlocksUnresolvable:
+		return true
+	case PipCandidateBlocksYanked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PipNoWheelFixPublishes.
+const (
+	PipNoWheelFixPublishesNoFiles        PipNoWheelFixPublishes = "no-files"
+	PipNoWheelFixPublishesOtherPlatforms PipNoWheelFixPublishes = "other-platforms"
+	PipNoWheelFixPublishesSourceOnly     PipNoWheelFixPublishes = "source-only"
+)
+
+// Valid indicates whether the value is a known member of the PipNoWheelFixPublishes enum.
+func (e PipNoWheelFixPublishes) Valid() bool {
+	switch e {
+	case PipNoWheelFixPublishesNoFiles:
+		return true
+	case PipNoWheelFixPublishesOtherPlatforms:
+		return true
+	case PipNoWheelFixPublishesSourceOnly:
 		return true
 	default:
 		return false
@@ -305,6 +350,27 @@ func (e ReasonKind) Valid() bool {
 	case ReasonKindSignal:
 		return true
 	case ReasonKindYanked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RequirementsPinHashes.
+const (
+	Dropped   RequirementsPinHashes = "dropped"
+	Partial   RequirementsPinHashes = "partial"
+	Rewritten RequirementsPinHashes = "rewritten"
+)
+
+// Valid indicates whether the value is a known member of the RequirementsPinHashes enum.
+func (e RequirementsPinHashes) Valid() bool {
+	switch e {
+	case Dropped:
+		return true
+	case Partial:
+		return true
+	case Rewritten:
 		return true
 	default:
 		return false
@@ -439,7 +505,7 @@ type Analysis struct {
 	// NeverStarted True when a restart found the analysis waiting in the queue, so no step ran. Absent otherwise, and from every analysis recorded before this field existed.
 	NeverStarted *bool `json:"neverStarted,omitempty"`
 
-	// PipResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
+	// PipResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 	PipResult *PipAnalysisResult `json:"pipResult,omitempty"`
 
 	// PnpmVersion pnpm version the analysis used, absent when it did not record one
@@ -658,11 +724,14 @@ type Export struct {
 	Id        string    `json:"id"`
 	ProjectId string    `json:"projectId"`
 
+	// Requirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
+	Requirements *ExportRequirements `json:"requirements,omitempty"`
+
 	// State State of a job and of the directory it writes
 	State State `json:"state"`
 }
 
-// ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag.
+// ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes a pip review's selection and the reasons its set needs, and ignores the flag.
 type ExportRequest struct {
 	// IncludeProject Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
 	IncludeProject *bool `json:"includeProject,omitempty"`
@@ -670,8 +739,23 @@ type ExportRequest struct {
 	// Reasons The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000.
 	Reasons *[]Reason `json:"reasons,omitempty"`
 
-	// Selection Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip export carries the analysis's whole set, so its selection is empty. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415.
+	// Selection Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip selection names one version per ranked pin, as a pip review's selection does; an empty one ships the pins as written. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415.
 	Selection map[string][]string `json:"selection"`
+}
+
+// ExportRequirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
+type ExportRequirements struct {
+	// Files The changed files, by name
+	Files []RequirementsChange `json:"files"`
+
+	// InArchive False when the changed files pass 32 files or 4 MiB, or break a rule the import checks: the manifest then carries none, and the files are only served here.
+	InArchive bool `json:"inArchive"`
+
+	// ReadAt When the analysis read the index the hashes come from
+	ReadAt time.Time `json:"readAt"`
+
+	// Unchanged How many of the project's files the seal left as they were
+	Unchanged int `json:"unchanged"`
 }
 
 // Failure Which step failed and why
@@ -996,7 +1080,7 @@ type PinRequest struct {
 	Version string `json:"version"`
 }
 
-// PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
+// PipAnalysisResult What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false.
 type PipAnalysisResult struct {
 	// Add What an add's analysis found. Absent from an update and from every analysis written before adds.
 	Add *AddResult `json:"add,omitempty"`
@@ -1019,8 +1103,20 @@ type PipAnalysisResult struct {
 	// Packages The resolved set, sorted by normalized name
 	Packages []PipPackage `json:"packages"`
 
+	// PinCut The upload time the pins' own versions were held to: the analysis's start, to the second. A chosen set's pins are held to it as well. Absent when releaseCut is.
+	PinCut *time.Time `json:"pinCut,omitempty"`
+
+	// Pins Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release.
+	Pins *[]PipPin `json:"pins,omitempty"`
+
 	// Previous The latest done export, created before this analysis started, of a pip project with the same name, trimmed and compared without case, this project included. Absent when there is none, when it could not be read, and from an analysis written before crossings were compared.
 	Previous *PipPreviousCrossing `json:"previous,omitempty"`
+
+	// Proposed The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release.
+	Proposed *PipProposal `json:"proposed,omitempty"`
+
+	// ReleaseCut The upload time the packages no pin fixes were held to, which a chosen set is held to as well. Absent with no ranked pin, and from an analysis written before this release.
+	ReleaseCut *time.Time `json:"releaseCut,omitempty"`
 
 	// Removed Each package of the previous crossing that this set no longer holds, sorted by name. Absent with no previous crossing, and when no package left.
 	Removed *[]PipRemoved `json:"removed,omitempty"`
@@ -1058,11 +1154,45 @@ type PipBlocking struct {
 // PipBlockingKind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
 type PipBlockingKind string
 
+// PipCandidate A release newer than its pin. Absent from an analysis written before this release.
+type PipCandidate struct {
+	// Analysed True when it was resolved alone and scanned; absent when blocked, for a candidate outside the pin's line that is not a key version, and past the bound of 30 per pin and 1,500 resolves per analysis, the pinned versions' resolves counted.
+	Analysed *bool `json:"analysed,omitempty"`
+
+	// Blocks Why it cannot be proposed or chosen; absent when nothing blocks it.
+	Blocks *[]PipCandidateBlocks `json:"blocks,omitempty"`
+
+	// Fixes The pin's own CVE ids it fixes; absent when none.
+	Fixes *[]string `json:"fixes,omitempty"`
+
+	// Hashes The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise, when it is blocked, past 300 files, and once the analysis holds 200,000 hashes, its files then counted in missingHashes.
+	Hashes *[]string `json:"hashes,omitempty"`
+
+	// Key True for a key version, analysed first; absent otherwise.
+	Key *bool `json:"key,omitempty"`
+
+	// MissingHashes Files of the release its hashes leave out: listed without a sha256, yanked, or uploaded inside the minimum release age or at no known time; absent when none.
+	MissingHashes *int `json:"missingHashes,omitempty"`
+
+	// Uploaded The day, YYYY-MM-DD in UTC, the file for the target was uploaded; absent when the index gives no time or has no file for the target.
+	Uploaded *string `json:"uploaded,omitempty"`
+
+	// Vector Its known CVEs by severity, critical first, over what it resolves alone; absent when not analysed.
+	Vector  *[]int `json:"vector,omitempty"`
+	Version string `json:"version"`
+}
+
+// PipCandidateBlocks defines model for PipCandidate.Blocks.
+type PipCandidateBlocks string
+
 // PipFinding One known vulnerability of a pip package
 type PipFinding struct {
 	// FixedVersions The versions that fix it, as Trivy lists them, empty when none is known
 	FixedVersions []string `json:"fixedVersions"`
 	Id            string   `json:"id"`
+
+	// NoWheelFix A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release.
+	NoWheelFix *PipNoWheelFix `json:"noWheelFix,omitempty"`
 
 	// Severity As Trivy prints it, upper case
 	Severity string `json:"severity"`
@@ -1070,6 +1200,21 @@ type PipFinding struct {
 	// Title Trivy's title, plain text that a client renders as text, never as HTML or Markdown. A newer analysis stores it cleaned and cut to 200 code points. An analysis from 0.7.0 stores it as Trivy gave it.
 	Title *string `json:"title,omitempty"`
 }
+
+// PipNoWheelFix A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release.
+type PipNoWheelFix struct {
+	// Files That release's file names in full, sorted, at most 20; absent when it has none.
+	Files *[]string `json:"files,omitempty"`
+
+	// Publishes What the index publishes for that release.
+	Publishes PipNoWheelFixPublishes `json:"publishes"`
+
+	// Version The lowest fixing release above the package's version.
+	Version string `json:"version"`
+}
+
+// PipNoWheelFixPublishes What the index publishes for that release.
+type PipNoWheelFixPublishes string
 
 // PipPackage One package of a pip analysis' set
 type PipPackage struct {
@@ -1095,11 +1240,39 @@ type PipPackage struct {
 	Roles   *[]PipRole `json:"roles,omitempty"`
 	Version string     `json:"version"`
 
+	// Via In the proposed set, the pins, in file order, whose own resolution holds a package no file pins; a screen names the first. Absent elsewhere, and from an analysis written before this release.
+	Via *[]string `json:"via,omitempty"`
+
 	// Wheel The wheel chosen for a package, as the index lists it. A package of a done analysis may have none: its blocking entry says why, and no export takes the set.
 	Wheel *PipWheel `json:"wheel,omitempty"`
 
 	// Yanked The chosen file is yanked on the index: its publisher withdrew it. Absent when the index keeps the release, and from an analysis written before the mark was recorded, whose warnings may name the release instead.
 	Yanked *PipYanked `json:"yanked,omitempty"`
+}
+
+// PipPin A ranked pin. Absent from an analysis written before this release.
+type PipPin struct {
+	// Candidates The final releases newer than the pin, newest first, at most 1,000 per pin and 20,000 per analysis.
+	Candidates []PipCandidate `json:"candidates"`
+
+	// CandidatesLeftOut Newer releases past the bound of 1,000 per pin and 20,000 per analysis, the oldest, left out of candidates; absent when none and before this release.
+	CandidatesLeftOut *int `json:"candidatesLeftOut,omitempty"`
+
+	// Hashed True when a file pins it with --hash; absent otherwise.
+	Hashed *bool `json:"hashed,omitempty"`
+
+	// Jump The first analysed candidate outside the line; absent when none.
+	Jump *string `json:"jump,omitempty"`
+
+	// Name The normalized project name.
+	Name   string     `json:"name"`
+	Places []PipPlace `json:"places"`
+
+	// Proposed The version proposed, inside the pin's line unless the review policy proposes other majors, as it stands in the proposed set: a proposal taken back reads the version it went back to. Absent when no analysed candidate ranks above the pinned version, when the pinned version does not resolve alone, when the proposal went back to the pinned version, and when no proposed set resolves.
+	Proposed *string `json:"proposed,omitempty"`
+
+	// Version The version as the files pin it.
+	Version string `json:"version"`
 }
 
 // PipPlace A line of a requirements file that pins a package
@@ -1131,6 +1304,18 @@ type PipPreviousCrossing struct {
 	SealedAt time.Time `json:"sealedAt"`
 }
 
+// PipProposal The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release.
+type PipProposal struct {
+	// Cause uv's cause, cut to 2,000 characters, when no proposed set resolved within two tries per proposal; nothing is proposed then. Absent otherwise.
+	Cause *string `json:"cause,omitempty"`
+
+	// Packages The proposed set, sorted by name, as packages holds the pinned one; empty when every proposal went back to its pinned version or no proposed set resolves.
+	Packages []PipPackage `json:"packages"`
+
+	// TakenBack Each proposal the set did not resolve with, sorted by name; absent when none.
+	TakenBack *[]PipTakenBack `json:"takenBack,omitempty"`
+}
+
 // PipRemoved A package of the previous crossing that the set no longer holds
 type PipRemoved struct {
 	// Cves Its findings at that version, from this analysis's own scan, sorted by severity, then id
@@ -1145,6 +1330,71 @@ type PipRemoved struct {
 type PipRole struct {
 	Role string `json:"role"`
 	User string `json:"user"`
+}
+
+// PipSelection A set a pip review's choices resolve, kept beside its analysis.
+type PipSelection struct {
+	// Cause Why the set did not resolve, cut to 2,000 characters; absent unless failed.
+	Cause *string `json:"cause,omitempty"`
+
+	// Ended Absent while running, and for an interrupted set.
+	Ended *time.Time `json:"ended,omitempty"`
+
+	// Key The lowercase hex sha256 of the checked selection.
+	Key string `json:"key"`
+
+	// Pins The pins the cause names, sorted; absent when none.
+	Pins *[]string `json:"pins,omitempty"`
+
+	// Selection The pins the set moves, by normalized name: the pins the request named off their pinned version, and the proposal's version of each pin it did not name.
+	Selection map[string]string `json:"selection"`
+
+	// Set A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
+	Set     *PipSelectionSet `json:"set,omitempty"`
+	Started time.Time        `json:"started"`
+
+	// State One of running, resolved, failed or interrupted: a set whose resolve a restart stopped.
+	State string `json:"state"`
+}
+
+// PipSelectionRequest A pip review's choices.
+type PipSelectionRequest struct {
+	// Selection One version per ranked pin, by name: its pinned version or one of its open candidates. A pin a non-empty selection does not name moves as the proposal moves it. An empty selection is the pins as written.
+	Selection map[string]string `json:"selection"`
+}
+
+// PipSelectionSet A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
+type PipSelectionSet struct {
+	// Advisories What each CVE id that the packages' cves lists name does, at their version or the previous crossing's, keyed by id: from the analysis's Trivy report, or from the set's own scan for a CVE only the set holds. Absent when no CVE has a title, a description or a date.
+	Advisories *map[string]Advisory `json:"advisories,omitempty"`
+
+	// ChosenChecked The read made when the set resolved, which the signals of the packages it alone holds come from, its count included. Absent when the analysis held every package of the set at its version.
+	ChosenChecked *SignalsChecked `json:"chosenChecked,omitempty"`
+
+	// Malicious The entries of OSV's malicious-packages list that name a package of the set; absent when none.
+	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
+
+	// Packages The set, sorted by name, as the proposed set holds its own.
+	Packages []PipPackage `json:"packages"`
+
+	// Signals The signals of the set's packages, read at the analysis or, for the packages it alone holds, when the set resolved; absent when none.
+	Signals *[]Signalled `json:"signals,omitempty"`
+
+	// SignalsChecked The analysis's own read, which the signals of the packages the analysis held come from. Absent when the analysis did not read signals, and from an analysis written before sealift read them.
+	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+}
+
+// PipTakenBack A proposal taken back so the proposed set resolves.
+type PipTakenBack struct {
+	// Conflict The pin uv's cause names beside it; absent when it names none.
+	Conflict *string `json:"conflict,omitempty"`
+
+	// From The version the ranking proposed.
+	From string `json:"from"`
+	Name string `json:"name"`
+
+	// To The version that stands, the pinned one at worst.
+	To string `json:"to"`
 }
 
 // PipTarget The system a pip resolution is prepared for
@@ -1363,12 +1613,41 @@ type ReasonNeed struct {
 	From         *string   `json:"from,omitempty"`
 	Group        *string   `json:"group,omitempty"`
 
-	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken.
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin, or set-not-resolved, which no reason covers. A set-not-resolved need names the moved pins of a pip selection whose chosen set is not resolved, with an empty version. A pin need gives the version pinned and, in from, the version the resolve would have taken.
 	Kind        string  `json:"kind"`
 	Peer        *string `json:"peer,omitempty"`
 	PeerVersion *string `json:"peerVersion,omitempty"`
 	Version     string  `json:"version"`
 }
+
+// RequirementsChange One rewritten file and its moved pins, in line order
+type RequirementsChange struct {
+	Name   string            `json:"name"`
+	Pins   []RequirementsPin `json:"pins"`
+	Sha256 string            `json:"sha256"`
+}
+
+// RequirementsPin One moved pin of a rewritten file
+type RequirementsPin struct {
+	// After Its physical lines as rewritten; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them
+	After []string `json:"after"`
+
+	// Before Its physical lines as read; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them
+	Before []string `json:"before"`
+	From   string   `json:"from"`
+
+	// Hashes What became of its --hash options; absent with none
+	Hashes *RequirementsPinHashes `json:"hashes,omitempty"`
+
+	// Line The pin's first line in the file as read
+	Line  int    `json:"line"`
+	Major *bool  `json:"major,omitempty"`
+	Name  string `json:"name"`
+	To    string `json:"to"`
+}
+
+// RequirementsPinHashes What became of its --hash options; absent with none
+type RequirementsPinHashes string
 
 // ReviewCheck What the export says of a request. ready is true when queueExport would queue it as sent. Each list holds at most 10,000 entries.
 type ReviewCheck struct {
@@ -1630,6 +1909,9 @@ type QueueExportJSONRequestBody = ExportRequest
 // CheckReviewJSONRequestBody defines body for CheckReview for application/json ContentType.
 type CheckReviewJSONRequestBody = ExportRequest
 
+// ResolveSelectionJSONRequestBody defines body for ResolveSelection for application/json ContentType.
+type ResolveSelectionJSONRequestBody = PipSelectionRequest
+
 // SetProjectTargetJSONRequestBody defines body for SetProjectTarget for application/json ContentType.
 type SetProjectTargetJSONRequestBody = Target
 
@@ -1823,6 +2105,12 @@ type ServerInterface interface {
 	// CheckReview Check an export request against the export's own rules
 	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
 	CheckReview(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
+	// ResolveSelection Resolve the set a pip review's choices make
+	// (POST /projects/{projectId}/analyses/{analysisId}/selections)
+	ResolveSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId)
+	// GetSelection Get a chosen set's state and, once resolved, its set
+	// (GET /projects/{projectId}/analyses/{analysisId}/selections/{key})
+	GetSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId, key string)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId)
@@ -1835,6 +2123,12 @@ type ServerInterface interface {
 	// DownloadExportFile Download one file of a finished export
 	// (GET /projects/{projectId}/exports/{exportId}/files/{name})
 	DownloadExportFile(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string)
+	// DownloadExportRequirementsZip Download every requirements file a pip export rewrote, as one zip
+	// (GET /projects/{projectId}/exports/{exportId}/requirements.zip)
+	DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId)
+	// DownloadExportRequirement Download one requirements file a pip export rewrote
+	// (GET /projects/{projectId}/exports/{exportId}/requirements/{name})
+	DownloadExportRequirement(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string)
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(w http.ResponseWriter, r *http.Request, projectId ProjectId)
@@ -2279,6 +2573,85 @@ func (siw *ServerInterfaceWrapper) CheckReview(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ResolveSelection operation middleware
+func (siw *ServerInterfaceWrapper) ResolveSelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "analysisId" -------------
+	var analysisId AnalysisId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "analysisId", r.PathValue("analysisId"), &analysisId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "analysisId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResolveSelection(w, r, projectId, analysisId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSelection operation middleware
+func (siw *ServerInterfaceWrapper) GetSelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "analysisId" -------------
+	var analysisId AnalysisId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "analysisId", r.PathValue("analysisId"), &analysisId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "analysisId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "key" -------------
+	var key string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "key", r.PathValue("key"), &key, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSelection(w, r, projectId, analysisId, key)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteExport operation middleware
 func (siw *ServerInterfaceWrapper) DeleteExport(w http.ResponseWriter, r *http.Request) {
 
@@ -2419,6 +2792,85 @@ func (siw *ServerInterfaceWrapper) DownloadExportFile(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.DownloadExportFile(w, r, projectId, exportId, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DownloadExportRequirementsZip operation middleware
+func (siw *ServerInterfaceWrapper) DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "exportId" -------------
+	var exportId ExportId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "exportId", r.PathValue("exportId"), &exportId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "exportId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadExportRequirementsZip(w, r, projectId, exportId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DownloadExportRequirement operation middleware
+func (siw *ServerInterfaceWrapper) DownloadExportRequirement(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "exportId" -------------
+	var exportId ExportId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "exportId", r.PathValue("exportId"), &exportId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "exportId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadExportRequirement(w, r, projectId, exportId, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2640,11 +3092,15 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/log", wrapper.GetAnalysisLog)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/cancel", wrapper.CancelAnalysis)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/exports", wrapper.QueueExport)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/selections", wrapper.ResolveSelection)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/selections/{key}", wrapper.GetSelection)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}/review-check", wrapper.CheckReview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.DeleteExport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.GetExport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/cancel", wrapper.CancelExport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/files/{name}", wrapper.DownloadExportFile)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/requirements/{name}", wrapper.DownloadExportRequirement)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/requirements.zip", wrapper.DownloadExportRequirementsZip)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/jobs/current/events", wrapper.WatchJob)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance", wrapper.GetInstance)
@@ -3356,6 +3812,102 @@ func (response CheckReviewdefaultApplicationProblemPlusJSONResponse) VisitCheckR
 	return err
 }
 
+type ResolveSelectionRequestObject struct {
+	ProjectId  ProjectId  `json:"projectId"`
+	AnalysisId AnalysisId `json:"analysisId"`
+	Body       *ResolveSelectionJSONRequestBody
+}
+
+type ResolveSelectionResponseObject interface {
+	VisitResolveSelectionResponse(w http.ResponseWriter) error
+}
+
+type ResolveSelection200JSONResponse PipSelection
+
+func (response ResolveSelection200JSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSelection202JSONResponse PipSelection
+
+func (response ResolveSelection202JSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSelectiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ResolveSelectiondefaultApplicationProblemPlusJSONResponse) VisitResolveSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSelectionRequestObject struct {
+	ProjectId  ProjectId  `json:"projectId"`
+	AnalysisId AnalysisId `json:"analysisId"`
+	Key        string     `json:"key"`
+}
+
+type GetSelectionResponseObject interface {
+	VisitGetSelectionResponse(w http.ResponseWriter) error
+}
+
+type GetSelection200JSONResponse PipSelection
+
+func (response GetSelection200JSONResponse) VisitGetSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSelectiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSelectiondefaultApplicationProblemPlusJSONResponse) VisitGetSelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteExportRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 	ExportId  ExportId  `json:"exportId"`
@@ -3506,6 +4058,108 @@ type DownloadExportFiledefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response DownloadExportFiledefaultApplicationProblemPlusJSONResponse) VisitDownloadExportFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadExportRequirementsZipRequestObject struct {
+	ProjectId ProjectId `json:"projectId"`
+	ExportId  ExportId  `json:"exportId"`
+}
+
+type DownloadExportRequirementsZipResponseObject interface {
+	VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error
+}
+
+type DownloadExportRequirementsZip200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadExportRequirementsZip200ApplicationzipResponse struct {
+	Body          io.Reader
+	Headers       DownloadExportRequirementsZip200ResponseHeaders
+	ContentLength int64
+}
+
+func (response DownloadExportRequirementsZip200ApplicationzipResponse) VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/zip")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type DownloadExportRequirementsZipdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadExportRequirementsZipdefaultApplicationProblemPlusJSONResponse) VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadExportRequirementRequestObject struct {
+	ProjectId ProjectId `json:"projectId"`
+	ExportId  ExportId  `json:"exportId"`
+	Name      string    `json:"name"`
+}
+
+type DownloadExportRequirementResponseObject interface {
+	VisitDownloadExportRequirementResponse(w http.ResponseWriter) error
+}
+
+type DownloadExportRequirement200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadExportRequirement200TextResponse struct {
+	Body    string
+	Headers DownloadExportRequirement200ResponseHeaders
+}
+
+func (response DownloadExportRequirement200TextResponse) VisitDownloadExportRequirementResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/plain")
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	_, err := w.Write([]byte(fmt.Sprint(response.Body)))
+	return err
+}
+
+type DownloadExportRequirementdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadExportRequirementdefaultApplicationProblemPlusJSONResponse) VisitDownloadExportRequirementResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -3722,6 +4376,12 @@ type StrictServerInterface interface {
 	// CheckReview Check an export request against the export's own rules
 	// (POST /projects/{projectId}/analyses/{analysisId}/review-check)
 	CheckReview(ctx context.Context, request CheckReviewRequestObject) (CheckReviewResponseObject, error)
+	// ResolveSelection Resolve the set a pip review's choices make
+	// (POST /projects/{projectId}/analyses/{analysisId}/selections)
+	ResolveSelection(ctx context.Context, request ResolveSelectionRequestObject) (ResolveSelectionResponseObject, error)
+	// GetSelection Get a chosen set's state and, once resolved, its set
+	// (GET /projects/{projectId}/analyses/{analysisId}/selections/{key})
+	GetSelection(ctx context.Context, request GetSelectionRequestObject) (GetSelectionResponseObject, error)
 	// DeleteExport Delete an export
 	// (DELETE /projects/{projectId}/exports/{exportId})
 	DeleteExport(ctx context.Context, request DeleteExportRequestObject) (DeleteExportResponseObject, error)
@@ -3734,6 +4394,12 @@ type StrictServerInterface interface {
 	// DownloadExportFile Download one file of a finished export
 	// (GET /projects/{projectId}/exports/{exportId}/files/{name})
 	DownloadExportFile(ctx context.Context, request DownloadExportFileRequestObject) (DownloadExportFileResponseObject, error)
+	// DownloadExportRequirementsZip Download every requirements file a pip export rewrote, as one zip
+	// (GET /projects/{projectId}/exports/{exportId}/requirements.zip)
+	DownloadExportRequirementsZip(ctx context.Context, request DownloadExportRequirementsZipRequestObject) (DownloadExportRequirementsZipResponseObject, error)
+	// DownloadExportRequirement Download one requirements file a pip export rewrote
+	// (GET /projects/{projectId}/exports/{exportId}/requirements/{name})
+	DownloadExportRequirement(ctx context.Context, request DownloadExportRequirementRequestObject) (DownloadExportRequirementResponseObject, error)
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(ctx context.Context, request GetProjectManifestRequestObject) (GetProjectManifestResponseObject, error)
@@ -4243,6 +4909,68 @@ func (sh *strictHandler) CheckReview(w http.ResponseWriter, r *http.Request, pro
 	}
 }
 
+// ResolveSelection operation middleware
+func (sh *strictHandler) ResolveSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId) {
+	var request ResolveSelectionRequestObject
+
+	request.ProjectId = projectId
+	request.AnalysisId = analysisId
+
+	var body ResolveSelectionJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ResolveSelection(ctx, request.(ResolveSelectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResolveSelection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResolveSelectionResponseObject); ok {
+		if err := validResponse.VisitResolveSelectionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSelection operation middleware
+func (sh *strictHandler) GetSelection(w http.ResponseWriter, r *http.Request, projectId ProjectId, analysisId AnalysisId, key string) {
+	var request GetSelectionRequestObject
+
+	request.ProjectId = projectId
+	request.AnalysisId = analysisId
+	request.Key = key
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSelection(ctx, request.(GetSelectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSelection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSelectionResponseObject); ok {
+		if err := validResponse.VisitGetSelectionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // DeleteExport operation middleware
 func (sh *strictHandler) DeleteExport(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId) {
 	var request DeleteExportRequestObject
@@ -4345,6 +5073,61 @@ func (sh *strictHandler) DownloadExportFile(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DownloadExportFileResponseObject); ok {
 		if err := validResponse.VisitDownloadExportFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadExportRequirementsZip operation middleware
+func (sh *strictHandler) DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId) {
+	var request DownloadExportRequirementsZipRequestObject
+
+	request.ProjectId = projectId
+	request.ExportId = exportId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadExportRequirementsZip(ctx, request.(DownloadExportRequirementsZipRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadExportRequirementsZip")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadExportRequirementsZipResponseObject); ok {
+		if err := validResponse.VisitDownloadExportRequirementsZipResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadExportRequirement operation middleware
+func (sh *strictHandler) DownloadExportRequirement(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string) {
+	var request DownloadExportRequirementRequestObject
+
+	request.ProjectId = projectId
+	request.ExportId = exportId
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadExportRequirement(ctx, request.(DownloadExportRequirementRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadExportRequirement")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadExportRequirementResponseObject); ok {
+		if err := validResponse.VisitDownloadExportRequirementResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

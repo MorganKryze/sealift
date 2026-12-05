@@ -8,6 +8,9 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A pip analysis proposes a version per pin, and its export ships the set a selection names: the pins as written for an empty selection, the proposed set, or a set the Review resolved for other choices, through the new `selections` routes. `review-check` answers `set-not-resolved` until that set is resolved. [API](docs/dev/api.md#chosen-pip-sets) describes it.
+- A pip export rewrites the project's requirements files to the versions it ships, comments kept, and signs them in the manifest. The export lists them as `requirements`, and `GET /api/projects/{projectId}/exports/{exportId}/requirements/{name}` downloads one file while `.../requirements.zip` downloads them all.
+- A pip CVE whose fix publishes no wheel for the target asks the reason a CVE with no fix asks, and the signed review lists it with its fixing version.
 - Supply-chain signals. The analysis reads five facts about each package that enters: a new publisher, a provenance attestation gone or naming another repository, a name that looks like a popular one, a new package, and a new install script. Each package with a signal asks a reason in Review. [How sealift chooses](docs/how-sealift-chooses.md#supply-chain-signals) lists them and their sources.
 - Check of an add shows signalled rows first, closed in amber, with each fact and its source.
 - Review shows a Signals band in its Reasons block, such as `3 signals in 2 packages`. **Decide** on a signalled package shows the facts and offers **Carry** with a reason, **Keep** for a direct dependency, or **Pin** the offered version for a hidden dependency of an update.
@@ -16,6 +19,11 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 - The import report shows a Signals column and a Signals block. The audit counts the signals on each row, in amber, and its CSV writes each signal's dates as YYYY-MM-DD. [Importing](docs/importing.md#an-imports-report) describes them.
 - `review.newPackage.days` (default 30) and `review.newPackage.versions` (default 3) in the policy file set when a package counts as new. Instance shows both and the date of each popular-names list. [Settings](docs/settings.md#review-rules) describes them.
 - `SEALIFT_OSV_URL` points sealift at an OSV mirror. [Deployment](docs/deployment.md) describes it.
+
+### Changed
+
+- A pip package pulled in by the resolution no longer asks a major-jump reason. Its move is signed with the updates.
+- A pip pin's major jump counts from the version the previous crossing held, else from the version its file pins.
 
 ### Security
 

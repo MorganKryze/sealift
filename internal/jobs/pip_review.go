@@ -18,11 +18,13 @@ const YankedReason ReasonKind = "yanked"
 // pipAsk is what one package of a pip set asks a reason for. A pip export
 // carries the whole set, so every package asks for itself.
 type pipAsk struct {
-	pkg    PipPackage
-	jump   bool     // a major jump since the previous crossing
-	noFix  []string // ids of its CVEs that no version fixes
-	yanked bool
-	held   bool // an add's: the project held it before, so it asks nothing
+	pkg     PipPackage
+	jump    bool     // a pin that leaves the line of its base
+	from    string   // that base: the previous crossing's version, else the file's
+	noFix   []string // ids of its CVEs that no version fixes
+	noWheel []string // ids of its CVEs whose fix has no wheel for the target
+	yanked  bool
+	held    bool // an add's: the project held it before, so it asks nothing
 }
 
 func pipAsksOf(r PipResult) []pipAsk {
@@ -36,16 +38,46 @@ func pipAsksOf(r PipResult) []pipAsk {
 	}
 	out := make([]pipAsk, 0, len(r.Packages))
 	for _, p := range r.Packages {
-		a := pipAsk{pkg: p, jump: p.Previous != nil && p.Previous.MajorJump, yanked: p.Yanked != nil}
+		a := pipAsk{pkg: p, yanked: p.Yanked != nil}
+		a.from, a.jump = pipJumpOf(r, p)
 		a.held = held[pip.Normalize(p.Name)+"@"+p.Version]
 		for _, c := range p.CVEs {
-			if pipWithoutFix(c) && !slices.Contains(a.noFix, c.ID) {
+			switch {
+			case pipWithoutFix(c) && !slices.Contains(a.noFix, c.ID):
 				a.noFix = append(a.noFix, c.ID)
+			case !pipWithoutFix(c) && c.NoWheelFix != nil && !slices.Contains(a.noWheel, c.ID):
+				a.noWheel = append(a.noWheel, c.ID)
 			}
 		}
 		out = append(out, a)
 	}
 	return out
+}
+
+// pipJumpOf returns the version a package's jump counts from and whether
+// it leaves that version's line. Only a pin asks: a package no file pins
+// follows the resolution. The base is the version the previous crossing
+// held, else the one the file pins.
+func pipJumpOf(r PipResult, p PipPackage) (string, bool) {
+	if len(p.Files) == 0 {
+		return "", false
+	}
+	if p.Previous != nil {
+		return p.Previous.Version, p.Previous.MajorJump
+	}
+	if pin := pinNamed(r.Pins, p.Name); pin != nil {
+		return pin.Version, !pip.SameLine(pin.Version, p.Version)
+	}
+	return "", false
+}
+
+// pinNamed is the ranked pin of name, nil when none is.
+func pinNamed(pins []PipPin, name string) *PipPin {
+	key := pip.Normalize(name)
+	if i := slices.IndexFunc(pins, func(p PipPin) bool { return p.Name == key }); i >= 0 {
+		return &pins[i]
+	}
+	return nil
 }
 
 // pipWithoutFix is true for a CVE no version fixes, and for one whose
@@ -65,7 +97,7 @@ func (a pipAsk) carries(kind ReasonKind) bool {
 	case MajorJumpReason:
 		return a.jump
 	case CVEWithoutFixReason:
-		return len(a.noFix) > 0
+		return len(a.noFix)+len(a.noWheel) > 0
 	case YankedReason:
 		return a.yanked
 	}
@@ -73,11 +105,18 @@ func (a pipAsk) carries(kind ReasonKind) bool {
 }
 
 func (a pipAsk) jumpWords() string {
-	return fmt.Sprintf("%s %s to %s is a major jump", a.pkg.Name, a.pkg.Previous.Version, a.pkg.Version)
+	return fmt.Sprintf("%s %s to %s is a major jump", a.pkg.Name, a.from, a.pkg.Version)
 }
 
 func (a pipAsk) noFixWords() string {
-	return fmt.Sprintf("%s %s keeps %s, which no version fixes", a.pkg.Name, a.pkg.Version, andList(a.noFix))
+	var parts []string
+	if len(a.noFix) > 0 {
+		parts = append(parts, andList(a.noFix)+", which no version fixes")
+	}
+	if len(a.noWheel) > 0 {
+		parts = append(parts, andList(a.noWheel)+", whose fix has no wheel for the target")
+	}
+	return fmt.Sprintf("%s %s keeps %s", a.pkg.Name, a.pkg.Version, strings.Join(parts, ", and "))
 }
 
 func (a pipAsk) yankedWords() string {
@@ -173,7 +212,7 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}
-	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+	if words := droppedSignals(r.Signals, r.SignalsChecked, r.chosenChecked); words != "" {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}
@@ -193,10 +232,10 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 			need.Kind, need.Dependencies, need.Version = kind, []string{a.pkg.Name}, a.pkg.Version
 			c.need(need, words())
 		}
-		ask(MajorJumpReason, ReasonNeed{}, func() string {
+		ask(MajorJumpReason, ReasonNeed{From: a.from}, func() string {
 			return a.jumpWords() + " and needs a reason"
 		})
-		ask(CVEWithoutFixReason, ReasonNeed{CVEs: a.noFix}, func() string { return a.noFixWords() + ", and needs a reason" })
+		ask(CVEWithoutFixReason, ReasonNeed{CVEs: slices.Concat(a.noFix, a.noWheel)}, func() string { return a.noFixWords() + ", and needs a reason" })
 		ask(YankedReason, ReasonNeed{}, func() string { return a.yankedWords() + " and needs a reason" })
 	}
 	sc.need(&c)
@@ -205,15 +244,26 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 	return c
 }
 
-// pipShipped is every signalled and listed pin: the set ships every pin,
-// and the signals and the OSV entries name entering pins only.
+// pipShipped is every signalled and listed package that Packages holds at
+// that version, spelled as the signal or the entry spells it. The signals
+// and the OSV entries also name packages only the proposed set holds, and
+// a set never ships those.
 func pipShipped(r PipResult) map[string]bool {
+	held := map[string][]string{}
+	for _, p := range r.Packages {
+		held[pip.Normalize(p.Name)] = append(held[pip.Normalize(p.Name)], p.Version)
+	}
 	shipped := map[string]bool{}
+	ship := func(name, version string) {
+		if slices.ContainsFunc(held[pip.Normalize(name)], func(v string) bool { return pip.SameVersion(v, version) }) {
+			shipped[name+"@"+version] = true
+		}
+	}
 	for _, s := range r.Signals {
-		shipped[s.Name+"@"+s.Version] = true
+		ship(s.Name, s.Version)
 	}
 	for _, m := range r.Malicious {
-		shipped[m.Name+"@"+m.Version] = true
+		ship(m.Name, m.Version)
 	}
 	return shipped
 }
@@ -293,11 +343,14 @@ func pipBlockedRefusal(r PipResult) error {
 // PipReviewOf is the review a pip export signs for reasons CheckPipReasons
 // accepts. cves.before counts the previous crossing's set as this
 // analysis scanned it, the packages that left included; with no previous
-// crossing it equals cves.after. A pin that moved inside its major is an
-// update and one that moved across it a jump; every CVE the set keeps is
-// left. A package the previous crossing held at the same version is
-// unchanged; with no previous crossing none is, since nothing was
-// compared. Names are normalized, as the manifest's packages are.
+// crossing, the set the files pin when another set ships, else it equals
+// cves.after. A pin taken out of its line is a jump; any other package
+// that moved, a package pulled in across its major included, is an
+// update; a pin kept on its line while a jump stands is kept; every CVE
+// the set keeps is left. A package held at the version it is compared
+// with is unchanged; with no previous crossing and the pins as written
+// none is, since nothing was compared. Names are normalized, as the
+// manifest's packages are.
 func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	asks := pipAsksOf(r)
 	sc := newSignalCover(r.Signals, pipShipped(r), pip.Normalize)
@@ -309,6 +362,12 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 		return ""
 	}
 
+	// The set the files pin, by name, when another set ships: a first
+	// crossing compares with it.
+	pinned := map[string]PipPackage{}
+	for _, q := range r.pinned {
+		pinned[pip.Normalize(q.Name)] = q
+	}
 	var before, after []CVE
 	review := archive.Review{
 		Updates: []archive.ReviewUpdate{},
@@ -333,27 +392,37 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 			review.Unchanged++
 			continue
 		}
+		var base string
+		var earlier []CVE
+		compared := false
 		switch prev := p.Previous; {
-		case r.Previous == nil, prev == nil:
-			// No comparison for this package: a first crossing, or a
-			// package new since the previous one. No earlier CVEs, no move.
-		default:
-			earlier := pipCVEs(prev.CVEs)
+		case r.Previous != nil && prev != nil:
+			base, earlier, compared = prev.Version, pipCVEs(prev.CVEs), true
 			before = append(before, earlier...)
-			switch {
-			case prev.MajorJump:
-				review.Jumps = append(review.Jumps, archive.ReviewJump{
-					Packages: []archive.ReviewMove{{Name: name, From: prev.Version, To: p.Version}},
-					Reason:   reasonFor(MajorJumpReason, name),
-				})
-			case pip.SameVersion(prev.Version, p.Version):
-				review.Unchanged++
-			default:
-				review.Updates = append(review.Updates, archive.ReviewUpdate{
-					Name: name, From: prev.Version, To: p.Version,
-					Fixed: cveCounts(fixedBy(earlier, cves)), Left: cveCounts(cves),
-				})
+		case r.Previous == nil:
+			if q, ok := pinned[name]; ok {
+				base, earlier, compared = q.Version, pipCVEs(q.CVEs), true
 			}
+		}
+		switch {
+		case a.jump:
+			review.Jumps = append(review.Jumps, archive.ReviewJump{
+				Packages: []archive.ReviewMove{{Name: name, From: a.from, To: p.Version}},
+				Reason:   reasonFor(MajorJumpReason, name),
+			})
+		case !compared:
+			// No comparison for this package: the pins as written on a
+			// first crossing, or a package new since the previous one.
+		case pip.SameVersion(base, p.Version):
+			review.Unchanged++
+		default:
+			review.Updates = append(review.Updates, archive.ReviewUpdate{
+				Name: name, From: base, To: p.Version,
+				Fixed: cveCounts(fixedBy(earlier, cves)), Left: cveCounts(cves),
+			})
+		}
+		if pin := pinNamed(r.Pins, name); pin != nil && pin.Jump != "" && !a.jump && !pip.SameVersion(pin.Jump, p.Version) {
+			review.Kept = append(review.Kept, archive.ReviewKept{Name: name, Version: p.Version, Jump: pin.Jump})
 		}
 
 		text := reasonFor(CVEWithoutFixReason, name)
@@ -363,8 +432,11 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 				Severity: severityText(rank.ParseSeverity(c.Severity)),
 				Package:  name, FixedIn: shortFixedIn(strings.Join(c.FixedVersions, ", ")),
 			}
-			if pipWithoutFix(c) {
+			switch {
+			case pipWithoutFix(c):
 				left.FixedIn, left.Reason = "", text
+			case c.NoWheelFix != nil:
+				left.Reason = text
 			}
 			if !slices.Contains(review.Left, left) {
 				review.Left = append(review.Left, left)
@@ -376,12 +448,17 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 			})
 		}
 	}
-	if r.Previous == nil {
-		before = after
-	} else {
+	switch {
+	case r.Previous != nil:
 		for _, gone := range r.Removed {
 			before = append(before, pipCVEs(gone.CVEs)...)
 		}
+	case r.pinned != nil:
+		for _, q := range r.pinned {
+			before = append(before, pipCVEs(q.CVEs)...)
+		}
+	default:
+		before = after
 	}
 	afterCounts := cveCounts(after)
 	review.CVEs = archive.ReviewCVEs{Before: cveCounts(before), After: &afterCounts}
@@ -395,6 +472,7 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	}
 	review.Missing = missingOf(r.Without, normalized)
 	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.ChosenChecked = signedCheck(r.chosenChecked)
 	review.Signals = sc.signed(r.Signals, reasons)
 	return review
 }

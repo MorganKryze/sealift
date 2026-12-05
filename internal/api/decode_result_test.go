@@ -337,3 +337,33 @@ func TestDecodeA070PipResultAnswersWithoutTheNewFields(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodePipResultReturnsAPipAnalysisPins(t *testing.T) {
+	t.Run("returns a pip analysis's pins", func(t *testing.T) {
+		raw := strings.Replace(pipRecorded, `"warnings": [],`, `"warnings": [],
+  "pins": [{"name":"jinja2","version":"3.1.4","places":[{"file":"requirements.txt","line":2}],"hashed":true,
+    "candidates":[{"version":"3.1.6","uploaded":"2025-03-05","key":true,"analysed":true,"vector":[0,0,0,0,0],"fixes":["CVE-2024-56201"],"hashes":["bc5dd2abb727a5319567b7a813e6a2e7318c39f4f487cfe6c89c6f9c7d25197d"],"missingHashes":1},
+      {"version":"3.1.5","blocks":["yanked","too-recent"]}],
+    "candidatesLeftOut":2,"proposed":"3.1.6","jump":"4.0.0"}],`, 1)
+		result, ok := decodePipResult(json.RawMessage(raw))
+		if !ok {
+			t.Fatal("decodePipResult rejected the analysis")
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`"pins":[{"candidates":[{"analysed":true,"fixes":["CVE-2024-56201"],"hashes":["bc5dd2abb727a5319567b7a813e6a2e7318c39f4f487cfe6c89c6f9c7d25197d"],"key":true,"missingHashes":1,"uploaded":"2025-03-05","vector":[0,0,0,0,0],"version":"3.1.6"}`,
+			`{"blocks":["yanked","too-recent"],"version":"3.1.5"}`,
+			`"candidatesLeftOut":2,"hashed":true,"jump":"4.0.0","name":"jinja2","places":[{"file":"requirements.txt","line":2}],"proposed":"3.1.6","version":"3.1.4"}]`,
+		} {
+			if !strings.Contains(string(encoded), want) {
+				t.Errorf("the answer = %s, want it to hold %s", encoded, want)
+			}
+		}
+		if old, _ := decodePipResult(json.RawMessage(pip070)); old.Pins != nil {
+			t.Errorf("a 0.7.0 analysis answers pins %+v, want none", *old.Pins)
+		}
+	})
+}

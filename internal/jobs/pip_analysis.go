@@ -41,7 +41,8 @@ type PipAnalysis struct {
 	// without.json holds them; nil when it leaves none out.
 	Without []MissingDependency
 
-	now func() time.Time // the age rule's clock for an add's pins; time.Now when nil
+	now         func() time.Time // the age rule's clock for an add's pins; time.Now when nil
+	reportLimit int64            // the candidate reports' read limit; trivyReportLimit when 0
 }
 
 // Kind identifies this job to the queue, as an npm analysis does.
@@ -73,6 +74,27 @@ type PipResult struct {
 	Signals        []Signalled     `json:"signals,omitempty"`
 	Malicious      []Malicious     `json:"malicious,omitempty"`
 	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+	// Pins holds each ranked pin with its newer releases and the proposal;
+	// absent for an add, and before sealift ranked pip pins.
+	Pins []PipPin `json:"pins,omitempty"`
+	// Proposed is the proposed set; absent when nothing is proposed, and
+	// before sealift resolved a proposal.
+	Proposed *PipProposal `json:"proposed,omitempty"`
+	// ReleaseCut is the upload time the packages no pin fixes were held
+	// to, which a chosen set is held to as well; absent with no ranked
+	// pin, and before sealift kept chosen sets.
+	ReleaseCut *time.Time `json:"releaseCut,omitempty"`
+	// PinCut is the upload time the pins' own versions were held to: the
+	// run's start, to the second. A chosen set's pins are held to it as
+	// well. Absent when ReleaseCut is.
+	PinCut *time.Time `json:"pinCut,omitempty"`
+
+	// pinned is the set the files pin when Packages holds another: the
+	// proposed set or a kept chosen set. Never stored.
+	pinned []PipPackage
+	// chosenChecked is a kept chosen set's own read of the packages only
+	// it holds, beside the analysis's SignalsChecked. Never stored.
+	chosenChecked *SignalsChecked
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -92,6 +114,9 @@ type PipPackage struct {
 	// entry lists "roles" in NotRead), carries those the last sealed
 	// crossing recorded.
 	Roles []PipRole `json:"roles,omitempty"`
+	// Via lists, in file order, the pins whose own resolution holds a
+	// package no file pins; absent outside the proposed set.
+	Via []string `json:"via,omitempty"`
 }
 
 // PipPrevious is a package as the previous crossing held it.
@@ -145,6 +170,9 @@ type PipFinding struct {
 	Severity      string   `json:"severity"`
 	FixedVersions []string `json:"fixedVersions"`
 	Title         string   `json:"title,omitempty"`
+	// NoWheelFix is set when no fixing release has a wheel for the target;
+	// absent for a fix the target can install, and before sealift read it.
+	NoWheelFix *PipNoWheelFix `json:"noWheelFix,omitempty"`
 }
 
 // PipBlocking is a package the target cannot install from a wheel.
@@ -185,9 +213,22 @@ type pipRun struct {
 	without    []MissingDependency  // the pins this run left out
 	stopped    *Missing             // the package uv stopped on, not on the index
 	warnings   []string
-	before     Set                 // the set an add starts from; empty for an update
-	vias       map[string][]string // by name@version, each named package whose own resolution holds it, in request order
-	result     *PipResult          // what scan built and read-signals completes, written last
+	before     Set                          // the set an add starts from; empty for an update
+	vias       map[string][]string          // by name@version, each named package whose own resolution holds it, in request order
+	result     *PipResult                   // what scan built and read-signals completes, written last
+	listed     int                          // newer releases the ranking lists, up to maxListedPerAnalysis
+	hashesKept int                          // sha256 values the ranking stores, up to maxStoredHashes
+	alone      map[string][]runner.Resolved // each pin's own resolution the ranking ran, by name@version
+	releases   [][]pip.Release              // each ranked pin's newer releases, in its candidates' order
+	// landed lists, by pin name, every version the proposal held: the
+	// ranking's, then each one a take-back moved it to.
+	landed map[string][]string
+	// alsoHeld names the packages a chosen set holds beside those its
+	// signals read, so a look-alike of any of them is named.
+	alsoHeld []string
+	// heldCut is the release cut of the analysis a chosen set is resolved
+	// for; nil in an analysis, which takes it from its start and settings.
+	heldCut *time.Time
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -196,6 +237,9 @@ func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result
 // resolves it, and choose-wheels picks its wheel, among the files uploaded
 // before it.
 func (r *pipRun) releaseCut() time.Time {
+	if r.heldCut != nil {
+		return *r.heldCut
+	}
 	return r.start.Add(-time.Duration(r.a.Settings.MinReleaseAgeDays) * 24 * time.Hour)
 }
 
@@ -282,6 +326,13 @@ func (r *pipRun) resolveAndScan() error {
 	if err := r.stepScan(); err != nil {
 		return err
 	}
+	if err := r.stepCandidates(); err != nil {
+		return err
+	}
+	if err := r.stepProposal(); err != nil {
+		return err
+	}
+	r.storeHashes(r.result.Pins, r.releases)
 	return r.stepReadSignals()
 }
 
@@ -628,6 +679,9 @@ func (r *pipRun) stepScan() error {
 		if len(outside) > 0 {
 			result.Warnings = append(result.Warnings, causeText(r.root, outsideWarning(outsideFindings, outside)))
 		}
+		if err := r.markNoWheelFixes(result.Packages); err != nil {
+			return err
+		}
 		r.result = &result
 		return nil
 	})
@@ -709,6 +763,11 @@ func cleanText(s string, limit int) string {
 // scans it with Trivy into outPath, and returns the findings the report
 // lists.
 func scanComponents(ctx context.Context, trivy runner.Trivy, components []sbom.Component, outPath string) ([]rank.Finding, error) {
+	return scanComponentsWithin(ctx, trivy, components, outPath, trivyReportLimit)
+}
+
+// scanComponentsWithin is scanComponents with the report read under limit.
+func scanComponentsWithin(ctx context.Context, trivy runner.Trivy, components []sbom.Component, outPath string, limit int64) ([]rank.Finding, error) {
 	sbomPath := outPath + ".cdx.json"
 	defer os.Remove(sbomPath)
 
@@ -726,7 +785,7 @@ func scanComponents(ctx context.Context, trivy runner.Trivy, components []sbom.C
 	if _, err := trivy.ScanSBOM(ctx, sbomPath, outPath); err != nil {
 		return nil, fmt.Errorf("trivy scan: %w", err)
 	}
-	return readTrivyReport(outPath, trivyReportLimit)
+	return readTrivyReport(outPath, limit)
 }
 
 // trivyReportLimit bounds the Trivy report an npm or pip scan reads. A finding
@@ -797,16 +856,20 @@ func (r *pipRun) pinsNamedIn(msg string) string {
 
 // mentions reports whether msg holds name as a whole package name, so
 // "mypy" does not match inside "mypy-extensions".
-func mentions(msg, name string) bool {
+func mentions(msg, name string) bool { return mentionAt(msg, name) >= 0 }
+
+// mentionAt returns where msg first holds name as a whole package name, -1
+// when it does not.
+func mentionAt(msg, name string) int {
 	for from := 0; ; {
 		i := strings.Index(msg[from:], name)
 		if i < 0 {
-			return false
+			return -1
 		}
 		i += from
 		end := i + len(name)
 		if (i == 0 || !isNameByte(msg[i-1])) && (end == len(msg) || !isNameByte(msg[end])) {
-			return true
+			return i
 		}
 		from = i + 1
 	}
@@ -839,10 +902,9 @@ func (r *pipRun) targetPins() []pip.Pin {
 }
 
 // checkPins refuses a resolution that gave one of pins another version, or
-// left out a requirement whose line has no marker. A constraint only limits
-// a package something else needs, so it may be absent. A blocked pin that
-// came back at another version is a package another one needs, and the
-// refusal names it with why it has no wheel.
+// left out a requirement whose line has no marker, as pinsHeld does. A
+// blocked pin that came back at another version is a package another one
+// needs, and the refusal names it with why it has no wheel.
 func (r *pipRun) checkPins(set []runner.Resolved, pins []pip.Pin) error {
 	resolved := make(map[string]string, len(set))
 	for _, p := range set {
@@ -856,6 +918,17 @@ func (r *pipRun) checkPins(set []runner.Resolved, pins []pip.Pin) error {
 	}
 	if len(needed) > 0 {
 		return r.neededBlocking(needed)
+	}
+	return r.pinsHeld(set, pins)
+}
+
+// pinsHeld refuses a resolution that gave one of pins another version, or
+// left out a requirement whose line has no marker. A constraint only limits
+// a package something else needs, so it may be absent.
+func (r *pipRun) pinsHeld(set []runner.Resolved, pins []pip.Pin) error {
+	resolved := make(map[string]string, len(set))
+	for _, p := range set {
+		resolved[p.Name] = p.Version
 	}
 	for _, p := range pins {
 		if version, ok := resolved[p.Key]; ok && !pip.SameVersion(version, p.Version) {

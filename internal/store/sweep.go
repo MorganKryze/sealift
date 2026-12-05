@@ -29,9 +29,9 @@ func jsonString(s State) string {
 }
 
 // MarkRunningInterrupted is the startup sweep: every analyses/<id> or
-// exports/<id> status.json still in state running belongs to a job the
-// previous process never finished, so it moves to state interrupted. It
-// returns how many files it changed.
+// exports/<id> status.json, and every kept set's selection.json, still in
+// state running belongs to a job the previous process never finished, so
+// it moves to state interrupted. It returns how many files it changed.
 func (s *Store) MarkRunningInterrupted() (int, error) {
 	pattern := filepath.Join(s.root, "projects", "*", "*", "*", "status.json")
 	matches, err := filepath.Glob(pattern)
@@ -39,7 +39,7 @@ func (s *Store) MarkRunningInterrupted() (int, error) {
 		return 0, fmt.Errorf("store: list status files: %w", err)
 	}
 
-	changed := 0
+	changed := s.markSetsInterrupted()
 	for _, path := range matches {
 		did, err := markIfRunning(path)
 		if err != nil {
@@ -221,10 +221,57 @@ func settledAnalysis(dir string) bool {
 	return ok && string(state) != runningJSON && string(state) != queuedJSON
 }
 
+// markSetsInterrupted is the sweep over the kept sets' selection.json. It
+// walks projects/ a directory at a time through openDir, so a link at any
+// directory of a set's path is skipped, and it returns how many it changed.
+func (s *Store) markSetsInterrupted() int {
+	changed := 0
+	for _, projectID := range dirNames(s.projects) {
+		sets, err := openDirs(s.projects, false, projectID, "selections")
+		if err != nil {
+			continue
+		}
+		for _, analysisID := range dirNames(sets) {
+			analysis, err := openDirs(sets, false, analysisID)
+			if err != nil {
+				continue
+			}
+			for _, key := range dirNames(analysis) {
+				dir, err := openDirs(analysis, false, key)
+				if err != nil {
+					continue
+				}
+				did, err := markIn(dir, selectionFile)
+				_ = dir.Close()
+				if err != nil {
+					slog.Warn("store: skipping a damaged kept set", "project", projectID, "key", key, "error", err)
+				}
+				if did {
+					changed++
+				}
+			}
+			_ = analysis.Close()
+		}
+		_ = sets.Close()
+	}
+	return changed
+}
+
 // markIfRunning flips one status.json's "state" field to interrupted,
 // leaving every other field untouched, and reports whether it did.
 func markIfRunning(path string) (bool, error) {
-	raw, err := ReadRegularFile(path, storedFileLimit)
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return false, fmt.Errorf("store: read %s: %w", path, err)
+	}
+	defer dir.Close()
+	return markIn(dir, filepath.Base(path))
+}
+
+// markIn is markIfRunning for name in dir, a directory already open.
+func markIn(dir *os.Root, name string) (bool, error) {
+	path := filepath.Join(dir.Name(), name)
+	raw, err := readIn(dir, name)
 	if err != nil {
 		return false, fmt.Errorf("store: read %s: %w", path, err)
 	}
@@ -243,7 +290,7 @@ func markIfRunning(path string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("store: marshal %s: %w", path, err)
 	}
-	if err := atomicWriteFile(path, data, fileMode); err != nil {
+	if err := atomicWriteIn(dir, name, data, fileMode); err != nil {
 		return false, err
 	}
 	return true, nil

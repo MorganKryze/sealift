@@ -42,6 +42,8 @@ type fakeUv struct {
 	started chan struct{}
 	// setOf, when set, answers each call's set in place of set.
 	setOf func(runner.CompileInput) []runner.Resolved
+	// errOf, when set, fails the calls it answers an error for.
+	errOf func(runner.CompileInput) error
 }
 
 func (f *fakeUv) Compile(ctx context.Context, in runner.CompileInput) (runner.CompileResult, error) {
@@ -55,6 +57,11 @@ func (f *fakeUv) Compile(ctx context.Context, in runner.CompileInput) (runner.Co
 	}
 	if f.err != nil {
 		return runner.CompileResult{Output: f.output}, f.err
+	}
+	if f.errOf != nil {
+		if err := f.errOf(in); err != nil {
+			return runner.CompileResult{Output: err.Error()}, err
+		}
 	}
 	set := f.set
 	if f.setOf != nil {
@@ -235,7 +242,7 @@ func TestPipAnalysisWritesTheLock(t *testing.T) {
 	if status.State != store.Done {
 		t.Errorf("state = %q, want done", status.State)
 	}
-	if want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}; !slices.Equal(stepNames(status.Steps), want) {
+	if want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "list-candidates:done", "resolve-candidates:done", "scan-candidates:done", "rank:done", "read-signals:done"}; !slices.Equal(stepNames(status.Steps), want) {
 		t.Errorf("steps = %v, want %v", stepNames(status.Steps), want)
 	}
 	if status.UvVersion != "0.13.7" {
@@ -684,9 +691,10 @@ func TestPipScanReportsFixingVersions(t *testing.T) {
 		byName[p.Name] = p
 	}
 	want := []PipFinding{
-		{ID: "CVE-2024-56326", Severity: "HIGH", FixedVersions: []string{"3.1.5"}, Title: "test finding"},
-		{ID: "CVE-2024-22195", Severity: "MEDIUM", FixedVersions: []string{"3.1.3", "3.0.4"}, Title: "test finding"},
-		{ID: "CVE-2024-34064", Severity: "MEDIUM", FixedVersions: []string{"3.1.4"}, Title: "test finding"},
+		// The fake index lists no fixing release: none has a wheel.
+		{ID: "CVE-2024-56326", Severity: "HIGH", FixedVersions: []string{"3.1.5"}, Title: "test finding", NoWheelFix: &PipNoWheelFix{Version: "3.1.5", Publishes: "no-files"}},
+		{ID: "CVE-2024-22195", Severity: "MEDIUM", FixedVersions: []string{"3.1.3", "3.0.4"}, Title: "test finding", NoWheelFix: &PipNoWheelFix{Version: "3.1.3", Publishes: "no-files"}},
+		{ID: "CVE-2024-34064", Severity: "MEDIUM", FixedVersions: []string{"3.1.4"}, Title: "test finding", NoWheelFix: &PipNoWheelFix{Version: "3.1.4", Publishes: "no-files"}},
 	}
 	if got := byName["jinja2"].CVEs; !reflect.DeepEqual(got, want) {
 		t.Errorf("jinja2 findings = %+v, want %+v", got, want)
@@ -791,7 +799,7 @@ func TestPipResultHoldsExactlyTheResolvedSet(t *testing.T) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		t.Fatal(err)
 	}
-	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "signals", "signalsChecked", "target", "warnings"}) {
+	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "pinCut", "pins", "releaseCut", "signals", "signalsChecked", "target", "warnings"}) {
 		t.Errorf("pip-result.json keys = %v", keys)
 	}
 	if string(top["blocking"]) != "[]" {
@@ -853,7 +861,8 @@ func TestPipScanFindsADottedName(t *testing.T) {
 			if want := []string{"plone-namedfile@5.0.0", "six@1.16.0"}; !slices.Equal(names, want) {
 				t.Fatalf("packages = %v, want %v", names, want)
 			}
-			want := []PipFinding{{ID: "CVE-2023-41048", Severity: "LOW", FixedVersions: []string{"5.6.1", "6.0.3"}, Title: "test finding"}}
+			want := []PipFinding{{ID: "CVE-2023-41048", Severity: "LOW", FixedVersions: []string{"5.6.1", "6.0.3"}, Title: "test finding",
+				NoWheelFix: &PipNoWheelFix{Version: "5.6.1", Publishes: "no-files"}}}
 			if got := res.Packages[0].CVEs; !reflect.DeepEqual(got, want) {
 				t.Errorf("plone-namedfile findings = %+v, want %+v", got, want)
 			}
@@ -1333,7 +1342,7 @@ func notOnIndexRun(t *testing.T, requirements string, without []MissingDependenc
 func TestGoesOnToReviewWithAPinNotOnTheIndex(t *testing.T) {
 	a, st, uv, ix := notOnIndexRun(t, "ghost==1.0.0\nnumpy==1.0.0\nrequests==1.0.0\n", nil, "numpy", "requests")
 	status, _ := readStatus(t, st, a)
-	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}
+	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "list-candidates:done", "resolve-candidates:done", "scan-candidates:done", "rank:done", "read-signals:done"}
 	if status.State != store.Done || !slices.Equal(stepNames(status.Steps), want) {
 		t.Fatalf("state %q, steps %v, want done with %v", status.State, stepNames(status.Steps), want)
 	}
@@ -1477,5 +1486,62 @@ func TestPipAnalysisKeepsTheRolesItReadForTheNextCrossing(t *testing.T) {
 	}
 	if result.SignalsChecked == nil {
 		t.Errorf("signalsChecked absent, want the read recorded")
+	}
+}
+
+func TestPipAnalysisRanksAfterTheScan(t *testing.T) {
+	t.Run("runs the ranking steps after the scan, in order", func(t *testing.T) {
+		a, st, _ := rankScenario(t, nil)
+		if err := a.Run(context.Background(), func(Event) {}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		status, _ := readStatus(t, st, a)
+		want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "list-candidates:done", "resolve-candidates:done", "scan-candidates:done", "rank:done", "resolve-proposal:done", "read-signals:done"}
+		if !slices.Equal(stepNames(status.Steps), want) {
+			t.Errorf("steps = %v, want %v", stepNames(status.Steps), want)
+		}
+	})
+	t.Run("opens an analysis written before ranking with no pins", func(t *testing.T) {
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(st.Root(), "pip-result.json")
+		old := `{"target":{"python":"3.11.2","os":"linux","cpu":"x86_64","glibc":"2.28","uvVersion":"0.13.7"},"files":["requirements.txt"],"packages":[{"name":"requests","version":"2.31.0","files":["requirements.txt"],"cves":[]}],"blocking":[],"warnings":[]}`
+		if err := os.WriteFile(path, []byte(old), 0o664); err != nil {
+			t.Fatal(err)
+		}
+		var res PipResult
+		if err := st.ReadJSON(path, &res); err != nil {
+			t.Fatalf("ReadJSON: %v", err)
+		}
+		if res.Pins != nil {
+			t.Errorf("pins = %+v, want none", res.Pins)
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `"pins"`) {
+			t.Errorf("written again with a pins key: %s", raw)
+		}
+	})
+}
+
+func TestPipAnalysisWritesNoProposedSetWhenNothingIsProposed(t *testing.T) {
+	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", "attrs==23.1.0\n"))
+	main := resolved("attrs", "23.1.0")
+	a.Uv = &fakeUv{set: main}
+	serveWheels(t, a, main)
+	a.Trivy = &sbomTrivy{}
+	if err := a.Run(context.Background(), func(Event) {}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res, raw := readPipResult(t, st, a)
+	if res.Proposed != nil || strings.Contains(string(raw), `"proposed"`) {
+		t.Errorf("pip-result.json = %s, want no proposed set", raw)
+	}
+	if status, _ := readStatus(t, st, a); slices.ContainsFunc(stepNames(status.Steps), func(s string) bool { return strings.HasPrefix(s, "resolve-proposal") }) {
+		t.Errorf("steps = %v, want no resolve-proposal", stepNames(status.Steps))
 	}
 }

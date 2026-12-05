@@ -1,10 +1,14 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -255,5 +259,114 @@ func TestExportsInTheSameSecondAreListedAndReadable(t *testing.T) {
 		if !info.CreatedAt.Equal(fixed) || info.State != Cancelled {
 			t.Errorf("ExportInfo(%q) = created %v, state %q; want %v, cancelled", id, info.CreatedAt, info.State, fixed)
 		}
+	}
+}
+
+func TestExportsKeepAnExportWhoseRequirementsIndexDoesNotRead(t *testing.T) {
+	for name, index := range map[string]string{
+		"past the bound": `{"files":[],"unchanged":0,"inArchive":false,"readAt":"2026-09-17T10:14:00Z","pad":"` + strings.Repeat("a", requirementsInfoLimit) + `"}`,
+		"not JSON":       `{"files":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			writeExportDir(t, s, "20260917T101502Z", map[string]string{
+				"manifest.json":      `{"analysisId":"20260916T090000Z"}`,
+				"sealift-pip.tar.gz": "data",
+				"requirements.json":  index,
+			})
+			got, err := s.Exports("proj-1")
+			if err != nil {
+				t.Fatalf("Exports: %v", err)
+			}
+			if len(got) != 1 || got[0].AnalysisID != "20260916T090000Z" || got[0].Requirements != nil {
+				t.Errorf("Exports() = %+v, want the export listed without its requirements", got)
+			}
+			info, err := s.ExportInfo("proj-1", "20260917T101502Z")
+			if err != nil || info.Requirements != nil || len(info.Files) != 2 {
+				t.Errorf("ExportInfo = %+v, %v; want the export without its requirements", info, err)
+			}
+			if info.RequirementsErr == nil || got[0].RequirementsErr == nil {
+				t.Errorf("RequirementsErr = %v, listed %v; want the read error kept", info.RequirementsErr, got[0].RequirementsErr)
+			}
+		})
+	}
+}
+
+func TestExportWithoutRequirementsIndexKeepsNoReadError(t *testing.T) {
+	s := openTestStore(t)
+	writeExportDir(t, s, "20260917T101502Z", map[string]string{
+		"manifest.json":      `{"analysisId":"20260916T090000Z"}`,
+		"sealift-pip.tar.gz": "data",
+	})
+	info, err := s.ExportInfo("proj-1", "20260917T101502Z")
+	if err != nil || info.Requirements != nil || info.RequirementsErr != nil {
+		t.Errorf("ExportInfo = %+v, %v; want no requirements and no read error", info, err)
+	}
+}
+
+func TestWriteRequirementsInfoLeavesThePinsLinesOutPastTheReadBound(t *testing.T) {
+	// JSON spells "<" in six bytes, so a pin whose two lines hold n of
+	// them takes about 12n bytes: 12, 19.5 and 48 MiB below.
+	for _, tc := range []struct {
+		name  string
+		files int
+		line  int
+		lines bool
+	}{
+		{"under the bound", 1, 1 << 20, true},
+		{"a few MiB past the bound", 2, 832 << 10, false},
+		{"far past the bound", 4, 1 << 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			writeExportDir(t, s, "20260917T101502Z", map[string]string{"manifest.json": `{"analysisId":"20260916T090000Z"}`})
+			long := strings.Repeat("<", tc.line)
+			pin := RequirementsPin{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{"attrs==23.1.0 # " + long}, After: []string{"attrs==23.1.1 # " + long}}
+			info := RequirementsInfo{Unchanged: 1, InArchive: true, ReadAt: time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)}
+			for i := range tc.files {
+				info.Files = append(info.Files, RequirementsChange{Name: fmt.Sprintf("req%d.txt", i), SHA256: strings.Repeat("ab", 32), Pins: []RequirementsPin{pin}})
+			}
+			full, err := json.MarshalIndent(info, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(full) > requirementsInfoLimit == tc.lines {
+				t.Fatalf("the case marshals to %d bytes, on the wrong side of the %d the store reads back", len(full), requirementsInfoLimit)
+			}
+			dir := filepath.Join(s.Root(), "projects", "proj-1", "exports", "20260917T101502Z")
+			if err := s.WriteRequirementsInfo(dir, info); err != nil {
+				t.Fatalf("WriteRequirementsInfo: %v", err)
+			}
+			got, err := s.ExportInfo("proj-1", "20260917T101502Z")
+			if err != nil || got.Requirements == nil {
+				t.Fatalf("ExportInfo = %+v, %v; want its requirements", got, err)
+			}
+			want := info
+			if !tc.lines {
+				want.Files = nil
+				for _, f := range info.Files {
+					f.Pins = []RequirementsPin{{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{}, After: []string{}}}
+					want.Files = append(want.Files, f)
+				}
+			}
+			if !reflect.DeepEqual(*got.Requirements, want) {
+				t.Errorf("requirements read back differ from what was written (%d files, lines kept: %t)", len(got.Requirements.Files), tc.lines)
+			}
+		})
+	}
+}
+
+func TestWriteRequirementsInfoRefusesAnIndexOverTheBoundWithoutLines(t *testing.T) {
+	s := openTestStore(t)
+	writeExportDir(t, s, "20260917T101502Z", map[string]string{"manifest.json": `{"analysisId":"20260916T090000Z"}`})
+	// A pin name of 3 MiB of "<" marshals to about 18 MiB, lines or not.
+	pin := RequirementsPin{Name: strings.Repeat("<", 3<<20), Line: 1, From: "1.0", To: "1.1", Before: []string{"a"}, After: []string{"b"}}
+	info := RequirementsInfo{Files: []RequirementsChange{{Name: "requirements.txt", SHA256: strings.Repeat("ab", 32), Pins: []RequirementsPin{pin}}}}
+	dir := filepath.Join(s.Root(), "projects", "proj-1", "exports", "20260917T101502Z")
+	if err := s.WriteRequirementsInfo(dir, info); err == nil {
+		t.Fatal("WriteRequirementsInfo wrote an index the store cannot read back")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "requirements.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("requirements.json after the refusal: %v, want none", err)
 	}
 }

@@ -67,6 +67,7 @@ type IndexFile struct {
 type Release struct {
 	Version string
 	Files   []IndexFile
+	LeftOut int // files the page lists for the release that Files leaves out
 }
 
 // Client reads the JSON simple API of a package index.
@@ -189,8 +190,8 @@ func namesRelease(file, norm, version string) bool {
 // Releases lists every release of a project the index publishes, newest
 // first, each with its files. A file whose name gives no version of the
 // project is left out. A file the page describes badly, such as an old
-// sdist with an md5 hash only, is logged and left out: its release stays
-// listed, with no files when none other is usable.
+// sdist with an md5 hash only, is logged, left out and counted in LeftOut:
+// its release stays listed, with no files when none other is usable.
 func (c *Client) Releases(ctx context.Context, name string) ([]Release, error) {
 	pg, err := c.Page(ctx, name)
 	if err != nil {
@@ -220,6 +221,7 @@ func (p *Page) Releases() []Release {
 		f, err := readFile(pageURL, e)
 		if err != nil {
 			slog.Warn("pip: file left out", "project", norm, "err", err)
+			out[i].LeftOut++
 			continue
 		}
 		out[i].Files = append(out[i].Files, f)

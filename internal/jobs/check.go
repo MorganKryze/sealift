@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -68,6 +69,9 @@ func (s *Service) CheckExport(projectID, analysisID string, req ExportRequest) (
 	}
 	if project.Ecosystem == store.Pip {
 		result, _, err := s.preparePipExport(project, analysisID, req)
+		if unresolved, ok := errors.AsType[*pipSetNotResolved](err); ok {
+			return unresolved.check(), nil
+		}
 		if err != nil {
 			return ReviewCheck{}, err
 		}

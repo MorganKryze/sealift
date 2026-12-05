@@ -106,6 +106,14 @@ type Store struct {
 	// hold it, so NewDir never hands out the same id twice in a process.
 	givenMu sync.Mutex
 	given   map[givenKey]int64
+
+	// setsMu makes the write of a kept set and the delete of its analysis
+	// exclusive, so a set is never written beside an analysis being
+	// removed.
+	setsMu sync.Mutex
+	// afterSetCheck, set by tests, runs between a kept set's analysis
+	// check and its write.
+	afterSetCheck func()
 }
 
 // givenKey names one second of one job directory parent.
@@ -311,13 +319,27 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("store: create %s: %w", dir, err)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("store: open %s: %w", dir, err)
+	}
+	defer root.Close()
+	return atomicWriteIn(root, filepath.Base(path), data, mode)
+}
 
-	f, err := tempFile(dir, filepath.Base(path), mode)
+// atomicWriteIn is atomicWriteFile in dir, a directory already open: each
+// step names its file relative to dir, so a link put in dir's path since
+// it was opened moves nothing.
+func atomicWriteIn(dir *os.Root, name string, data []byte, mode os.FileMode) error {
+	path := filepath.Join(dir.Name(), name)
+	f, err := tempFile(dir, name, mode)
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp) // no-op once the rename below succeeds
+	tmpName := filepath.Base(tmp)
+	// A no-op once the rename below succeeds.
+	defer func() { _ = dir.Remove(tmpName) }()
 
 	if beforeTempWrite != nil {
 		beforeTempWrite(tmp)
@@ -340,13 +362,13 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("store: write %s: %w", tmp, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := dir.Rename(tmpName, name); err != nil {
 		return fmt.Errorf("store: rename to %s: %w", path, err)
 	}
 	// The rename moves whatever entry holds the temporary name by then, a
 	// link or a file the tools account put there included. The write
 	// counts only when path names the file written above.
-	placed, err := os.Lstat(path)
+	placed, err := dir.Lstat(name)
 	if err != nil {
 		return fmt.Errorf("store: stat %s: %w", path, err)
 	}
@@ -354,22 +376,17 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("store: %s was replaced while it was written", path)
 	}
 	// The rename survives a power cut only once the directory is on disk.
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("store: sync %s: %w", dir, err)
+	d, err := dir.Open(".")
+	if err == nil {
+		err = d.Sync()
+		if closeErr := d.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("store: sync %s: %w", dir.Name(), err)
 	}
 	return nil
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = d.Sync()
-	if closeErr := d.Close(); err == nil {
-		err = closeErr
-	}
-	return err
 }
 
 // sweepTempFiles removes the temporary files atomicWriteFile left in dir
@@ -419,19 +436,19 @@ func (s *Store) NewResolveDir() (string, error) {
 // tempFile creates a file under a unique name in dir for name and returns
 // it open for writing. O_EXCL never opens an entry that exists, a link
 // included.
-func tempFile(dir, name string, mode os.FileMode) (*os.File, error) {
+func tempFile(dir *os.Root, name string, mode os.FileMode) (*os.File, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		suffix, err := randomHex(4)
 		if err != nil {
 			return nil, fmt.Errorf("store: generate temp name: %w", err)
 		}
-		path := filepath.Join(dir, "."+name+".tmp-"+suffix)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		path := "." + name + ".tmp-" + suffix
+		f, err := dir.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if err == nil {
 			return f, nil
 		}
 		if !os.IsExist(err) {
-			return nil, fmt.Errorf("store: create %s: %w", path, err)
+			return nil, fmt.Errorf("store: create %s: %w", filepath.Join(dir.Name(), path), err)
 		}
 	}
 	return nil, fmt.Errorf("store: could not reserve a temp file for %s", name)
@@ -479,6 +496,12 @@ func ReadRegularFile(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readOpened(f, st, name, limit)
+}
+
+// readOpened reads f, opened as name and described by st, refusing
+// anything but a regular file and a file above limit bytes.
+func readOpened(f *os.File, st os.FileInfo, name string, limit int64) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}

@@ -1,7 +1,6 @@
 package rank
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -129,99 +128,23 @@ func (c Candidate) Blocked() bool {
 	return slices.ContainsFunc(c.Hits, func(h Hit) bool { return h.Signal.Blocking() })
 }
 
-// Best returns the unblocked candidate with the lowest vector. Ties go to
-// the smallest jump from current, then to the lower version. It returns
-// false when no unblocked candidate has a lower vector than current.
+// Best returns the unblocked candidate with the lowest vector, in SemVer's
+// order, as Order.Best does.
 func Best(current string, currentVector Vector, candidates []Candidate) (Candidate, bool) {
-	first, ok := firstOpen(current, candidates)
-	if !ok || first.Vector.Compare(currentVector) >= 0 {
-		return Candidate{}, false
-	}
-	return first, true
+	return SemVer.Best(current, currentVector, candidates)
 }
 
-// Propose picks the best candidate inside current's line, or among every
-// candidate when otherLines is set, and names the jump: the first unblocked
-// candidate outside the line in Best's order, whether or not it has fewer
-// vulnerabilities than current.
+// Propose picks the best candidate inside current's caret range and names
+// the jump, in SemVer's order, as Order.Propose does.
 func Propose(current string, currentVector Vector, candidates []Candidate, otherLines bool) (best Candidate, hasBest bool, jump Candidate, hasJump bool) {
-	var inLine, outside []Candidate
-	for _, c := range candidates {
-		if SameLine(current, c.Version) {
-			inLine = append(inLine, c)
-		} else {
-			outside = append(outside, c)
-		}
-	}
-	if otherLines {
-		inLine = candidates
-	}
-	best, hasBest = Best(current, currentVector, inLine)
-	jump, hasJump = firstOpen(current, outside)
-	return best, hasBest, jump, hasJump
+	return SemVer.Propose(current, currentVector, candidates, otherLines)
 }
 
-// firstOpen returns the unblocked candidate Best's order puts first.
-func firstOpen(current string, candidates []Candidate) (Candidate, bool) {
-	var open []Candidate
-	for _, c := range candidates {
-		if !c.Blocked() {
-			open = append(open, c)
-		}
-	}
-	if len(open) == 0 {
-		return Candidate{}, false
-	}
-	return slices.MinFunc(open, func(a, b Candidate) int {
-		return cmp.Or(
-			a.Vector.Compare(b.Vector),
-			cmp.Compare(JumpOf(current, a.Version), JumpOf(current, b.Version)),
-			compareVersions(a.Version, b.Version),
-		)
-	}), true
-}
-
-// KeyVersions picks the candidates to resolve first: for each fixed version
-// Trivy reports, the lowest candidate at or above it; then the latest patch,
-// the latest in the current major, and the latest overall. newer must be
-// ascending, as npm.NewerStable returns it.
+// KeyVersions picks the candidates to resolve first, in SemVer's order, as
+// Order.KeyVersions does. newer must be ascending, as npm.NewerStable
+// returns it.
 func KeyVersions(current string, newer, fixed []string) []string {
-	var keys []string
-	add := func(v string) {
-		if v != "" && !slices.Contains(keys, v) {
-			keys = append(keys, v)
-		}
-	}
-	for _, list := range fixed {
-		for _, f := range strings.Split(list, ",") {
-			fv, err := semver.StrictNewVersion(strings.TrimSpace(f))
-			if err != nil {
-				continue
-			}
-			for _, v := range newer {
-				if nv, err := semver.StrictNewVersion(v); err == nil && !nv.LessThan(fv) {
-					add(v)
-					break
-				}
-			}
-		}
-	}
-	var patch, minor string
-	for _, v := range newer {
-		switch JumpOf(current, v) {
-		case SameMinor:
-			patch, minor = v, v
-		case SameMajor:
-			minor = v
-		case OtherMajor:
-		}
-	}
-	add(patch)
-	add(minor)
-	if len(newer) > 0 {
-		add(newer[len(newer)-1])
-	}
-	return keys
+	return SemVer.KeyVersions(current, newer, fixed)
 }
 
 func compareVersions(a, b string) int {

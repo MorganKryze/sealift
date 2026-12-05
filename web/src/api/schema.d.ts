@@ -229,6 +229,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/analyses/{analysisId}/selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve the set a pip review's choices make
+         * @description Checks the selection against the pip analysis's ranked pins and, when it moves pins other than the proposal does, resolves the whole chosen set in the background, held to the analysis's target and release cut and read from the server's current index, and keeps it beside the analysis, which does not change. It answers 202 with a running set, or 200 with a set kept before, or with no set to resolve: the proposal and the pins as written make no record. A selection that names a package other than a ranked pin, a version other than its pinned one or a candidate, or a blocked candidate answers 400 with the cause. An analysis keeps at most 50 chosen sets; the 51st answers 409.
+         */
+        post: operations["resolveSelection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/analyses/{analysisId}/selections/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+                /** @description The chosen set's key, as the POST answered it. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        /** Get a chosen set's state and, once resolved, its set */
+        get: operations["getSelection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/analyses/{analysisId}/review-check": {
         parameters: {
             query?: never;
@@ -307,6 +352,54 @@ export interface paths {
         };
         /** Download one file of a finished export */
         get: operations["downloadExportFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/exports/{exportId}/requirements/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+                /** @description Name of a requirements file the export rewrote */
+                name: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Download one requirements file a pip export rewrote
+         * @description Serves the file as an attachment under its own name. A name the export did not rewrite answers 404.
+         */
+        get: operations["downloadExportRequirement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/exports/{exportId}/requirements.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Download every requirements file a pip export rewrote, as one zip
+         * @description The zip holds the changed files under their own names. An export that rewrote no file answers 404.
+         */
+        get: operations["downloadExportRequirementsZip"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1164,7 +1257,7 @@ export interface components {
             /** @description Sorted by name */
             members: string[];
         };
-        /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings. A pip analysis proposes no other version. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
+        /** @description What a pip analysis writes to pip-result.json: the set resolved from the project's files, each package with its findings, and the version it proposes for each pin with the set those versions resolve to together. A done analysis may hold a package without a wheel and a non-empty blocking list, which no export takes. Every field an analysis from 0.7.0 lacks is absent from its answer, never read as empty or false. */
         PipAnalysisResult: {
             add?: components["schemas"]["AddResult"];
             target: components["schemas"]["PipTarget"];
@@ -1186,6 +1279,19 @@ export interface components {
             /** @description The entries of OSV's malicious-packages list that name a version of the set, one the last sealed crossing held included, withdrawn entries left out, at most 3 a version, sorted by name, version and id. Absent when none, and from an analysis written before sealift read them. */
             malicious?: components["schemas"]["MaliciousEntry"][];
             signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release. */
+            pins?: components["schemas"]["PipPin"][];
+            proposed?: components["schemas"]["PipProposal"];
+            /**
+             * Format: date-time
+             * @description The upload time the packages no pin fixes were held to, which a chosen set is held to as well. Absent with no ranked pin, and from an analysis written before this release.
+             */
+            releaseCut?: string;
+            /**
+             * Format: date-time
+             * @description The upload time the pins' own versions were held to: the analysis's start, to the second. A chosen set's pins are held to it as well. Absent when releaseCut is.
+             */
+            pinCut?: string;
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];
@@ -1214,8 +1320,126 @@ export interface components {
             cves: components["schemas"]["PipFinding"][];
             yanked?: components["schemas"]["PipYanked"];
             previous?: components["schemas"]["PipPrevious"];
+            /** @description In the proposed set, the pins, in file order, whose own resolution holds a package no file pins; a screen names the first. Absent elsewhere, and from an analysis written before this release. */
+            via?: string[];
             /** @description The accounts with a role on the project, as the index served them when this analysis read the package's signals, sorted by account, then role. A package the last sealed crossing held at this version, or whose roles the index did not serve, answer or name, carries the roles that crossing recorded. A package whose `previous.version` is its version always carries them; for the others nothing marks roles as carried, since `signals` keeps a bounded number of entries and may leave out the one that lists `roles` under `notRead`. Absent when that leaves none, and from an analysis written before sealift read them. */
             roles?: components["schemas"]["PipRole"][];
+        };
+        /** @description A pip review's choices. */
+        PipSelectionRequest: {
+            /** @description One version per ranked pin, by name: its pinned version or one of its open candidates. A pin a non-empty selection does not name moves as the proposal moves it. An empty selection is the pins as written. */
+            selection: {
+                [key: string]: string;
+            };
+        };
+        /** @description A set a pip review's choices resolve, kept beside its analysis. */
+        PipSelection: {
+            /** @description The lowercase hex sha256 of the checked selection. */
+            key: string;
+            /** @description The pins the set moves, by normalized name: the pins the request named off their pinned version, and the proposal's version of each pin it did not name. */
+            selection: {
+                [key: string]: string;
+            };
+            /** @description One of running, resolved, failed or interrupted: a set whose resolve a restart stopped. */
+            state: string;
+            /** @description Why the set did not resolve, cut to 2,000 characters; absent unless failed. */
+            cause?: string;
+            /** @description The pins the cause names, sorted; absent when none. */
+            pins?: string[];
+            /** Format: date-time */
+            started: string;
+            /**
+             * Format: date-time
+             * @description Absent while running, and for an interrupted set.
+             */
+            ended?: string;
+            set?: components["schemas"]["PipSelectionSet"];
+        };
+        /** @description A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds. */
+        PipSelectionSet: {
+            /** @description The set, sorted by name, as the proposed set holds its own. */
+            packages: components["schemas"]["PipPackage"][];
+            /** @description The signals of the set's packages, read at the analysis or, for the packages it alone holds, when the set resolved; absent when none. */
+            signals?: components["schemas"]["Signalled"][];
+            /** @description The entries of OSV's malicious-packages list that name a package of the set; absent when none. */
+            malicious?: components["schemas"]["MaliciousEntry"][];
+            /** @description What each CVE id that the packages' cves lists name does, at their version or the previous crossing's, keyed by id: from the analysis's Trivy report, or from the set's own scan for a CVE only the set holds. Absent when no CVE has a title, a description or a date. */
+            advisories?: {
+                [key: string]: components["schemas"]["Advisory"];
+            };
+            /** @description The analysis's own read, which the signals of the packages the analysis held come from. Absent when the analysis did not read signals, and from an analysis written before sealift read them. */
+            signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description The read made when the set resolved, which the signals of the packages it alone holds come from, its count included. Absent when the analysis held every package of the set at its version. */
+            chosenChecked?: components["schemas"]["SignalsChecked"];
+        };
+        /** @description The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release. */
+        PipProposal: {
+            /** @description The proposed set, sorted by name, as packages holds the pinned one; empty when every proposal went back to its pinned version or no proposed set resolves. */
+            packages: components["schemas"]["PipPackage"][];
+            /** @description Each proposal the set did not resolve with, sorted by name; absent when none. */
+            takenBack?: components["schemas"]["PipTakenBack"][];
+            /** @description uv's cause, cut to 2,000 characters, when no proposed set resolved within two tries per proposal; nothing is proposed then. Absent otherwise. */
+            cause?: string;
+        };
+        /** @description A proposal taken back so the proposed set resolves. */
+        PipTakenBack: {
+            name: string;
+            /** @description The version the ranking proposed. */
+            from: string;
+            /** @description The version that stands, the pinned one at worst. */
+            to: string;
+            /** @description The pin uv's cause names beside it; absent when it names none. */
+            conflict?: string;
+        };
+        /** @description A CVE whose fixing releases, from the lowest above the package's version on, publish no file the target can install. Absent for a fix the target can install, and from an analysis written before this release. */
+        PipNoWheelFix: {
+            /** @description The lowest fixing release above the package's version. */
+            version: string;
+            /**
+             * @description What the index publishes for that release.
+             * @enum {string}
+             */
+            publishes: "source-only" | "other-platforms" | "no-files";
+            /** @description That release's file names in full, sorted, at most 20; absent when it has none. */
+            files?: string[];
+        };
+        /** @description A ranked pin. Absent from an analysis written before this release. */
+        PipPin: {
+            /** @description The normalized project name. */
+            name: string;
+            /** @description The version as the files pin it. */
+            version: string;
+            places: components["schemas"]["PipPlace"][];
+            /** @description True when a file pins it with --hash; absent otherwise. */
+            hashed?: boolean;
+            /** @description The final releases newer than the pin, newest first, at most 1,000 per pin and 20,000 per analysis. */
+            candidates: components["schemas"]["PipCandidate"][];
+            /** @description Newer releases past the bound of 1,000 per pin and 20,000 per analysis, the oldest, left out of candidates; absent when none and before this release. */
+            candidatesLeftOut?: number;
+            /** @description The version proposed, inside the pin's line unless the review policy proposes other majors, as it stands in the proposed set: a proposal taken back reads the version it went back to. Absent when no analysed candidate ranks above the pinned version, when the pinned version does not resolve alone, when the proposal went back to the pinned version, and when no proposed set resolves. */
+            proposed?: string;
+            /** @description The first analysed candidate outside the line; absent when none. */
+            jump?: string;
+        };
+        /** @description A release newer than its pin. Absent from an analysis written before this release. */
+        PipCandidate: {
+            version: string;
+            /** @description The day, YYYY-MM-DD in UTC, the file for the target was uploaded; absent when the index gives no time or has no file for the target. */
+            uploaded?: string;
+            /** @description Why it cannot be proposed or chosen; absent when nothing blocks it. */
+            blocks?: ("yanked" | "no-wheel" | "too-recent" | "unresolvable")[];
+            /** @description True for a key version, analysed first; absent otherwise. */
+            key?: boolean;
+            /** @description True when it was resolved alone and scanned; absent when blocked, for a candidate outside the pin's line that is not a key version, and past the bound of 30 per pin and 1,500 resolves per analysis, the pinned versions' resolves counted. */
+            analysed?: boolean;
+            /** @description Its known CVEs by severity, critical first, over what it resolves alone; absent when not analysed. */
+            vector?: number[];
+            /** @description The pin's own CVE ids it fixes; absent when none. */
+            fixes?: string[];
+            /** @description The sha256 of each file of the release that is not yanked and was uploaded before the minimum release age, sorted, for a pin written with --hash; absent otherwise, when it is blocked, past 300 files, and once the analysis holds 200,000 hashes, its files then counted in missingHashes. */
+            hashes?: string[];
+            /** @description Files of the release its hashes leave out: listed without a sha256, yanked, or uploaded inside the minimum release age or at no known time; absent when none. */
+            missingHashes?: number;
         };
         /** @description A line of a requirements file that pins a package */
         PipPlace: {
@@ -1291,6 +1515,7 @@ export interface components {
             fixedVersions: string[];
             /** @description Trivy's title, plain text that a client renders as text, never as HTML or Markdown. A newer analysis stores it cleaned and cut to 200 code points. An analysis from 0.7.0 stores it as Trivy gave it. */
             title?: string;
+            noWheelFix?: components["schemas"]["PipNoWheelFix"];
         };
         /** @description A package the target cannot install from a wheel. A done analysis may hold one: the package stays in its set without a wheel, and no export takes the set. */
         PipBlocking: {
@@ -1307,9 +1532,9 @@ export interface components {
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };
-        /** @description A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag. */
+        /** @description A selection of versions per dependency, plus the project tree flag. A pip export takes a pip review's selection and the reasons its set needs, and ignores the flag. */
         ExportRequest: {
-            /** @description Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip export carries the analysis's whole set, so its selection is empty. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415. */
+            /** @description Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip selection names one version per ranked pin, as a pip review's selection does; an empty one ships the pins as written. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415. */
             selection: {
                 [key: string]: string[];
             };
@@ -1343,7 +1568,7 @@ export interface components {
         };
         /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin, or set-not-resolved, which no reason covers. A set-not-resolved need names the moved pins of a pip selection whose chosen set is not resolved, with an empty version. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
             kind: string;
             dependencies: string[];
             version: string;
@@ -1389,6 +1614,45 @@ export interface components {
             /** @description File names available under files/{name} once the export is done */
             files?: string[];
             failure?: components["schemas"]["Failure"];
+            requirements?: components["schemas"]["ExportRequirements"];
+        };
+        /** @description The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files. */
+        ExportRequirements: {
+            /** @description The changed files, by name */
+            files: components["schemas"]["RequirementsChange"][];
+            /** @description How many of the project's files the seal left as they were */
+            unchanged: number;
+            /** @description False when the changed files pass 32 files or 4 MiB, or break a rule the import checks: the manifest then carries none, and the files are only served here. */
+            inArchive: boolean;
+            /**
+             * Format: date-time
+             * @description When the analysis read the index the hashes come from
+             */
+            readAt: string;
+        };
+        /** @description One rewritten file and its moved pins, in line order */
+        RequirementsChange: {
+            name: string;
+            sha256: string;
+            pins: components["schemas"]["RequirementsPin"][];
+        };
+        /** @description One moved pin of a rewritten file */
+        RequirementsPin: {
+            name: string;
+            /** @description The pin's first line in the file as read */
+            line: number;
+            from: string;
+            to: string;
+            major?: boolean;
+            /**
+             * @description What became of its --hash options; absent with none
+             * @enum {string}
+             */
+            hashes?: "rewritten" | "partial" | "dropped";
+            /** @description Its physical lines as read; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them */
+            before: string[];
+            /** @description Its physical lines as rewritten; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them */
+            after: string[];
         };
         /**
          * @description Discriminator for the data payload of an Event.
@@ -1832,6 +2096,69 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    resolveSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipSelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description The set is kept, or there is none to resolve */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
+                };
+            };
+            /** @description The set is resolving */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                analysisId: components["parameters"]["AnalysisId"];
+                /** @description The chosen set's key, as the POST answered it. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The chosen set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipSelection"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     checkReview: {
         parameters: {
             query?: never;
@@ -1951,6 +2278,58 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadExportRequirement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+                /** @description Name of a requirements file the export rewrote */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rewritten file */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadExportRequirementsZip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zip of the rewritten files */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             default: components["responses"]["Problem"];

@@ -29,14 +29,14 @@ func pipReviewResult() PipResult {
 		Warnings: []string{},
 		Previous: &PipPreviousCrossing{ProjectID: "data-tools", ProjectName: "Data tools", ExportID: "20261001T090000Z", AnalysisID: "20261001T080000Z", SealedAt: sealed},
 		Packages: []PipPackage{
-			{Name: "certifi", Version: "2024.8.30", CVEs: []PipFinding{}, Previous: &PipPrevious{Version: "2024.8.30", CVEs: []PipFinding{}}},
+			{Name: "certifi", Version: "2024.8.30", Files: reqTxt, CVEs: []PipFinding{}, Previous: &PipPrevious{Version: "2024.8.30", CVEs: []PipFinding{}}},
 			{
-				Name: "django", Version: "5.1.4", CVEs: []PipFinding{},
+				Name: "django", Version: "5.1.4", Files: reqTxt, CVEs: []PipFinding{},
 				Previous: &PipPrevious{Version: "4.2.16", MajorJump: true, CVEs: []PipFinding{{ID: "CVE-2024-0001", Severity: "HIGH", FixedVersions: []string{"4.2.17"}}}},
 			},
-			{Name: "idna", Version: "3.10", CVEs: []PipFinding{}, Yanked: &PipYanked{Reason: "broken metadata"}},
+			{Name: "idna", Version: "3.10", Files: reqTxt, CVEs: []PipFinding{}, Yanked: &PipYanked{Reason: "broken metadata"}},
 			{
-				Name: "requests", Version: "2.32.3",
+				Name: "requests", Version: "2.32.3", Files: reqTxt,
 				CVEs: []PipFinding{{ID: "CVE-2024-47081", Severity: "MEDIUM", FixedVersions: []string{"2.32.4"}}},
 				Previous: &PipPrevious{Version: "2.31.0", CVEs: []PipFinding{
 					{ID: "CVE-2024-35195", Severity: "MEDIUM", FixedVersions: []string{"2.32.0"}},
@@ -44,7 +44,7 @@ func pipReviewResult() PipResult {
 				}},
 			},
 			{
-				Name: "urllib3", Version: "1.26.0",
+				Name: "urllib3", Version: "1.26.0", Files: reqTxt,
 				CVEs:     []PipFinding{{ID: "CVE-2099-0001", Severity: "HIGH", FixedVersions: []string{}}},
 				Previous: &PipPrevious{Version: "1.26.0", CVEs: []PipFinding{{ID: "CVE-2099-0001", Severity: "HIGH", FixedVersions: []string{}}}},
 			},
@@ -52,6 +52,9 @@ func pipReviewResult() PipResult {
 		Removed: []PipRemoved{{Name: "six", Version: "1.16.0", CVEs: []PipFinding{{ID: "CVE-2099-0002", Severity: "LOW", FixedVersions: []string{}}}}},
 	}
 }
+
+// reqTxt names the one file that pins a package.
+var reqTxt = []string{"requirements.txt"}
 
 func pipReason(kind ReasonKind, text string, names ...string) Reason {
 	return Reason{Kind: kind, Dependencies: names, Text: text}
@@ -549,6 +552,27 @@ func TestCheckPipReasonsAsksAReasonForASignalledPin(t *testing.T) {
 	}
 }
 
+func TestCheckPipReasonsAsksNothingForWhatOnlyTheProposedSetHolds(t *testing.T) {
+	r := pipReviewResult()
+	r.Proposed = &PipProposal{Packages: append(slices.Clone(r.Packages),
+		PipPackage{Name: "chardet", Version: "5.2.0", CVEs: []PipFinding{}},
+		PipPackage{Name: "idna", Version: "3.11", CVEs: []PipFinding{}})}
+	r.Signals = []Signalled{signalledAt("chardet", "5.2.0", "", NewPackage), signalledAt("idna", "3.11", "", NewPackage)}
+	r.Signals[1].NotRead = []string{"roles"}
+	r.Malicious = []Malicious{
+		{Name: "chardet", Version: "5.2.0", ID: "MAL-2026-1", Modified: "2026-12-01T00:00:00Z"},
+		{Name: "idna", Version: "3.11", ID: "MAL-2026-2", Modified: "2026-12-01T00:00:00Z"},
+	}
+	r.SignalsChecked = &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev"}
+	c := pipCheckOf(r, pipReviewReasons())
+	if !c.Ready() || len(c.Refusals) != 0 || len(signalNeeds(c)) != 0 {
+		t.Errorf("problems = %q, refusals = %q, signal needs = %+v; want the pinned set ready", c.problems, c.Refusals, signalNeeds(c))
+	}
+	if got := PipReviewOf(r, pipReviewReasons()).Signals; got != nil {
+		t.Errorf("review.signals = %+v, want none: the pinned set ships neither package", got)
+	}
+}
+
 func TestCheckPipReasonsRefusesAPipSelectionThatShipsAListedPackage(t *testing.T) {
 	r := pipReviewResult()
 	r.Malicious = []Malicious{{Name: "idna", Version: "3.10", ID: "MAL-2026-3", Modified: "2026-12-01T00:00:00Z"}}
@@ -573,6 +597,32 @@ func TestCheckPipReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing
 	}
 	if c := pipCheckOf(r, reasons); !slices.Equal(c.Refusals, want) {
 		t.Errorf("refusals = %q, want %q", c.Refusals, want)
+	}
+}
+
+func TestCheckPipReasonsAddsTheSignalledPackagesEachReadDropped(t *testing.T) {
+	read := func(count int) *SignalsChecked {
+		return &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev", Count: count}
+	}
+	for _, tc := range []struct {
+		name             string
+		analysis, chosen *SignalsChecked
+		want             string
+	}{
+		{"the analysis's read dropped one", read(1), nil, "kept 1 of 2"},
+		{"the chosen set's read dropped one", read(0), read(1), "kept 1 of 2"},
+		{"both reads dropped some", read(2), read(3), "kept 1 of 6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pipReviewResult()
+			r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+			r.SignalsChecked, r.chosenChecked = tc.analysis, tc.chosen
+			reasons := append(pipReviewReasons(), signalReason("A new release we read.", "idna@3.10"))
+			want := []string{"the analysis " + tc.want + " signalled packages, and no reason can cover the rest: split the project and analyse each part"}
+			if c := pipCheckOf(r, reasons); !slices.Equal(c.Refusals, want) || c.Ready() {
+				t.Errorf("refusals = %q, want %q", c.Refusals, want)
+			}
+		})
 	}
 }
 
@@ -618,5 +668,130 @@ func TestPipReviewOfSignsAPackageWhoseRolesWereNotReadWithNoReason(t *testing.T)
 		if err := archive.CheckReview(review, archive.Pip); err != nil {
 			t.Errorf("%s: the import would keep the review out: %v", notRead, err)
 		}
+	}
+}
+
+// rankedReview is a ranked pip analysis on a first crossing, read for a
+// chosen set: the files pin django 4.2.16 and requests 2.31.0, the set
+// ships django 5.1.4 and requests 2.32.3, and urllib3, which no file
+// pins, moves from 1.26.18 to 2.2.3 and keeps a CVE whose fix publishes
+// no wheel for the target.
+func rankedReview() PipResult {
+	pinned := []PipPackage{
+		{Name: "django", Version: "4.2.16", Files: reqTxt, CVEs: []PipFinding{{ID: "CVE-2024-0001", Severity: "HIGH", FixedVersions: []string{"4.2.17"}}}},
+		{Name: "requests", Version: "2.31.0", Files: reqTxt, CVEs: []PipFinding{{ID: "CVE-2024-35195", Severity: "MEDIUM", FixedVersions: []string{"2.32.0"}}}},
+		{Name: "urllib3", Version: "1.26.18", Files: []string{}, CVEs: []PipFinding{}},
+	}
+	noWheel := PipFinding{ID: "CVE-2099-0005", Severity: "LOW", FixedVersions: []string{"2.2.4"}, NoWheelFix: &PipNoWheelFix{Version: "2.2.4", Publishes: "source-only"}}
+	r := PipResult{
+		Target: store.DefaultPipTarget, Files: reqTxt, Blocking: []PipBlocking{}, Warnings: []string{},
+		Packages: []PipPackage{
+			{Name: "django", Version: "5.1.4", Files: reqTxt, CVEs: []PipFinding{}},
+			{Name: "requests", Version: "2.32.3", Files: reqTxt, CVEs: []PipFinding{}},
+			{Name: "urllib3", Version: "2.2.3", Files: []string{}, CVEs: []PipFinding{noWheel}, Via: []string{"requests"}},
+		},
+		Pins: []PipPin{
+			{Name: "django", Version: "4.2.16", Places: []PipPlace{{File: "requirements.txt", Line: 1}}, Candidates: []PipCandidate{}, Jump: "5.1.4"},
+			{Name: "requests", Version: "2.31.0", Places: []PipPlace{{File: "requirements.txt", Line: 2}}, Candidates: []PipCandidate{}},
+		},
+	}
+	r.pinned = pinned
+	return r
+}
+
+func rankedReasons() []Reason {
+	return []Reason{
+		pipReason(MajorJumpReason, "Our tests pass on Django 5.", "django"),
+		pipReason(CVEWithoutFixReason, "No source build crosses.", "urllib3"),
+	}
+}
+
+func TestPipReviewAsksAMajorJumpReasonForAPinLeavingTheLineOfThePreviousCrossingsVersion(t *testing.T) {
+	r := pipReviewResult()
+	// The file pins django 5.0.0 since the last crossing: the jump is
+	// counted from what crossed, 4.2.16.
+	r.Pins = []PipPin{{Name: "django", Version: "5.0.0", Candidates: []PipCandidate{}}}
+	assertProblems(t, CheckPipReasons(r, without(pipReviewReasons(), MajorJumpReason)),
+		[]string{"django 4.2.16 to 5.1.4 is a major jump and needs a reason"})
+	need := pipCheckOf(r, nil).Needs
+	if i := slices.IndexFunc(need, func(n ReasonNeed) bool { return n.Kind == MajorJumpReason }); i < 0 || need[i].From != "4.2.16" {
+		t.Errorf("needs = %+v, want a major-jump need from 4.2.16", need)
+	}
+}
+
+func TestPipReviewAsksAMajorJumpReasonAgainstTheFilesVersionOnAFirstCrossing(t *testing.T) {
+	assertProblems(t, CheckPipReasons(rankedReview(), without(rankedReasons(), MajorJumpReason)),
+		[]string{"django 4.2.16 to 5.1.4 is a major jump and needs a reason"})
+	assertProblems(t, CheckPipReasons(rankedReview(), rankedReasons()), nil)
+}
+
+func TestPipReviewAsksNoReasonForAPackagePulledInAcrossItsMajor(t *testing.T) {
+	r := pipReviewResult()
+	r.Packages = append(r.Packages, PipPackage{
+		Name: "zipp", Version: "3.20.0", Files: []string{}, CVEs: []PipFinding{},
+		Previous: &PipPrevious{Version: "2.2.0", CVEs: []PipFinding{}, MajorJump: true},
+	})
+	assertProblems(t, CheckPipReasons(r, pipReviewReasons()), nil)
+	if err := pipRefusals(r, policy.Review{MajorJump: policy.Refuse}); err == nil || strings.Contains(err.Error(), "zipp") {
+		t.Errorf("pipRefusals = %v, want django refused and zipp, pulled in, left out", err)
+	}
+}
+
+func TestPipReviewAsksTheNoFixReasonForACVEWithNoFixForTheTarget(t *testing.T) {
+	assertProblems(t, CheckPipReasons(rankedReview(), without(rankedReasons(), CVEWithoutFixReason)),
+		[]string{"urllib3 2.2.3 keeps CVE-2099-0005, whose fix has no wheel for the target, and needs a reason"})
+}
+
+func TestPipReviewRefusesACVEWithNoFixForTheTargetUnderTheRefusePolicy(t *testing.T) {
+	err := pipRefusals(rankedReview(), policy.Review{CVEWithoutFix: policy.Refuse})
+	want := "review.cveWithoutFix is refuse: urllib3 2.2.3 keeps CVE-2099-0005, whose fix has no wheel for the target, and cannot cross"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("pipRefusals = %v, want %q", err, want)
+	}
+}
+
+func TestPipReviewSignsAMovedPinAndAChangedPulledInPackageInUpdates(t *testing.T) {
+	got := PipReviewOf(rankedReview(), rankedReasons())
+	want := []archive.ReviewUpdate{
+		{Name: "requests", From: "2.31.0", To: "2.32.3", Fixed: [5]int{0, 0, 1, 0, 0}},
+		{Name: "urllib3", From: "1.26.18", To: "2.2.3", Left: [5]int{0, 0, 0, 1, 0}},
+	}
+	if !reflect.DeepEqual(got.Updates, want) {
+		t.Errorf("updates = %+v, want %+v", got.Updates, want)
+	}
+	// Before counts the set the files pin; after, the set that ships.
+	if after := [5]int{0, 0, 0, 1, 0}; got.CVEs.Before != [5]int{0, 1, 1, 0, 0} || got.CVEs.After == nil || *got.CVEs.After != after {
+		t.Errorf("cves = %+v, want before 1 high 1 medium and after 1 low", got.CVEs)
+	}
+	if err := archive.CheckReview(got, archive.Pip); err != nil {
+		t.Errorf("CheckReview: %v", err)
+	}
+}
+
+func TestPipReviewSignsAPinKeptOnItsLineWithItsJumpInKept(t *testing.T) {
+	r := rankedReview()
+	r.Packages[0].Version = "4.2.17"
+	got := PipReviewOf(r, without(rankedReasons(), MajorJumpReason))
+	if want := []archive.ReviewKept{{Name: "django", Version: "4.2.17", Jump: "5.1.4"}}; !reflect.DeepEqual(got.Kept, want) {
+		t.Errorf("kept = %+v, want %+v", got.Kept, want)
+	}
+	if len(got.Jumps) != 0 {
+		t.Errorf("jumps = %+v, want none", got.Jumps)
+	}
+}
+
+func TestPipReviewSignsAPinTakenOutOfItsLineInJumpsWithItsReason(t *testing.T) {
+	got := PipReviewOf(rankedReview(), rankedReasons())
+	want := []archive.ReviewJump{{Packages: []archive.ReviewMove{{Name: "django", From: "4.2.16", To: "5.1.4"}}, Reason: "Our tests pass on Django 5."}}
+	if !reflect.DeepEqual(got.Jumps, want) || len(got.Kept) != 0 {
+		t.Errorf("jumps = %+v, kept %+v; want %+v and nothing kept", got.Jumps, got.Kept, want)
+	}
+}
+
+func TestPipReviewSignsAFixWithNoWheelInLeftWithItsFixingVersion(t *testing.T) {
+	got := PipReviewOf(rankedReview(), rankedReasons())
+	want := []archive.ReviewCVE{{Dependency: "urllib3", Version: "2.2.3", ID: "CVE-2099-0005", Severity: "LOW", Package: "urllib3", FixedIn: "2.2.4", Reason: "No source build crosses."}}
+	if !reflect.DeepEqual(got.Left, want) {
+		t.Errorf("left = %+v, want %+v", got.Left, want)
 	}
 }

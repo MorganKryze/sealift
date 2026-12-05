@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -2401,9 +2403,9 @@ func TestQueueExportForAPipProject(t *testing.T) {
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
 	clearSignals(t, h, project, analysis.ID)
 
-	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"requests":["2.32.3"]}}`)
-	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "takes no selection") {
-		t.Errorf("a selection answered %d %s, want 400 saying a pip export takes no selection", status, body)
+	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"idna":["3.10"]}}`)
+	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "idna is not a ranked pin of this analysis") {
+		t.Errorf("a selection answered %d %s, want 400 naming a package that is not a ranked pin", status, body)
 	}
 
 	status, body = postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)
@@ -3895,5 +3897,234 @@ func TestAnswers400WithTheCauseForAPinNotOffered(t *testing.T) {
 	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.2.0","reason":"A newer one."}]}`)
 	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "does not offer tiny 1.2.0") {
 		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+// plantRewrittenRequirements writes an export holding two rewritten
+// requirements files and its requirements.json, as a pip seal leaves them.
+func plantRewrittenRequirements(t *testing.T, h *Handlers, projectID, exportID string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(h.Store.Root(), "projects", projectID, "exports", exportID)
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	texts := map[string]string{
+		"requirements.txt":     "attrs==23.2.0\n",
+		"requirements-dev.txt": "zipp==3.19.2\n",
+	}
+	info := store.RequirementsInfo{InArchive: true, Unchanged: 1}
+	for _, name := range []string{"requirements-dev.txt", "requirements.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, "requirements", name), []byte(texts[name]), 0o664); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		info.Files = append(info.Files, store.RequirementsChange{Name: name})
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	return texts
+}
+
+func TestRequirementsServesARewrittenFileAsPlainTextAttachment(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	texts := plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements/requirements.txt", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer got.Body.Close()
+	body, _ := io.ReadAll(got.Body)
+	if got.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", got.StatusCode, body)
+	}
+	if ct := got.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+	cd := got.Header.Get("Content-Disposition")
+	if kind, params, err := mime.ParseMediaType(cd); err != nil || kind != "attachment" || params["filename"] != "requirements.txt" {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if string(body) != texts["requirements.txt"] {
+		t.Errorf("body = %q", body)
+	}
+}
+
+func TestRequirementsServesTheChangedFilesAsOneZip(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	texts := plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer got.Body.Close()
+	body, _ := io.ReadAll(got.Body)
+	if got.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", got.StatusCode, body)
+	}
+	if ct := got.Header.Get("Content-Type"); ct != "application/zip" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatalf("zip: %v", err)
+	}
+	if len(zr.File) != len(texts) {
+		t.Fatalf("zip holds %d files, want %d", len(zr.File), len(texts))
+	}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		data, _ := io.ReadAll(rc)
+		rc.Close()
+		if want, ok := texts[f.Name]; !ok || string(data) != want {
+			t.Errorf("%s = %q, want %q", f.Name, data, want)
+		}
+	}
+}
+
+func TestRequirementsAnswers404ForANameTheExportDoesNotHold(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+	// requirements.json sits one level up, so a name that climbs out of
+	// requirements/ reaches a file that exists.
+	for _, name := range []string{"constraints.txt", "..requirements.txt", "%2E%2E%2Fmanifest.json", "%2E%2E%2Frequirements.json", "..%2Frequirements.json"} {
+		got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements/%s", srv.URL, project.Id, name))
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		got.Body.Close()
+		if got.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", name, got.StatusCode)
+		}
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260101T000000Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	got.Body.Close()
+	if got.StatusCode != http.StatusNotFound {
+		t.Errorf("zip of a missing export: status = %d, want 404", got.StatusCode)
+	}
+}
+
+func TestRequirementsZipAnswers404WhenTheSealChangedNoFile(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// A set whose moved pins no requirements file names indexes no file.
+	data, err := json.Marshal(store.RequirementsInfo{Files: []store.RequirementsChange{}, Unchanged: 2, InArchive: true})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if got.StatusCode != http.StatusNotFound {
+		t.Errorf("zip of an export that changed no file: status = %d (%d bytes), want 404", got.StatusCode, len(body))
+	}
+}
+
+func TestRequirementsZipAnswers500WhenTheIndexDoesNotRead(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), []byte(`{"files":`), 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if got.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), "requirements.json") {
+		t.Errorf("zip of an export whose index does not read: status = %d, body %s; want 500 naming the index", got.StatusCode, body)
+	}
+}
+
+func TestRequirementsChangesReachTheExportAndTheProjectsList(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	readAt := time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)
+	data, err := json.Marshal(store.RequirementsInfo{
+		Files: []store.RequirementsChange{{Name: "requirements.txt", SHA256: strings.Repeat("ab", 32), Pins: []store.RequirementsPin{
+			{Name: "attrs", Line: 1, From: "23.1.0", To: "24.2.0", Major: true, Hashes: "rewritten",
+				Before: []string{"attrs==23.1.0 \\", "    --hash=sha256:" + strings.Repeat("0", 64)},
+				After:  []string{"attrs==24.2.0 \\", "    --hash=sha256:" + strings.Repeat("1", 64)}},
+			{Name: "zipp", Line: 3, From: "3.19.0", To: "3.19.1", Before: []string{"zipp==3.19.0"}, After: []string{"zipp==3.19.1"}},
+		}}},
+		Unchanged: 1, ReadAt: readAt,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	major, rewritten := true, RequirementsPinHashes("rewritten")
+	want := &ExportRequirements{
+		Files: []RequirementsChange{{Name: "requirements.txt", Sha256: strings.Repeat("ab", 32), Pins: []RequirementsPin{
+			{Name: "attrs", Line: 1, From: "23.1.0", To: "24.2.0", Major: &major, Hashes: &rewritten,
+				Before: []string{"attrs==23.1.0 \\", "    --hash=sha256:" + strings.Repeat("0", 64)},
+				After:  []string{"attrs==24.2.0 \\", "    --hash=sha256:" + strings.Repeat("1", 64)}},
+			{Name: "zipp", Line: 3, From: "3.19.0", To: "3.19.1", Before: []string{"zipp==3.19.0"}, After: []string{"zipp==3.19.1"}},
+		}}},
+		Unchanged: 1, ReadAt: readAt,
+	}
+
+	var export Export
+	getEnded(t, fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z", srv.URL, project.Id), &export)
+	if !reflect.DeepEqual(export.Requirements, want) {
+		t.Errorf("GET export requirements = %+v, want %+v", export.Requirements, want)
+	}
+	var listed Project
+	getEnded(t, fmt.Sprintf("%s/api/projects/%s", srv.URL, project.Id), &listed)
+	if listed.Exports == nil || len(*listed.Exports) != 1 || !reflect.DeepEqual((*listed.Exports)[0].Requirements, want) {
+		t.Errorf("the project's exports = %+v, want one carrying %+v", listed.Exports, want)
 	}
 }

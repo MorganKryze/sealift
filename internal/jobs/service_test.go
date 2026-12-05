@@ -911,20 +911,22 @@ func TestQueueExportQueuesAPipExport(t *testing.T) {
 	}
 }
 
-func TestQueueExportRefusesASelectionForPip(t *testing.T) {
+func TestQueueExportRefusesAPipSelectionThatMapsToNoSet(t *testing.T) {
 	tests := []struct {
 		name      string
 		selection map[string][]string
+		want      string
 	}{
-		{"a version of a package", map[string][]string{"requests": {"2.32.3"}}},
-		{"a package with no version", map[string][]string{"requests": {}}},
+		{"a package that is not a ranked pin", map[string][]string{"certifi": {"2024.8.30"}}, "certifi is not a ranked pin of this analysis"},
+		{"a version that is not a candidate", map[string][]string{"requests": {"9.9.9"}}, "requests 9.9.9 is neither its pinned version 2.32.3 nor one of its candidates"},
+		{"a package with no version", map[string][]string{"requests": {}}, "a pip selection names one version per pin"},
 	}
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := f.svc.QueueExport(f.project.ID, f.ref.ID, ExportRequest{Selection: tc.selection, IncludeProject: true})
-			if !errors.Is(err, ErrPipSelection) || !strings.Contains(err.Error(), "carries the analysis's whole set and takes no selection") {
-				t.Fatalf("QueueExport = %v, want ErrPipSelection", err)
+			if !errors.Is(err, ErrPipSelection) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("QueueExport = %v, want ErrPipSelection saying %q", err, tc.want)
 			}
 			noExportReserved(t, f.project)
 		})

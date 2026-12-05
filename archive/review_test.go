@@ -1459,3 +1459,53 @@ func TestKeepsOutANotReadPastItsBound(t *testing.T) {
 			both("review.signals[2].reason is set on a package with no signal")},
 	})
 }
+
+// chosenDoc is signalsDoc with a kept chosen set's own read, on another
+// day and OSV host than the analysis's.
+func chosenDoc() map[string]any {
+	review := signalsDoc()
+	review["chosenChecked"] = map[string]any{
+		"day": "2026-12-04", "registry": "pypi.org", "osv": "osv.example:8443",
+		"lists": []any{"2026-12-01 sha256:" + strings.Repeat("cd", 32)},
+	}
+	return review
+}
+
+func TestReadsTheChosenSetsReadAReviewCarries(t *testing.T) {
+	for eco, got := range parseBoth(t, chosenDoc()) {
+		if got.review == nil {
+			t.Fatalf("%s: the review was kept out: %s", eco, got.problem)
+		}
+		c := got.review.ChosenChecked
+		if c == nil || c.Day != "2026-12-04" || c.OSV != "osv.example:8443" || len(c.Lists) != 1 {
+			t.Errorf("%s: chosenChecked = %+v", eco, c)
+		}
+		if s := got.review.SignalsChecked; s == nil || s.Day != "2026-12-03" {
+			t.Errorf("%s: signalsChecked = %+v, want the analysis's read", eco, s)
+		}
+	}
+}
+
+func TestKeepsOutAChosenReadThatBreaksTheSignalsCheckRules(t *testing.T) {
+	at := func(r map[string]any) map[string]any { return r["chosenChecked"].(map[string]any) }
+	for _, tc := range []struct {
+		name    string
+		edit    func(review map[string]any)
+		problem string
+	}{
+		{"a day", func(r map[string]any) { at(r)["day"] = "2026-13-01" }, "review.chosenChecked.day is not a UTC day"},
+		{"an OSV host", func(r map[string]any) { at(r)["osv"] = "owned host" }, "review.chosenChecked.osv is not a host name with an optional port"},
+		{"no registry", func(r map[string]any) { delete(at(r), "registry") }, "review.chosenChecked.registry is missing"},
+		{"too many lists", func(r map[string]any) {
+			at(r)["lists"] = slices.Repeat([]any{"2026-11-30 sha256:" + strings.Repeat("ab", 32)}, 11)
+		}, "review.chosenChecked.lists holds more than 10 entries"},
+	} {
+		doc := chosenDoc()
+		tc.edit(doc)
+		for eco, got := range parseBoth(t, doc) {
+			if got.review != nil || got.problem != tc.problem {
+				t.Errorf("%s, %s: kept = %v, problem = %q, want %q", tc.name, eco, got.review != nil, got.problem, tc.problem)
+			}
+		}
+	}
+}

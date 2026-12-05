@@ -66,6 +66,10 @@ type Review struct {
 	// were read. A review written by 0.11.0 or earlier, or of an analysis
 	// that read none, has none.
 	SignalsChecked *ReviewSignalsChecked `json:"signalsChecked,omitempty"`
+	// ChosenChecked says when and against what a kept chosen set read
+	// the signals of the packages only it holds. A review whose set read
+	// none, or written by 0.11.0 or earlier, has none.
+	ChosenChecked *ReviewSignalsChecked `json:"chosenChecked,omitempty"`
 	// Signals are the shipped packages with a supply-chain signal, each
 	// with the facts read and its reason, worst first, then by name and
 	// version. A review with none keeps the bytes it had before the list.
@@ -304,6 +308,7 @@ type rawReview struct {
 	Missing []ReviewMissing `json:"missing"`
 	// SignalsChecked is raw so it is read only when the review carries it.
 	SignalsChecked *ReviewSignalsChecked `json:"signalsChecked"`
+	ChosenChecked  *ReviewSignalsChecked `json:"chosenChecked"`
 	Signals        []ReviewSignalled     `json:"signals"`
 	Pins           []ReviewPin           `json:"pins"`
 	// Unchanged is a pointer so a negative count is told apart from none.
@@ -459,6 +464,12 @@ func checkReview(raw rawReview, rules nameRules) (*Review, string) {
 		}
 	}
 	r.SignalsChecked = raw.SignalsChecked
+	if raw.ChosenChecked != nil {
+		if problem := raw.ChosenChecked.check("review.chosenChecked"); problem != "" {
+			return nil, problem
+		}
+	}
+	r.ChosenChecked = raw.ChosenChecked
 	for i, s := range raw.Signals {
 		if problem := rules.signalled(fmt.Sprintf("review.signals[%d]", i), s); problem != "" {
 			return nil, problem

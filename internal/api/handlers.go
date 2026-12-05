@@ -86,7 +86,7 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, jobs.ErrNothingToExport), errors.Is(err, jobs.ErrPipSelection), errors.Is(err, jobs.ErrAddProjectTree), errors.Is(err, store.ErrInvalidTarget), errors.Is(err, store.ErrInvalidRequirements), errors.Is(err, store.ErrInvalidLimits), errors.Is(err, jobs.ErrWithout), errors.Is(err, jobs.ErrPin):
 		return http.StatusBadRequest
-	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, jobs.ErrPipNotSetUp), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut), errors.Is(err, jobs.ErrTargetChanged):
+	case errors.Is(err, jobs.ErrAnalysisNotDone), errors.Is(err, jobs.ErrNoProjectScan), errors.Is(err, npm.ErrLockTooLarge), errors.Is(err, jobs.ErrPipNotExportable), errors.Is(err, jobs.ErrPipSetNotResolved), errors.Is(err, jobs.ErrPipNotSetUp), errors.Is(err, tools.ErrReleaseTooRecent), errors.Is(err, store.ErrBusy), errors.Is(err, jobs.ErrLeftOut), errors.Is(err, jobs.ErrTargetChanged):
 		return http.StatusConflict
 	case errors.Is(err, tools.ErrReleaseSourceUnavailable):
 		return http.StatusBadGateway
@@ -346,6 +346,25 @@ func exportToAPI(info store.ExportInfo) Export {
 	}
 	if info.Failure != nil {
 		e.Failure = &Failure{Step: info.Failure.Step, Message: info.Failure.Message}
+	}
+	if r := info.Requirements; r != nil {
+		req := ExportRequirements{Files: []RequirementsChange{}, Unchanged: r.Unchanged, InArchive: r.InArchive, ReadAt: r.ReadAt}
+		for _, f := range r.Files {
+			change := RequirementsChange{Name: f.Name, Sha256: f.SHA256, Pins: []RequirementsPin{}}
+			for _, p := range f.Pins {
+				pin := RequirementsPin{Name: p.Name, Line: p.Line, From: p.From, To: p.To, Before: p.Before, After: p.After}
+				if p.Major {
+					pin.Major = &p.Major
+				}
+				if p.Hashes != "" {
+					hashes := RequirementsPinHashes(p.Hashes)
+					pin.Hashes = &hashes
+				}
+				change.Pins = append(change.Pins, pin)
+			}
+			req.Files = append(req.Files, change)
+		}
+		e.Requirements = &req
 	}
 	return e
 }

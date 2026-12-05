@@ -10,7 +10,10 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MorganKryze/sealift/pip"
 )
@@ -91,6 +94,97 @@ type PipManifest struct {
 	Packages      []Wheel
 	Review        *Review // as Manifest.Review
 	ReviewProblem string  // as Manifest.ReviewProblem
+	// Requirements are the requirements files the seal rewrote, by name;
+	// nil when the manifest carries none or RequirementsProblem says why
+	// the list was kept out. A broken list never refuses the manifest.
+	Requirements        []RequirementsFile
+	RequirementsProblem string
+}
+
+// RequirementsFile is a requirements file a pip seal rewrote: its name,
+// the lowercase hex sha256 of its text, and its text.
+type RequirementsFile struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Text   string `json:"text"`
+}
+
+// The bounds of a manifest's requirements list: the files and the bytes
+// of their texts in all.
+const (
+	MaxRequirements      = 32
+	MaxRequirementsBytes = 4 << 20
+)
+
+// requirementsName is the rule the collection's store keeps a requirements
+// file name to before it joins a path.
+var requirementsName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidRequirementsName reports whether name is a requirements file name
+// the collection's store accepts: 1 to 128 letters, digits, dots, dashes
+// and underscores, starting with a letter or digit, with no two dots in a
+// row.
+func ValidRequirementsName(name string) bool {
+	return requirementsName.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// CheckRequirements returns the first rule files break, naming the field
+// and never repeating a value, or "" when the import can keep them all.
+func CheckRequirements(files []RequirementsFile) string {
+	if len(files) > MaxRequirements {
+		return fmt.Sprintf("requirements lists more than %d files", MaxRequirements)
+	}
+	total := 0
+	for _, f := range files {
+		total += len(f.Text)
+	}
+	if total > MaxRequirementsBytes {
+		return fmt.Sprintf("requirements holds more than %d bytes of text", MaxRequirementsBytes)
+	}
+	names := make(map[string]bool, len(files))
+	for i, f := range files {
+		at := func(field string) string { return fmt.Sprintf("requirements[%d].%s", i, field) }
+		if !ValidRequirementsName(f.Name) {
+			return at("name") + " is not a file name the collection's store accepts"
+		}
+		if names[f.Name] {
+			return at("name") + " names a file the list already holds"
+		}
+		names[f.Name] = true
+		if !hexSHA256.MatchString(f.SHA256) {
+			return at("sha256") + " is not a lowercase hex sha256"
+		}
+		if !utf8.ValidString(f.Text) {
+			return at("text") + " is not UTF-8"
+		}
+		if strings.ContainsFunc(f.Text, func(r rune) bool { return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n' }) {
+			return at("text") + " holds a control character other than tab, carriage return and line feed"
+		}
+		sum := sha256.Sum256([]byte(f.Text))
+		if hex.EncodeToString(sum[:]) != f.SHA256 {
+			return at("sha256") + " is not the sha256 of its text"
+		}
+	}
+	return ""
+}
+
+// readRequirements reads the optional requirements list: none when it is
+// absent, and none with the rule it breaks when it does not read.
+func readRequirements(raw json.RawMessage) ([]RequirementsFile, string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, ""
+	}
+	var files []RequirementsFile
+	if err := json.Unmarshal(raw, &files); err != nil {
+		return nil, "requirements is not a list of files with a name, a sha256 and a text"
+	}
+	if problem := CheckRequirements(files); problem != "" {
+		return nil, problem
+	}
+	if len(files) == 0 {
+		return nil, ""
+	}
+	return files, ""
 }
 
 // PipTarget is the interpreter and system the wheels were chosen for.
@@ -121,8 +215,9 @@ type rawPipManifest struct {
 		SHA256 string `json:"sha256"`
 		Size   *int64 `json:"size"`
 	} `json:"archive"`
-	Packages []rawWheel      `json:"packages"`
-	Review   json.RawMessage `json:"review"`
+	Packages     []rawWheel      `json:"packages"`
+	Review       json.RawMessage `json:"review"`
+	Requirements json.RawMessage `json:"requirements"`
 }
 
 // rawWheel has Wheel's fields in Wheel's order, so one converts to the other.
@@ -198,6 +293,7 @@ func ParsePipManifest(data []byte) (PipManifest, error) {
 		m.Packages = append(m.Packages, w)
 	}
 	m.Review, m.ReviewProblem = readReview(raw.Review, pipNames)
+	m.Requirements, m.RequirementsProblem = readRequirements(raw.Requirements)
 	return m, nil
 }
 

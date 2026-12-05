@@ -281,6 +281,28 @@ func TestReadsAKeptReviewWithinItsBound(t *testing.T) {
 	}
 }
 
+func TestKeepsAReviewsChosenSetReadAndReadsItBack(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	review := signedReview()
+	review.SignalsChecked = &archive.ReviewSignalsChecked{Day: "2026-12-01", Registry: "pypi.org", OSV: "api.osv.dev"}
+	review.ChosenChecked = &archive.ReviewSignalsChecked{
+		Day: "2026-12-02", Registry: "pypi.org", OSV: "api.osv.dev",
+		Lists: []string{"2026-12-01 sha256:aa", "2026-12-01 sha256:bb"},
+	}
+	if err := s.Keep("alice", imp.ID, 1, review, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.KeptReview("alice", imp.ID)
+	if err != nil || got == nil {
+		t.Fatalf("KeptReview = %+v, %v", got, err)
+	}
+	if !reflect.DeepEqual(got.ChosenChecked, review.ChosenChecked) || !reflect.DeepEqual(got.SignalsChecked, review.SignalsChecked) {
+		t.Errorf("kept reads = %+v and %+v, want %+v and %+v", got.SignalsChecked, got.ChosenChecked, review.SignalsChecked, review.ChosenChecked)
+	}
+}
+
 func TestAnswersNoReviewForARecordThatKeepsNone(t *testing.T) {
 	root := testRoot(t)
 	s, _ := openStore(t, root)

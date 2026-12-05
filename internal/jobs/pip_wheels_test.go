@@ -42,7 +42,7 @@ func TestCheckPinsRecordsEveryBlockedPinAndGoesOn(t *testing.T) {
 	if status.State != store.Done {
 		t.Errorf("state = %q, want done", status.State)
 	}
-	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}
+	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "list-candidates:done", "resolve-candidates:done", "scan-candidates:done", "rank:done", "read-signals:done"}
 	if !slices.Equal(stepNames(status.Steps), want) {
 		t.Fatalf("steps = %v, want %v", stepNames(status.Steps), want)
 	}
@@ -451,7 +451,7 @@ func TestChooseWheelsKeepsABlockedPackageWithoutAWheel(t *testing.T) {
 	if status.State != store.Done {
 		t.Errorf("state = %q, want done", status.State)
 	}
-	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "read-signals:done"}
+	want := []string{"validate:done", "prepare-tools:done", "check-pins:done", "resolve:done", "choose-wheels:done", "scan:done", "list-candidates:done", "resolve-candidates:done", "scan-candidates:done", "rank:done", "read-signals:done"}
 	if !slices.Equal(stepNames(status.Steps), want) {
 		t.Fatalf("steps = %v, want %v", stepNames(status.Steps), want)
 	}

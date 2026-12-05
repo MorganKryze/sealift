@@ -1,11 +1,17 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"strings"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/jobs"
 	"github.com/MorganKryze/sealift/internal/store"
 )
@@ -202,4 +208,86 @@ func (h *Handlers) DownloadExportFile(_ context.Context, req DownloadExportFileR
 		size = st.Size()
 	}
 	return DownloadExportFile200ApplicationoctetStreamResponse{Body: f, ContentLength: size}, nil
+}
+
+// requirementLimit bounds one rewritten file read back: the manifest's
+// bound for all of them, which no single file passes.
+const requirementLimit = archive.MaxRequirementsBytes
+
+// readRequirement reads one rewritten file of an export, bounded.
+func (h *Handlers) readRequirement(projectID, exportID, name string) ([]byte, error) {
+	f, err := h.Store.ExportRequirement(projectID, exportID, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, requirementLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read requirements file: %w", err)
+	}
+	if len(data) > requirementLimit {
+		return nil, fmt.Errorf("requirements file passes %d bytes", requirementLimit)
+	}
+	return data, nil
+}
+
+func attachment(name string) *string {
+	v := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	return &v
+}
+
+// DownloadExportRequirement serves one requirements file a pip export
+// rewrote, as a plain text attachment.
+func (h *Handlers) DownloadExportRequirement(_ context.Context, req DownloadExportRequirementRequestObject) (DownloadExportRequirementResponseObject, error) {
+	data, err := h.readRequirement(req.ProjectId, req.ExportId, req.Name)
+	if err != nil {
+		return DownloadExportRequirementdefaultApplicationProblemPlusJSONResponse(autoProblem("download requirements file", err)), nil
+	}
+	return DownloadExportRequirement200TextResponse{
+		Body:    string(data),
+		Headers: DownloadExportRequirement200ResponseHeaders{ContentDisposition: attachment(req.Name)},
+	}, nil
+}
+
+// DownloadExportRequirementsZip serves every requirements file a pip
+// export rewrote as one zip, under their own names.
+func (h *Handlers) DownloadExportRequirementsZip(_ context.Context, req DownloadExportRequirementsZipRequestObject) (DownloadExportRequirementsZipResponseObject, error) {
+	fail := func(err error) (DownloadExportRequirementsZipResponseObject, error) {
+		return DownloadExportRequirementsZipdefaultApplicationProblemPlusJSONResponse(autoProblem("download requirements files", err)), nil
+	}
+	info, err := h.Store.ExportInfo(req.ProjectId, req.ExportId)
+	if err != nil {
+		return fail(err)
+	}
+	// An index that does not read says nothing about what the seal
+	// rewrote, so it answers 500 with its cause rather than 404.
+	if info.RequirementsErr != nil {
+		return fail(info.RequirementsErr)
+	}
+	if info.Requirements == nil || len(info.Requirements.Files) == 0 {
+		return fail(store.ErrNotFound)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, file := range info.Requirements.Files {
+		data, err := h.readRequirement(req.ProjectId, req.ExportId, file.Name)
+		if err != nil {
+			return fail(err)
+		}
+		w, err := zw.Create(file.Name)
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			return fail(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return fail(err)
+	}
+	return DownloadExportRequirementsZip200ApplicationzipResponse{
+		Body:          &buf,
+		ContentLength: int64(buf.Len()),
+		Headers:       DownloadExportRequirementsZip200ResponseHeaders{ContentDisposition: attachment("requirements.zip")},
+	}, nil
 }

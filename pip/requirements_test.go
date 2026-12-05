@@ -3,6 +3,7 @@ package pip
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,7 +72,7 @@ func TestParseFilesRefusals(t *testing.T) {
 		{"include with two names", one("-r a.txt b.txt\n"), "r.txt", 1, "one file name"},
 		{"include cycle", cycle, "b.txt", 2, "include cycle"},
 		{"too many files", many, "f32.txt", 0, "at most 32 files"},
-		{"long line", one("x==1.0\n" + long + "\n"), "r.txt", 2, "line is longer than 16384 bytes"},
+		{"long line", one("x==1.0\n" + long + "\n"), "r.txt", 2, "line is longer than 65536 bytes"},
 		{"big file", one(strings.Repeat("#\n", MaxFileBytes/2+1)), "r.txt", 0, "file is larger than 1048576 bytes"},
 		{"many lines", one(strings.Repeat("\n", MaxLines+1)), "r.txt", 0, "more than 10000 lines"},
 		{"not utf-8", one("x==1.0\n\xff\n"), "r.txt", 0, "not valid UTF-8"},
@@ -424,6 +425,107 @@ func TestParseFilesRefusesHashesWithNothingInCommon(t *testing.T) {
 			}
 			if len(s.Requirements) != 0 {
 				t.Errorf("set is not empty: %+v", s)
+			}
+		})
+	}
+}
+
+func TestParseFilesParsesTheSamePinsAfterTheLineReaderMoved(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want []Pin
+	}{
+		{"plain lines and comments", "# head\nb==2  # why\n\n  a==1\n", []Pin{
+			{Name: "a", Key: "a", Version: "1", File: "r.txt", Line: 4},
+			{Name: "b", Key: "b", Version: "2", File: "r.txt", Line: 2},
+		}},
+		{"continuation with hashes", "Name_X[Ex]==1.0 ; os_name == \"nt\" \\\n  --hash=sha256:" + hexA + " \\\n  --hash sha256:" + hexB + "\nz==3\n", []Pin{
+			{Name: "Name_X", Key: "name-x", Extras: []string{"ex"}, Version: "1.0", Marker: `os_name == "nt"`, Hashes: []string{hexA, hexB}, File: "r.txt", Line: 1},
+			{Name: "z", Key: "z", Version: "3", File: "r.txt", Line: 4},
+		}},
+		{"version on a continued line", "a \\\n  == 1.0 \\\n  --hash=sha256:" + hexA + "  # c\n", []Pin{
+			{Name: "a", Key: "a", Version: "1.0", Hashes: []string{hexA}, File: "r.txt", Line: 1},
+		}},
+		{"byte order mark and CRLF", "\xef\xbb\xbfa==1\r\nb==2 \\\r\n  --hash=sha256:" + hexA + "\r\n", []Pin{
+			{Name: "a", Key: "a", Version: "1", File: "r.txt", Line: 1},
+			{Name: "b", Key: "b", Version: "2", Hashes: []string{hexA}, File: "r.txt", Line: 2},
+		}},
+		{"a backslash on the last line", "a==1\nb==2 \\", []Pin{
+			{Name: "a", Key: "a", Version: "1", File: "r.txt", Line: 1},
+			{Name: "b", Key: "b", Version: "2", File: "r.txt", Line: 2},
+		}},
+		{"no final line end", "a==1", []Pin{{Name: "a", Key: "a", Version: "1", File: "r.txt", Line: 1}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, probs := ParseFiles(one(tt.data))
+			if len(probs) != 0 {
+				t.Fatalf("problems = %+v", probs)
+			}
+			if !reflect.DeepEqual(s.Requirements, tt.want) {
+				t.Fatalf("pins = %+v\nwant %+v", s.Requirements, tt.want)
+			}
+		})
+	}
+}
+
+func TestLogicalLinesGiveEachLineItsPhysicalSpan(t *testing.T) {
+	data := "# head\r\na==1 \\\r\n  --hash=sha256:" + hexA + " \\\r\n  --hash=sha256:" + hexB + "\r\n\nb==2"
+	type span struct {
+		first, last int
+		text        string
+	}
+	var got []span
+	for _, l := range logicalLines(physicalLines(data)) {
+		got = append(got, span{l.first, l.last, l.text})
+	}
+	want := []span{
+		{0, 0, ""},
+		{1, 3, "a==1   --hash=sha256:" + hexA + "   --hash=sha256:" + hexB},
+		{4, 4, ""},
+		{5, 5, "b==2"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("spans = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestParseFilesReadsABackslashBeforeACommentAsPipDoes(t *testing.T) {
+	for _, tc := range []struct{ name, data string }{
+		{"joins no line after a backslash followed by a comment", "a==1 \\  # c\nb==2\n"},
+		{"joins no line after a backslash followed by spaces", "a==1 \\  \nb==2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, probs := ParseFiles(one(tc.data))
+			if len(probs) != 1 || probs[0].Line != 1 {
+				t.Fatalf("problems = %+v, want one on line 1", probs)
+			}
+		})
+	}
+}
+
+func TestParseFilesJoinsALineWhoseCommentEndsInABackslash(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       []string
+	}{
+		{"folds the next line into the comment", "a==1  # c \\\nb==2\nc==3\n", []string{"a==1 line 1", "c==3 line 3"}},
+		{"folds every continued line into the comment", "a==1 # c \\\nb==2 \\\nd==4\ne==5\n", []string{"a==1 line 1", "e==5 line 4"}},
+		{"joins no line after a whole-line comment", "# c \\\nb==2\n", []string{"b==2 line 2"}},
+		{"ends the fold on a whole-line comment", "a==1 # c \\\n  # d\nb==2\n", []string{"a==1 line 1", "b==2 line 3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, probs := ParseFiles(one(tc.data))
+			if len(probs) != 0 {
+				t.Fatalf("problems = %+v", probs)
+			}
+			var got []string
+			for _, p := range s.Requirements {
+				got = append(got, fmt.Sprintf("%s==%s line %d", p.Key, p.Version, p.Line))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("pins = %v, want %v", got, tc.want)
 			}
 		})
 	}

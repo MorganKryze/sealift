@@ -33,13 +33,26 @@ func TestMarkRunningInterruptedChangesOnlyRunningFiles(t *testing.T) {
 	running2 := write("proj-2/exports/20260917T101503Z", "running")
 	done := write("proj-1/analyses/20260916T090000Z", "done")
 	failed := write("proj-1/analyses/20260915T080000Z", "failed")
+	// A chosen set's record sits beside its analysis, as selection.json.
+	writeSet := func(rel, state string) string {
+		path := filepath.Join(s.Root(), "projects", rel, "selection.json")
+		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(`{"state":"`+state+`","step":"resolve"}`), fileMode); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return path
+	}
+	runningSet := writeSet("proj-1/selections/20260916T090000Z/"+strings.Repeat("a", 64), "running")
+	resolvedSet := writeSet("proj-1/selections/20260916T090000Z/"+strings.Repeat("b", 64), "resolved")
 
 	n, err := s.MarkRunningInterrupted()
 	if err != nil {
 		t.Fatalf("MarkRunningInterrupted: %v", err)
 	}
-	if n != 2 {
-		t.Fatalf("changed = %d, want 2", n)
+	if n != 3 {
+		t.Fatalf("changed = %d, want 3", n)
 	}
 
 	assertState := func(path, want string) {
@@ -61,6 +74,8 @@ func TestMarkRunningInterruptedChangesOnlyRunningFiles(t *testing.T) {
 	assertState(running2, string(Interrupted))
 	assertState(done, "done")
 	assertState(failed, "failed")
+	assertState(runningSet, string(Interrupted))
+	assertState(resolvedSet, "resolved")
 }
 
 func TestMarkRunningInterruptedSkipsADamagedStatusJSON(t *testing.T) {
