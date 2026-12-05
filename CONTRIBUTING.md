@@ -102,14 +102,17 @@ When a screen changes, re-read the pages that describe it, since they quote its 
 | Add to a project: the project list and Check with its peer conflicts | `docs/adding.md`, `lab/README.md` |
 | Review of an add: Decide, the reasons and Ready to seal | `docs/adding.md`, `docs/dev/api.md`, `lab/README.md` |
 | Seal and Sealed, npm and pip | `docs/workflow.md`, `docs/getting-started.md`, `docs/troubleshooting.md`, `docs/air-gap.md` |
-| Instance | `docs/settings.md`, `docs/deployment.md`, `docs/getting-started.md` |
+| Check of an add: signalled rows and the Refused block | `docs/adding.md`, `docs/python.md` |
+| Analyse: Reading the supply-chain signals | `docs/workflow.md`, `docs/troubleshooting.md` |
+| Review: the Signals band and Decide on a signalled package | `docs/workflow.md`, `docs/how-sealift-chooses.md`, `docs/python.md` |
+| Instance | `docs/settings.md`, `docs/deployment.md`, `docs/getting-started.md`, `docs/workflow.md` |
 | Home and the refused panel (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/troubleshooting.md` |
 | Choose an archive (import service) | `docs/importing.md`, `docs/air-gap.md` |
 | Imports (import service) | `docs/importing.md`, `docs/air-gap.md` |
 | Import: the queue, Check, publishing, Cancel, the causes and Done (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/troubleshooting.md`, `lab/README.md` |
 | Instance (import service) | `docs/importing.md`, `docs/air-gap.md` |
-| An import's report (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
-| Audit and its CSV (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
+| An import's report and its Signals block (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
+| Audit, its signal counts and its CSV (import service) | `docs/importing.md`, `docs/air-gap.md`, `docs/overview.md`, `docs/dev/api.md`, `lab/README.md` |
 
 Retake the screenshots in `docs/assets/` from a fresh volume, analysing the project in [Getting started](docs/getting-started.md), so the numbers on them match the text.
 
