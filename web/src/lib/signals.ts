@@ -61,6 +61,13 @@ export function dayWords(value: string, now = new Date()): string {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone, ...(year(date) === year(now) ? {} : { year: "numeric" }) }).format(date)
 }
 
+/** A date as a file keeps it, YYYY-MM-DD: a UTC day as it is, an instant as its UTC day, anything else as given. */
+export function isoDay(value: string): string {
+  if (UTC_DAY.test(value)) return value
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10)
+}
+
 /** The calendar days from a date to now, counted as dayWords reads it: a UTC day in UTC, an instant in the viewer's zone. */
 export function daysSince(value: string, now = new Date()): number {
   const zone = UTC_DAY.test(value) ? "UTC" : undefined
@@ -73,14 +80,14 @@ const HOST_WORDS: Record<string, string> = { "registry.npmjs.org": "npm registry
 
 /**
  * Where a signal's facts come from, in words: the default registry and index by name, any other host as itself, the
- * popular list by the ecosystem's downloads and its date, a project with the day of its crossing.
+ * popular list by the ecosystem's downloads and its date, a project with the day of its crossing, each date as day gives it.
  */
-export function sourceWords(source: Source, ecosystem: "npm" | "pip" = "npm", now = new Date()): string {
+export function sourceWords(source: Source, ecosystem: "npm" | "pip" = "npm", day: (value: string) => string = (value) => dayWords(value)): string {
   if (source.kind === "popular") {
     const date = source.list?.split(" ")[0] ?? ""
     const list = `${ecosystem === "pip" ? "PyPI" : "npm"} downloads`
-    return UTC_DAY.test(date) ? `${list}, ${dayWords(date, now)}` : list
+    return UTC_DAY.test(date) ? `${list}, ${day(date)}` : list
   }
-  if (source.kind === "project") return source.crossing && UTC_DAY.test(source.crossing) ? `${source.project ?? ""}, ${dayWords(source.crossing, now)}` : (source.project ?? "")
+  if (source.kind === "project") return source.crossing && UTC_DAY.test(source.crossing) ? `${source.project ?? ""}, ${day(source.crossing)}` : (source.project ?? "")
   return source.host ? (HOST_WORDS[source.host] ?? source.host) : ""
 }

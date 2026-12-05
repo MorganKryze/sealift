@@ -260,6 +260,7 @@ describe("signals and pins", () => {
     expect(shortFact(at("provenance-gone", { attested: false }))).toBe("no attestation")
     expect(shortFact(at("provenance-gone", {}))).toBe("no attestation")
     expect(shortFact(at("provenance-gone", { attested: true, repository: "github.com/fork/chokidar" }))).toBe("built from github.com/fork/chokidar")
+    expect(shortFact(at("provenance-gone", { attested: true }))).toBe("built from another repository")
     expect(shortFact(at("look-alike", { like: "chokidar-cli" }))).toBe("like chokidar-cli")
     expect(shortFact(at("new-package", { created: "2026-11-25T08:00:00Z" }))).toBe(`created ${dayWords("2026-11-25T08:00:00Z")}`)
     expect(shortFact(at("new-package", {}))).toBe("")
@@ -306,6 +307,42 @@ describe("signals and pins", () => {
     const rows = parse(csv([older, row({ id: "20261125T150000Z-e0000002" })]).text)
     expect(rows[1].at(-1)?.value.split("\n").at(-1)).toBe("Signals not checked")
     expect(rows[2].at(-1)?.value).not.toContain("Signals not checked")
-    expect(rows[3].at(-1)?.value).toBe("2 known CVEs, 4 major jumps; signals not checked for 1 import")
+    expect(rows[3].at(-1)?.value).toBe("2 known CVEs, 4 major jumps\n1 import not checked")
+  })
+
+  it("writes Signals not checked only for a record that kept a review or its figures", () => {
+    const records: Row[] = [
+      row({ outcome: "refused", packages: { inNexus: 0, total: 0 }, review: { state: "not-read" } }),
+      row({ review: { state: "not-recorded" } }),
+      row({ review: { state: "not-carried" } }),
+      row({ outcome: "running", review: { state: "waiting" } }),
+    ]
+    const rows = parse(csv(records).text)
+    expect(rows.slice(1, 5).map((r) => r.at(-1)?.value)).toEqual(["Not read", "Not recorded", "Not recorded", "Not recorded"])
+  })
+
+  it("counts an import whose signals were not checked only when the month counts it", () => {
+    const failed = row({ outcome: "incomplete", packages: { inNexus: 1283, total: 1284 } })
+    failed.review.signalsChecked = undefined
+    const rows = parse(csv([failed, row({ id: "20261125T150000Z-e0000002" })]).text)
+    expect(rows[1].at(-1)?.value.split("\n").at(-1)).toBe("Signals not checked")
+    expect(rows[3].at(-1)?.value).toBe("1 known CVE, 2 major jumps")
+  })
+
+  it("words a pip row's signals with PyPI and writes every date as YYYY-MM-DD", () => {
+    const r = row({ ecosystem: "pip" })
+    r.review.carried = [
+      signal("reqeusts@2.32.0", 2, [
+        { kind: "look-alike", seen: "2026-11-27", source: { kind: "popular", list: "2026-11-20 sha256:aa" }, fact: { like: "requests" } },
+        { kind: "new-package", seen: "2026-11-27", source: { kind: "registry", host: "pypi.org" }, fact: { created: "2026-11-26T03:00:00Z" } },
+      ]),
+      signal("left-pad@1.3.0", 1, [{ kind: "look-alike", seen: "2026-11-27", source: { kind: "project", project: "web-portal", crossing: "2026-11-20" }, fact: { like: "leftpad" } }]),
+    ]
+    expect(parse(csv([r]).text)[1].at(-1)?.value).toBe(
+      [
+        `2 signals in reqeusts@2.32.0 (Look-alike name, like requests, seen 2026-11-27 · PyPI downloads, 2026-11-20; New package, created 2026-11-26, seen 2026-11-27 · PyPI): ${SIGNAL}`,
+        `1 signal in left-pad@1.3.0 (Look-alike name, like leftpad, seen 2026-11-27 · web-portal, 2026-11-20): ${SIGNAL}`,
+      ].join("\n"),
+    )
   })
 })

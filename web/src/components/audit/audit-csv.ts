@@ -1,7 +1,7 @@
 import { crossingLabel, localDay } from "@/components/import/archive-row"
 import { reportAddress } from "@/components/report/report"
 import type { Audit } from "@/import/api/queries"
-import { dayWords, kindWords, sourceWords } from "@/lib/signals"
+import { dayWords, isoDay, kindWords, sourceWords } from "@/lib/signals"
 
 export type AuditRow = Audit["imports"][number]
 export type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
@@ -28,16 +28,22 @@ export function counted(row: AuditRow): boolean {
 /** How many CVEs, jumped packages, signals, yanked releases, peer conflicts, pins or dependencies not carried a carried item stands for. */
 const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : item.kind === "signal" ? item.signals || 1 : 1)
 
-function carriedParts(items: Carried[]): string[] {
+/** Words in pieces, a signal count marked so a screen can show it in amber. */
+export type Words = { text: string; signal?: boolean }[]
+
+/** The words as plain text. */
+export const wordsText = (words: Words) => words.map((w) => w.text).join("")
+
+function carriedParts(items: Carried[]): Words {
   const of = (kind: Carried["kind"]) => sum(items.filter((i) => i.kind === kind).map(weight))
-  const parts: string[] = []
-  if (of("cve") > 0) parts.push(plural(of("cve"), "known CVE"))
-  if (of("jump") > 0) parts.push(plural(of("jump"), "major jump"))
-  if (of("yanked") > 0) parts.push(plural(of("yanked"), "yanked release"))
-  if (of("peer") > 0) parts.push(plural(of("peer"), "peer conflict"))
-  if (of("missing") > 0) parts.push(plural(of("missing"), "dependency not in the archive", "dependencies not in the archive"))
-  if (of("signal") > 0) parts.push(plural(of("signal"), "signal"))
-  if (of("pin") > 0) parts.push(plural(of("pin"), "pin"))
+  const parts: Words = []
+  if (of("cve") > 0) parts.push({ text: plural(of("cve"), "known CVE") })
+  if (of("jump") > 0) parts.push({ text: plural(of("jump"), "major jump") })
+  if (of("yanked") > 0) parts.push({ text: plural(of("yanked"), "yanked release") })
+  if (of("peer") > 0) parts.push({ text: plural(of("peer"), "peer conflict") })
+  if (of("missing") > 0) parts.push({ text: plural(of("missing"), "dependency not in the archive", "dependencies not in the archive") })
+  if (of("signal") > 0) parts.push({ text: plural(of("signal"), "signal"), signal: true })
+  if (of("pin") > 0) parts.push({ text: plural(of("pin"), "pin") })
   return parts
 }
 
@@ -65,7 +71,7 @@ export function carriedLabel(item: Carried): string {
 }
 
 /** A signal's fact in short, as an opened row gives it: "by fui-release", "no attestation", "postinstall added", or nothing when it was not read. */
-export function shortFact({ kind, fact }: CarriedSignal): string {
+export function shortFact({ kind, fact }: CarriedSignal, day: (value: string) => string = (value) => dayWords(value)): string {
   switch (kind) {
     case "new-publisher":
       if (fact.role) return `${fact.role} ${fact.account ?? ""}${fact.others ? ` and ${plural(fact.others, "other role")}` : ""} added`
@@ -75,41 +81,45 @@ export function shortFact({ kind, fact }: CarriedSignal): string {
     case "look-alike":
       return fact.like ? `like ${fact.like}` : ""
     case "new-package":
-      return fact.created ? `created ${dayWords(fact.created)}` : ""
+      return fact.created ? `created ${day(fact.created)}` : ""
     case "install-script":
       return `${fact.script ?? "install"} added`
   }
 }
 
-/** When and where a signal was seen: "seen 1 Dec · npm registry"; day words the UTC day. */
-const seenStamp = (signal: CarriedSignal, ecosystem: Ecosystem, day: (value: string) => string = dayWords) => `seen ${day(signal.seen)} · ${sourceWords(signal.source, ecosystem)}`
+/** When and where a signal was seen: "seen 1 Dec · npm registry"; day words each date. */
+const seenStamp = (signal: CarriedSignal, ecosystem: Ecosystem, day: (value: string) => string = (value) => dayWords(value)) => `seen ${day(signal.seen)} · ${sourceWords(signal.source, ecosystem, day)}`
 
 /** A package's seen stamps, each once, in its signals' order. */
 export const seenStamps = (signals: CarriedSignal[], ecosystem: Ecosystem): string[] => [...new Set(signals.map((s) => seenStamp(s, ecosystem)))]
 
 type Ecosystem = "npm" | "pip"
 
-/** Adds to carried words the items the audit left out of the answer to bound it. */
-function withMore(parts: string[], more: number): string {
-  if (more === 0) return parts.join(", ") || "0"
-  return parts.length > 0 ? `${parts.join(", ")}, and ${plural(more, "more carried item")}` : plural(more, "carried item")
+/** Joins carried parts, adding the items the audit left out of the answer to bound it. */
+function withMore(parts: Words, more: number): Words {
+  const joined = parts.flatMap((part, i) => (i === 0 ? [part] : [{ text: ", " }, part]))
+  if (more === 0) return joined.length > 0 ? joined : [{ text: "0" }]
+  return parts.length > 0 ? [...joined, { text: `, and ${plural(more, "more carried item")}` }] : [{ text: plural(more, "carried item") }]
 }
 
 /** Whether a row's record says its signals were not checked: a review sealed before signals, or a record that kept figures only. */
 export const signalsNotChecked = (row: AuditRow) => (row.review.state === "kept" || row.review.state === "figures") && !row.review.signalsChecked
 
-/** What a row carried with a reason, in words: "1 known CVE, 2 major jumps, 1 peer conflict", "0", or why the record cannot say. */
-export function carriedWords(row: AuditRow): string {
+/** What a row carried with a reason, in pieces: "1 known CVE, 2 major jumps, 3 signals", "0", or why the record cannot say. */
+export function carriedPieces(row: AuditRow): Words {
   const { state, figures, carried } = row.review
-  if (state === "not-read") return "Not read"
+  if (state === "not-read") return [{ text: "Not read" }]
   if (state === "kept") return withMore(carriedParts(carried ?? []), row.review.carriedMore ?? 0)
   if (state === "figures" && figures) {
     const parts = figures.jumps > 0 ? [plural(figures.jumps, "major jump")] : []
     if (figures.carried > 0) parts.push("carried CVEs not recorded")
-    return parts.join(", ") || "0"
+    return [{ text: parts.join(", ") || "0" }]
   }
-  return "Not recorded"
+  return [{ text: "Not recorded" }]
 }
+
+/** What a row carried with a reason, in words: "1 known CVE, 2 major jumps, 1 peer conflict", "0", or why the record cannot say. */
+export const carriedWords = (row: AuditRow): string => wordsText(carriedPieces(row))
 
 /** The words a row's CVE cells take when its record holds no figures. */
 export const noFigures = (row: AuditRow) => (row.review.state === "not-read" ? "Not read" : "Not recorded")
@@ -154,13 +164,10 @@ export function monthTotals(rows: AuditRow[]) {
   const recordedJumps = sum(shown.filter((r) => r.review.state === "figures").map((r) => r.review.figures?.jumps ?? 0))
   const parts = carriedParts([...items, ...(recordedJumps > 0 ? [{ kind: "jump" as const, subject: "", moves: recordedJumps, reason: "" }] : [])])
   const unrecorded = shown.filter((r) => r.review.state === "figures" && (r.review.figures?.carried ?? 0) > 0).length
-  const unchecked = shown.filter(signalsNotChecked).length
-  const carried =
-    withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))) +
-    (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "") +
-    (unchecked > 0 ? `; signals not checked for ${plural(unchecked, "import")}` : "")
+  const carried: Words = [...withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))), ...(unrecorded > 0 ? [{ text: `; carried CVEs not recorded for ${plural(unrecorded, "import")}` }] : [])]
   return {
     before, after, carried,
+    unchecked: shown.filter(signalsNotChecked).length,
     imports: shown.length,
     packages: sum(shown.map((r) => r.packages.total)),
     people: new Set(shown.map((r) => r.importer)).size,
@@ -193,10 +200,10 @@ function rfc3339(at: string, timeZone: string): string {
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}${offset}`
 }
 
-/** A signal item's facts as the CSV writes them, each signal with its kind, fact and seen stamp, the day as YYYY-MM-DD. */
+/** A signal item's facts as the CSV writes them, each signal with its kind, fact and seen stamp, every date as YYYY-MM-DD. */
 function signalFacts(item: Carried, ecosystem: Ecosystem): string {
   if (!item.facts) return "facts not recorded"
-  return item.facts.map((s) => [kindWords(s.kind), shortFact(s), seenStamp(s, ecosystem, (day) => day)].filter(Boolean).join(", ")).join("; ")
+  return item.facts.map((s) => [kindWords(s.kind), shortFact(s, isoDay), seenStamp(s, ecosystem, isoDay)].filter(Boolean).join(", ")).join("; ")
 }
 
 function itemLine(item: Carried, ecosystem: Ecosystem): string {
@@ -249,7 +256,7 @@ export function auditCsv(input: { instance: string; month: string; audit: Audit;
   const t = monthTotals(audit.imports)
   rows.push([
     `${monthName(input.month)} total`, "", "", t.packages, t.people, footing(t, audit.more, audit.damaged), "", timeZone,
-    ...SEVERITIES.flatMap((_, i) => [t.before[i], t.after[i]]), t.carried,
+    ...SEVERITIES.flatMap((_, i) => [t.before[i], t.after[i]]), [wordsText(t.carried), ...(t.unchecked > 0 ? [`${plural(t.unchecked, "import")} not checked`] : [])].join("\n"),
   ])
   const instance = input.instance.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "instance"
   return { name: `${instance}-audit-${input.month}.csv`, text: `\uFEFF${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n` }

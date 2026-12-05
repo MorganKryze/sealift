@@ -277,6 +277,9 @@ describe("the audit", () => {
     await open("/audit?month=2026-11")
     expect(await screen.findByRole("button", { name: "1 known CVE, 2 major jumps, 3 signals, 1 pin" })).toBeInTheDocument()
     expect(table().querySelector("tfoot")).toHaveTextContent("1 known CVE, 2 major jumps, 3 signals, 1 pin")
+    expect(within(rowOf("web-portal")).getByText("3 signals")).toHaveClass("text-warn")
+    expect(within(table().querySelector("tfoot") as HTMLElement).getByText("3 signals")).toHaveClass("text-warn")
+    expect(within(rowOf("web-portal")).getByText(/1 known CVE/)).not.toHaveClass("text-warn")
   })
 
   it("opens each signal with its kind, fact, seen stamp and reason, and each pin with the version the resolve would have taken", async () => {
@@ -287,6 +290,7 @@ describe("the audit", () => {
     expect(items[0]).toHaveTextContent("@floating-ui/dom@1.7.4")
     expect(items[0]).toHaveTextContent("Provenance gone no attestation")
     expect(items[0]).toHaveTextContent("New publisher by fui-release")
+    expect(within(items[0]).getByText("Provenance gone")).toHaveClass("text-warn")
     expect(within(items[0]).getAllByText(`seen ${dayWords("2026-12-01")} · npm registry`)).toHaveLength(1)
     expect(items[0]).toHaveTextContent(REASON_SIGNAL)
     expect(items[0]).not.toHaveTextContent("Facts not recorded")
@@ -306,7 +310,19 @@ describe("the audit", () => {
     expect(within(cell).getByText("Signals not checked")).toBeInTheDocument()
     expect(within(rowOf("search-indexer")).queryByText("Signals not checked")).toBeNull()
     expect(within(rowOf("kiosk-ui")).getByText("Signals not checked")).toBeInTheDocument()
-    expect(table().querySelector("tfoot")).toHaveTextContent("signals not checked for 2 imports")
+    const foot = table().querySelector("tfoot") as HTMLElement
+    expect(within(foot).getByText("2 imports not checked")).toHaveClass("block", "text-muted")
+    expect(within(foot).getByText(/1 known CVE/)).not.toHaveTextContent("not checked")
+  })
+
+  it("opens a pip row's signals with PyPI as their source", async () => {
+    const facts = [{ kind: "look-alike" as const, seen: "2026-11-27", source: { kind: "popular" as const, list: "2026-11-20 sha256:aa" }, fact: { like: "requests" } }]
+    const pip = { ...WEB, ecosystem: "pip" as const, review: { ...WEB.review, carried: [{ kind: "signal" as const, subject: "reqeusts@2.32.0", signals: 1, facts, reason: REASON_SIGNAL }] } }
+    answer = () => json(audit([pip]))
+    await open("/audit?month=2026-11")
+    fireEvent.click(await screen.findByRole("button", { name: "1 signal" }))
+    const item = within(rowOf("web-portal").nextElementSibling as HTMLElement).getByRole("listitem")
+    expect(within(item).getByText(`seen ${dayWords("2026-11-27")} · PyPI downloads, ${dayWords("2026-11-20")}`)).toBeInTheDocument()
   })
 
   it("counts the carried items the audit left out of a row", () => {

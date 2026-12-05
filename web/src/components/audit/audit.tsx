@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
 import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, Stamp, TriangleAlert, type LucideIcon } from "lucide-react"
-import { useId, useState, type ReactNode } from "react"
+import { Fragment, useId, useState, type ReactNode } from "react"
 
 import { useBrand } from "@/components/frame/brand"
 import { SeverityMark } from "@/components/report/report-lists"
@@ -11,7 +11,7 @@ import { monthRange, type Audit } from "@/import/api/queries"
 import { kindWords } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
-import { auditCsv, carriedLabel, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, seenStamps, SEVERITIES, shortFact, signalsNotChecked, type AuditRow, type Carried } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedPieces, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, seenStamps, SEVERITIES, shortFact, signalsNotChecked, type AuditRow, type Carried, type Words } from "./audit-csv"
 
 export { carriedWords, counted, monthRange }
 
@@ -161,6 +161,11 @@ function SignalLines({ item, ecosystem }: { item: Carried; ecosystem: AuditRow["
   )
 }
 
+/** Carried words with each signal count in amber. */
+function CarriedText({ words }: { words: Words }) {
+  return words.map((w, i) => (w.signal ? <span key={i} className="font-semibold text-warn">{w.text}</span> : <Fragment key={i}>{w.text}</Fragment>))
+}
+
 /** One carried item: what crossed with it on the left, its reason in full on the right, and no author. */
 function Item({ item, ecosystem }: { item: Carried; ecosystem: AuditRow["ecosystem"] }) {
   return (
@@ -242,11 +247,15 @@ function Row({ row, rows, severities, open, onToggle }: { row: AuditRow; rows: A
                   onClick={onToggle}
                   className="-mx-1.5 inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 text-left text-[13px] text-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent max-sm:min-h-11"
                 >
-                  {carriedWords(row)}
+                  <span>
+                    <CarriedText words={carriedPieces(row)} />
+                  </span>
                   <ChevronDown aria-hidden="true" className={cn("size-3.5 flex-none text-muted transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-180")} />
                 </button>
               ) : (
-                <span className="text-[13px] text-ink-2">{carriedWords(row)}</span>
+                <span className="text-[13px] text-ink-2">
+                  <CarriedText words={carriedPieces(row)} />
+                </span>
               )}
               {signalsNotChecked(row) ? <span className="block text-[13px] text-muted">Signals not checked</span> : null}
             </td>
@@ -416,7 +425,12 @@ export function AuditPage({ month, audit, readAt = 0, problem }: { month: string
                   </td>
                 )
               })}
-              <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] font-semibold text-ink max-sm:col-span-4 max-sm:block max-sm:border-0 max-sm:p-0 max-sm:py-1">{t.carried}</td>
+              <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] font-semibold text-ink max-sm:col-span-4 max-sm:block max-sm:border-0 max-sm:p-0 max-sm:py-1">
+                <span className="block">
+                  <CarriedText words={t.carried} />
+                </span>
+                {t.unchecked > 0 ? <span className="mt-1 block font-normal text-muted">{`${plural(t.unchecked, "import")} not checked`}</span> : null}
+              </td>
               <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] text-ink max-sm:col-span-2 max-sm:block max-sm:border-0 max-sm:p-0">
                 <b className="font-semibold tabular-nums">{COUNT.format(t.people)}</b>
                 {t.people === 1 ? " person" : " people"}

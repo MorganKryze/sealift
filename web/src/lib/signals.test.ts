@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { kindWords, orderSignalled, sourceWords, suites, type SignalKind } from "./signals"
+import { dayWords, isoDay, kindWords, orderSignalled, sourceWords, suites, type SignalKind } from "./signals"
 
 const sig = (...kinds: SignalKind[]) => kinds.map((kind) => ({ kind }))
 
@@ -65,15 +65,24 @@ describe("kindWords", () => {
   })
 })
 
+describe("isoDay", () => {
+  it("writes a UTC day as it is, an instant as its UTC day, and anything else as given", () => {
+    expect(isoDay("2026-11-20")).toBe("2026-11-20")
+    expect(isoDay("2026-11-26T03:00:00Z")).toBe("2026-11-26")
+    expect(isoDay("2026-11-25T23:30:00-08:00")).toBe("2026-11-26")
+    expect(isoDay("not a date")).toBe("not a date")
+  })
+})
+
 describe("sourceWords", () => {
   it("words the default hosts and keeps any other", () => {
     const now = new Date("2026-12-03T12:00:00Z")
     expect(sourceWords({ kind: "registry", host: "registry.npmjs.org" })).toBe("npm registry")
     expect(sourceWords({ kind: "registry", host: "pypi.org" })).toBe("PyPI")
     expect(sourceWords({ kind: "registry", host: "nexus.corp.example:8443" })).toBe("nexus.corp.example:8443")
-    expect(sourceWords({ kind: "popular", list: "2026-11-30 sha256:0a1b" }, "npm", now)).toBe("npm downloads, 30 Nov")
-    expect(sourceWords({ kind: "popular", list: "2025-11-30 sha256:0a1b" }, "pip", now)).toBe("PyPI downloads, 30 Nov 2025")
-    expect(sourceWords({ kind: "project", project: "web-portal", crossing: "2026-11-20" }, "npm", now)).toBe("web-portal, 20 Nov")
+    expect(sourceWords({ kind: "popular", list: "2026-11-30 sha256:0a1b" }, "npm", (d) => dayWords(d, now))).toBe("npm downloads, 30 Nov")
+    expect(sourceWords({ kind: "popular", list: "2025-11-30 sha256:0a1b" }, "pip", (d) => dayWords(d, now))).toBe("PyPI downloads, 30 Nov 2025")
+    expect(sourceWords({ kind: "project", project: "web-portal", crossing: "2026-11-20" }, "npm", (d) => dayWords(d, now))).toBe("web-portal, 20 Nov")
     expect(sourceWords({ kind: "project", project: "web-portal" })).toBe("web-portal")
   })
 })
