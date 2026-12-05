@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -255,5 +256,32 @@ func TestExportsInTheSameSecondAreListedAndReadable(t *testing.T) {
 		if !info.CreatedAt.Equal(fixed) || info.State != Cancelled {
 			t.Errorf("ExportInfo(%q) = created %v, state %q; want %v, cancelled", id, info.CreatedAt, info.State, fixed)
 		}
+	}
+}
+
+func TestExportsKeepAnExportWhoseRequirementsIndexDoesNotRead(t *testing.T) {
+	for name, index := range map[string]string{
+		"past the bound": `{"files":[],"unchanged":0,"inArchive":false,"readAt":"2026-09-17T10:14:00Z","pad":"` + strings.Repeat("a", requirementsInfoLimit) + `"}`,
+		"not JSON":       `{"files":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			writeExportDir(t, s, "20260917T101502Z", map[string]string{
+				"manifest.json":      `{"analysisId":"20260916T090000Z"}`,
+				"sealift-pip.tar.gz": "data",
+				"requirements.json":  index,
+			})
+			got, err := s.Exports("proj-1")
+			if err != nil {
+				t.Fatalf("Exports: %v", err)
+			}
+			if len(got) != 1 || got[0].AnalysisID != "20260916T090000Z" || got[0].Requirements != nil {
+				t.Errorf("Exports() = %+v, want the export listed without its requirements", got)
+			}
+			info, err := s.ExportInfo("proj-1", "20260917T101502Z")
+			if err != nil || info.Requirements != nil || len(info.Files) != 2 {
+				t.Errorf("ExportInfo = %+v, %v; want the export without its requirements", info, err)
+			}
+		})
 	}
 }

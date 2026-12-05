@@ -178,6 +178,23 @@ func (s *Store) ExportRequirement(projectID, exportID, name string) (*os.File, e
 	return s.openProjectFile(filepath.Join(projectID, "exports", exportID, "requirements", name))
 }
 
+// readRequirementsInfo reads an export's requirements.json; nil when the
+// export has none.
+func readRequirementsInfo(path string) (*RequirementsInfo, error) {
+	data, err := ReadRegularFile(path, requirementsInfoLimit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var req RequirementsInfo
+	if err := json.Unmarshal(data, &req); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
 // readExportInfo reads manifest.json for the analysis ID and creation
 // time, and lists every regular file in dir for Files. A missing or
 // unreadable manifest.json still yields an ExportInfo: CreatedAt falls
@@ -220,16 +237,12 @@ func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 		return info, fmt.Errorf("store: read status.json for %s: %w", id, err)
 	}
 
-	data, err := ReadRegularFile(filepath.Join(dir, "requirements.json"), requirementsInfoLimit)
-	switch {
-	case err == nil:
-		var req RequirementsInfo
-		if err := json.Unmarshal(data, &req); err != nil {
-			return info, fmt.Errorf("store: read requirements.json for %s: %w", id, err)
-		}
-		info.Requirements = &req
-	case !errors.Is(err, os.ErrNotExist):
-		return info, fmt.Errorf("store: read requirements.json for %s: %w", id, err)
+	// The archive and its reports stand without the requirements index, so
+	// an index that does not read hides the rewritten files, not the export.
+	if req, err := readRequirementsInfo(filepath.Join(dir, "requirements.json")); err != nil {
+		slog.Warn("store: leaving out an export's unreadable requirements index", "project", projectID, "id", id, "error", err)
+	} else {
+		info.Requirements = req
 	}
 
 	entries, err := os.ReadDir(dir)
