@@ -225,3 +225,22 @@ func TestRequirementReadsNothingThroughALinkOutOfTheImport(t *testing.T) {
 		t.Fatal("Requirement followed a link out of the import's directory")
 	}
 }
+
+func TestKeepRequirementsKeepsAFileNamedLikeAnotherFilesTemporaryFile(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	// The manifest keeps the project's order, so either name may come first.
+	for _, files := range [][]archive.RequirementsFile{
+		{signedFile("a.txt.tmp", "six==1.16.0\n"), signedFile("a.txt", "idna==3.6\n")},
+		{signedFile("a.txt", "idna==3.6\n"), signedFile("a.txt.tmp", "six==1.16.0\n")},
+	} {
+		imp := runningImportFor(t, s, "alice")
+		if err := s.KeepRequirements("alice", imp.ID, files, ""); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if got := readKeptRequirement(t, s, "alice", imp.ID, f.Name); got != f.Text {
+				t.Errorf("%s first: %s = %q, want %q", files[0].Name, f.Name, got, f.Text)
+			}
+		}
+	}
+}

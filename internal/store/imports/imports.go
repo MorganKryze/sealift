@@ -519,7 +519,11 @@ func (s *Store) write(imp Import) error {
 // writeWhole replaces the file at path with data through path.tmp and a
 // rename, so a reader finds the old file or the new one, never a part.
 func writeWhole(path string, data []byte) error {
-	tmp := path + ".tmp"
+	return writeThrough(path+".tmp", path, data)
+}
+
+// writeThrough is writeWhole through the temporary file tmp.
+func writeThrough(tmp, path string, data []byte) error {
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("imports: %w", err)

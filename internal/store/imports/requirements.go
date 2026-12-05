@@ -76,7 +76,10 @@ func (s *Store) KeepRequirements(user, id string, files []archive.RequirementsFi
 			return fmt.Errorf("imports: %w", err)
 		}
 		for _, f := range files {
-			if err := writeWhole(filepath.Join(dir, requirementsDir, f.Name), []byte(f.Text)); err != nil {
+			// A kept name starts with a letter or a digit, so a temporary
+			// name that starts with a dot never lands on another kept file.
+			tmp := filepath.Join(dir, requirementsDir, "."+f.Name+".tmp")
+			if err := writeThrough(tmp, filepath.Join(dir, requirementsDir, f.Name), []byte(f.Text)); err != nil {
 				return err
 			}
 		}
