@@ -1132,7 +1132,7 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump }
                     <td className="py-2 pr-3 align-top">
                       <span className="block font-medium text-ink [overflow-wrap:anywhere]">{row.declared ?? row.name}</span>
                       {row.places.map((place) => (
-                        <span key={place} className="block text-xs text-muted [overflow-wrap:anywhere]">
+                        <span key={place} title={place} className="block max-w-full truncate text-xs text-muted">
                           {place}
                         </span>
                       ))}

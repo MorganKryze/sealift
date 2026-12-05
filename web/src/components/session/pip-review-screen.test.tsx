@@ -777,6 +777,13 @@ describe("a review on the proposed versions", () => {
     expect(within(reasons).getByRole("button", { name: "What a wheel is" })).toBeDefined()
   })
 
+  it("keeps a pin's place on one line, its full text on hover", () => {
+    renderReview(proposal)
+    const place = within(screen.getByRole("row", { name: /^Django/ })).getByText("requirements.txt:2")
+    expect(place).toHaveClass("truncate")
+    expect(place).toHaveAttribute("title", "requirements.txt:2")
+  })
+
   it("shows each group's count with 0", () => {
     renderReview(proposal)
     expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()
