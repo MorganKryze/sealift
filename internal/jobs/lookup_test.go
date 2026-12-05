@@ -924,7 +924,7 @@ func TestLookupRefusesAPipPackageWithNoWheelForTheTarget(t *testing.T) {
 	}}
 	svc, _ := newLookupService(t, nil, index)
 	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
-	want := Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64"}
+	want := Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64", Files: "other-platforms"}
 	if got.State != LookupRefused || got.Refused == nil || !reflect.DeepEqual(*got.Refused, want) || got.Tree != nil {
 		t.Errorf("lookup = %+v, refused %+v; want refused with no wheel for Python 3.11.2 on linux x86_64", got, got.Refused)
 	}
@@ -1014,5 +1014,18 @@ func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderOSVDoesNotListStaysNotAvaila
 	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "velnoric"})
 	if got.State != LookupNotAvailable || got.Refused != nil || got.Signals != nil {
 		t.Errorf("lookup = %+v, want not available with nothing read", got)
+	}
+}
+
+func TestLookupSaysWhetherARefusedPipReleaseHasWheelsOrOnlyASourceDistribution(t *testing.T) {
+	for _, tt := range []struct{ file, want string }{
+		{"demo-1.0.tar.gz", "source-only"},
+		{"demo-1.0-cp311-cp311-win_amd64.whl", "other-platforms"},
+	} {
+		svc, _ := newLookupService(t, nil, &fakeIndex{files: []pipFile{{name: tt.file, upload: "2026-01-01T00:00:00Z"}}})
+		got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "1.0"})
+		if got.Refused == nil || got.Refused.Files != tt.want {
+			t.Errorf("%s: refused %+v, want files %q", tt.file, got.Refused, tt.want)
+		}
 	}
 }

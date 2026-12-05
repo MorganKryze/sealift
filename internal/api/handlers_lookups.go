@@ -72,6 +72,10 @@ func lookupToAPI(l jobs.Lookup) Lookup {
 	}
 	if r := l.Refused; r != nil {
 		refusal := LookupRefusal{Kind: LookupRefusalKind(r.Kind), Python: nonEmpty(r.Python), Platform: nonEmpty(r.Platform), Alternative: nonEmpty(r.Alternative)}
+		if r.Files != "" {
+			files := LookupRefusalFiles(r.Files)
+			refusal.Files = &files
+		}
 		var entries []MaliciousEntry
 		if raw, err := json.Marshal(r.Entries); err == nil && json.Unmarshal(raw, &entries) == nil && len(entries) > 0 {
 			refusal.Entries = &entries
