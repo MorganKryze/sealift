@@ -80,6 +80,10 @@ const checking = live(IDS.running, (_, a) => {
 const ranked = live(IDS.queued, (imp) => {
   imp.queueAhead = 1
 })
+// A pip import whose signed list broke a rule: the store keeps no file and names the rule.
+const requirementsKeptOut = live(IDS.pipComplete, (imp) => {
+  imp.requirements = { files: [], problem: "requirements[1].sha256 is not the sha256 of its text" }
+})
 // A cancel the server never answers, so Cancelling stays on screen.
 const holdCancel = async (page) => {
   await page.route((url) => url.pathname === `/api/imports/${IDS.running}/cancel`, () => new Promise(() => {}))
@@ -216,6 +220,7 @@ export const IMPORT = {
     // Two complete imports of 0.7.0, whose manifests name no crossing: a 1,024-byte key, then pip.
     { path: `/imports/${IDS.longKey}`, user: "alice", ready: "30 packages in Nexus" },
     { path: `/imports/${IDS.pipComplete}`, user: "alice", ready: "3 packages in Nexus" },
+    { path: `/imports/${IDS.pipComplete}`, user: "alice", before: requirementsKeptOut, name: "requirements kept out", ready: "None kept: requirements[1].sha256 is not the sha256 of its text." },
     { path: "/imports/missing-import", user: "alice", ready: "No such import" },
     { path: "/imports", user: "bob", ready: "No import yet" },
     { path: "/imports", user: "frank", ready: "Your archives in MinIO are untouched." },
