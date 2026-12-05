@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -208,5 +209,52 @@ func TestKeepsFiftyItemsWhenTheBoundFallsInsideARoundOfKinds(t *testing.T) {
 	}
 	if kinds[carriedSignal] != 17 || kinds[carriedCVE] != 17 || kinds[carriedJump] != 16 {
 		t.Errorf("row carries %v, want 17 signals, 17 CVEs and 16 jumps", kinds)
+	}
+}
+
+// worstSignals are the seven signals a package may carry, each fact and
+// source at its signed bound in characters JSON escapes.
+func worstSignals() []CarriedSignal {
+	no := false
+	host := archive.ReviewSource{Kind: "registry", Host: strings.Repeat("h", 261)}
+	script := CarriedSignal{Kind: "install-script", Seen: "2026-12-01", Source: host, Fact: CarriedFact{Script: strings.Repeat("&", 256)}}
+	return []CarriedSignal{
+		{Kind: "new-publisher", Seen: "2026-12-01", Source: archive.ReviewSource{Kind: "project", Project: strings.Repeat("<", 214), Crossing: "2026-11-24"},
+			Fact: CarriedFact{Account: strings.Repeat("&", 100), Role: strings.Repeat(">", 100), Others: 99}},
+		{Kind: "provenance-gone", Seen: "2026-12-01", Source: host, Fact: CarriedFact{Attested: &no, Repository: strings.Repeat("<", 255)}},
+		{Kind: "look-alike", Seen: "2026-12-01", Source: archive.ReviewSource{Kind: "popular", List: strings.Repeat("<", 255)}, Fact: CarriedFact{Like: strings.Repeat(">", 256)}},
+		{Kind: "new-package", Seen: "2026-12-01", Source: host, Fact: CarriedFact{Created: "2026-11-25T08:00:00Z"}},
+		script, script, script,
+	}
+}
+
+func TestCountsEachCarriedSignalsFactsInsideTheRowsBytes(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	carried := make([]Carried, 60)
+	for i := range carried {
+		carried[i] = Carried{Kind: carriedSignal, Subject: fmt.Sprintf("dep-%04d@1.0.0", i), Signals: 7, Facts: worstSignals(), Reason: strings.Repeat("r", 300)}
+	}
+	plantCarrying(t, root, "alice", idAt(november, 0), carried)
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	got := imps[0].Kept.Carried
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || len(b) > maxAuditRowBytes {
+		t.Errorf("row carries %d items in %d bytes, want at most %d", len(got), len(b), maxAuditRowBytes)
+	}
+	if len(got)+imps[0].CarriedMore != 60 {
+		t.Errorf("carries %d and %d more, want 60 in all", len(got), imps[0].CarriedMore)
+	}
+	for _, sig := range worstSignals() {
+		one := []Carried{{Kind: carriedSignal, Subject: "a@1.0.0", Signals: 1, Facts: []CarriedSignal{sig}, Reason: "r"}}
+		if raw, _ := json.Marshal(one); carriedBytes(one) < len(raw) {
+			t.Errorf("carriedBytes = %d, below the %d bytes a %s item marshals to", carriedBytes(one), len(raw), sig.Kind)
+		}
 	}
 }

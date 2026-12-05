@@ -152,6 +152,12 @@ func carriedBytes(items []Carried) int {
 		if p := c.Peer; p != nil {
 			n += 48 + len(p.Name) + jsonLen(p.Range) + len(p.ProjectVersion)
 		}
+		for _, sig := range c.Facts {
+			src, f := sig.Source, sig.Fact
+			n += 224 + len(sig.Kind) + len(sig.Seen) +
+				jsonLen(src.Kind) + jsonLen(src.Host) + jsonLen(src.List) + jsonLen(src.Project) + jsonLen(src.Crossing) +
+				jsonLen(f.Account) + jsonLen(f.Role) + jsonLen(f.Repository) + jsonLen(f.Like) + jsonLen(f.Created) + jsonLen(f.Script)
+		}
 	}
 	return n
 }
