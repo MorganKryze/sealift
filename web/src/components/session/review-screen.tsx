@@ -637,10 +637,13 @@ function Group({ kind, first, dependencies, picked, open, onToggle, explainJump,
                       {kind === "kept" ? (
                         <td className="py-1 text-right align-top">
                           <span className="flex items-start justify-end gap-2">
-                            <Button type="button" variant="outline" size="sm" aria-label={`Jump ${dependency.name}`} onClick={() => onJump(dependency.name)}>
-                              <ArrowUpRight aria-hidden="true" />
-                              Jump
-                            </Button>
+                            {/* Open, the row's versions carry the jump under its major's heading, as the mockup draws it. */}
+                            {jump ? null : (
+                              <Button type="button" variant="outline" size="sm" aria-label={`Jump ${dependency.name}`} onClick={() => onJump(dependency.name)}>
+                                <ArrowUpRight aria-hidden="true" />
+                                Jump
+                              </Button>
+                            )}
                             {chevron}
                           </span>
                         </td>

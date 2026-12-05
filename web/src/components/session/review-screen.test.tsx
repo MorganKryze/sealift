@@ -675,4 +675,39 @@ describe("an npm dependency's versions in place", () => {
     expect(within(versionsOf("express")).getByRole("radio", { name: /^4\.18\.2, / })).toBeChecked()
     await waitFor(() => expect(lastSelection()).toEqual({ lodash: ["4.17.21"] }))
   })
+
+  it("shows an open kept row's Jump in its versions alone", () => {
+    renderReview(choosing)
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.18\.2, / }))
+    const jumps = () => screen.getAllByRole("button", { name: /^Jump express/ }).map((b) => b.getAttribute("aria-label") ?? b.textContent)
+    expect(jumps()).toEqual(["Jump express to 5.1.0"])
+    // Closing its only open row closes the group too: open it again to read the closed row.
+    fireEvent.click(screen.getByRole("button", { name: "Versions of express" }))
+    fireEvent.click(screen.getByRole("button", { name: /^1 package kept on their major/ }))
+    expect(jumps()).toEqual(["Jump express"])
+  })
+
+  it("closes a group's open rows with it", () => {
+    renderReview(choosing)
+    const group = screen.getByRole("button", { name: /^2 packages updated/ })
+    fireEvent.click(group)
+    openVersions("express")
+    fireEvent.click(group)
+    expect(group).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(group)
+    expect(screen.getByRole("button", { name: "Versions of express" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByRole("radiogroup", { name: "Version of express" })).toBeNull()
+  })
+
+  it("lists no versions in the unchanged group", () => {
+    renderReview(choosing)
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    // On its current version lodash has no jump to keep it on its major, so it moves to unchanged with its row open.
+    fireEvent.click(within(openVersions("lodash")).getByRole("radio", { name: /^4\.17\.20, / }))
+    expect(screen.getByRole("button", { name: /^1 package unchanged/ })).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("row", { name: /^lodash/ })).toBeDefined()
+    expect(screen.queryByRole("radiogroup", { name: "Version of lodash" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Versions of lodash" })).toBeNull()
+  })
 })
