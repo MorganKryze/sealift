@@ -462,7 +462,7 @@ export const AUDIT = {
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "1 known CVE", said: "Dev dependency, runs at build time on our own HTML" } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: KIOSK_CARRIED, said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
     { path: NOVEMBER, user: "bob", name: "left out", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: KIOSK_CARRIED, said: MISSING_REASON } },
-    { path: NOVEMBER, user: "bob", name: "signals", ready: "Signals not checked", open: { role: "button", name: KIOSK_CARRIED, said: "pin · the resolve would have taken 2.1.4" } },
+    { path: NOVEMBER, user: "bob", name: "signals", ready: "Signals not checked", open: { role: "button", name: KIOSK_CARRIED, said: ["pin · the resolve would have taken 2.1.4", "by axios-ci"] } },
     { path: "/audit?month=2026-08", user: "bob", ready: "Nothing crossed this month" },
     { path: "/audit?month=2026-07", user: "bob", name: "scrolled", ready: "Export CSV", scroll: 0.5, sticky: true },
   ],

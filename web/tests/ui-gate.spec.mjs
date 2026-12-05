@@ -756,7 +756,8 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
             if (route.open) {
               await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true }).click()
               if (route.open.said) {
-                await p.getByText(route.open.said, { exact: true }).waitFor()
+                // One text, or a list when the opened part holds lines of several kinds, each of which must show.
+                for (const text of [route.open.said].flat()) await p.getByText(text, { exact: true }).waitFor()
               } else if (route.open.pressed) {
                 await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true, pressed: true }).waitFor()
               } else if (route.open.opens) {
