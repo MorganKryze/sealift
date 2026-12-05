@@ -3009,6 +3009,9 @@ func TestPipExportSignsTheChangedRequirementsFilesInTheManifest(t *testing.T) {
 	if !info.InArchive || len(info.Files) != 1 || info.Files[0].SHA256 != want[0].SHA256 || len(info.Files[0].Pins) != 2 {
 		t.Fatalf("requirements.json = %+v", info)
 	}
+	if read := readAnalysisStatus(e.Analysis.Dir).CreatedAt; read.IsZero() || !info.ReadAt.Equal(read) {
+		t.Errorf("requirements.json readAt = %v, want the analysis's read %v", info.ReadAt, read)
+	}
 	if p := info.Files[0].Pins[1]; p.Name != "zipp" || p.Line != 2 || p.From != "3.19.0" || p.To != "3.19.1" || p.Major ||
 		!slices.Equal(p.Before, []string{"zipp==3.19.0"}) || !slices.Equal(p.After, []string{"zipp==3.19.1"}) {
 		t.Errorf("zipp's change = %+v", p)
@@ -3105,6 +3108,48 @@ func TestPipExportWritesNoRequirementsForThePinsAsWritten(t *testing.T) {
 	for _, name := range []string{"requirements", "requirements.json"} {
 		if _, err := os.Stat(filepath.Join(e.Dir, name)); !os.IsNotExist(err) {
 			t.Errorf("%s was written for the pins as written: %v", name, err)
+		}
+	}
+}
+
+func TestPipExportRequirementsIndexSaysWhenTheIndexWasReadAndWhichMoveJumps(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analysis := t.TempDir()
+	if err := os.Mkdir(filepath.Join(analysis, "requirements"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(analysis, "requirements", "requirements.txt"), []byte("attrs==23.1.0\nzipp==3.19.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(st.Root(), "export")
+	if err := os.Mkdir(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	e := &PipExport{Store: st, Dir: dir, Analysis: PipAnalysisRef{Dir: analysis, Result: PipResult{
+		Files:    []string{"requirements.txt"},
+		Pins:     []PipPin{{Name: "attrs", Version: "23.1.0"}, {Name: "zipp", Version: "3.19.0"}},
+		Packages: []PipPackage{{Name: "attrs", Version: "24.2.0"}, {Name: "zipp", Version: "3.19.1"}},
+	}}}
+	readAt := time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)
+	if _, err := e.writeRequirements(analysisStatus{CreatedAt: readAt}); err != nil {
+		t.Fatalf("writeRequirements: %v", err)
+	}
+	var info store.RequirementsInfo
+	if err := json.Unmarshal(readFile(t, filepath.Join(dir, "requirements.json")), &info); err != nil {
+		t.Fatalf("requirements.json: %v", err)
+	}
+	if !info.ReadAt.Equal(readAt) {
+		t.Errorf("readAt = %v, want the analysis's read %v", info.ReadAt, readAt)
+	}
+	if len(info.Files) != 1 || len(info.Files[0].Pins) != 2 {
+		t.Fatalf("requirements.json = %+v, want one file with two moved pins", info)
+	}
+	for _, p := range info.Files[0].Pins {
+		if want := p.Name == "attrs"; p.Major != want {
+			t.Errorf("%s %s to %s: major = %t, want %t", p.Name, p.From, p.To, p.Major, want)
 		}
 	}
 }
