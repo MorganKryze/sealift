@@ -1515,7 +1515,7 @@ export interface components {
         };
         /** @description One reason a request asks. version is the version that asks; from the version a major jump leaves; cves the ids no version fixes; peer and peerVersion the peer and the project's version of it a peer conflict excludes; group the npm scope and the new publisher's account a signal need's packages share, its version then empty. */
         ReasonNeed: {
-            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
+            /** @description A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin, or set-not-resolved, which no reason covers. A set-not-resolved need names the moved pins of a pip selection whose chosen set is not resolved, with an empty version. A pin need gives the version pinned and, in from, the version the resolve would have taken. */
             kind: string;
             dependencies: string[];
             version: string;

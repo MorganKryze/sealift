@@ -1547,7 +1547,7 @@ type ReasonNeed struct {
 	From         *string   `json:"from,omitempty"`
 	Group        *string   `json:"group,omitempty"`
 
-	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin. A pin need gives the version pinned and, in from, the version the resolve would have taken.
+	// Kind A Reason kind, one of major-jump, cve-without-fix, yanked, peer-mismatch, missing, signal and pin, or set-not-resolved, which no reason covers. A set-not-resolved need names the moved pins of a pip selection whose chosen set is not resolved, with an empty version. A pin need gives the version pinned and, in from, the version the resolve would have taken.
 	Kind        string  `json:"kind"`
 	Peer        *string `json:"peer,omitempty"`
 	PeerVersion *string `json:"peerVersion,omitempty"`

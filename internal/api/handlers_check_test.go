@@ -447,3 +447,26 @@ func TestReviewCheckAnswersSetNotResolvedAsANeedNoReasonCovers(t *testing.T) {
 		t.Errorf("refusals = %v, want %v", got.Refusals, check.Refusals)
 	}
 }
+
+func TestReviewCheckContractNamesEveryNeedKindTheCheckAnswers(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(b)
+	start := strings.Index(spec, "\n    ReasonNeed:\n")
+	end := strings.Index(spec, "\n    ReviewSigned:\n")
+	if start < 0 || end < start {
+		t.Fatal("api/openapi.yaml has no ReasonNeed schema before ReviewSigned")
+	}
+	need := strings.Join(strings.Fields(spec[start:end]), " ")
+	kinds := []jobs.ReasonKind{
+		jobs.MajorJumpReason, jobs.CVEWithoutFixReason, jobs.YankedReason, jobs.PeerMismatchReason,
+		jobs.MissingReason, jobs.SignalReason, jobs.PinReason, jobs.SetNotResolvedNeed,
+	}
+	for _, kind := range kinds {
+		if !strings.Contains(need, string(kind)) {
+			t.Errorf("the contract's ReasonNeed names no kind %q, which review-check answers", kind)
+		}
+	}
+}
