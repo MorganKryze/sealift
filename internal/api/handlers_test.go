@@ -2401,9 +2401,9 @@ func TestQueueExportForAPipProject(t *testing.T) {
 	h, srv, project, analysis := donePipServer(t, policy.DefaultReview())
 	clearSignals(t, h, project, analysis.ID)
 
-	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"requests":["2.32.3"]}}`)
-	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "takes no selection") {
-		t.Errorf("a selection answered %d %s, want 400 saying a pip export takes no selection", status, body)
+	status, body := postExport(t, srv, project.ID, analysis.ID, `{"selection":{"idna":["3.10"]}}`)
+	if p := decodeProblem(t, body); status != http.StatusBadRequest || !strings.Contains(deref(p.Detail), "idna is not a ranked pin of this analysis") {
+		t.Errorf("a selection answered %d %s, want 400 naming a package that is not a ranked pin", status, body)
 	}
 
 	status, body = postExport(t, srv, project.ID, analysis.ID, `{"selection":{}}`)

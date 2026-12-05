@@ -88,6 +88,10 @@ type PipResult struct {
 	// run's start, to the second. A chosen set's pins are held to it as
 	// well. Absent when ReleaseCut is.
 	PinCut *time.Time `json:"pinCut,omitempty"`
+
+	// pinned is the set the files pin when Packages holds another: the
+	// proposed set or a kept chosen set. Never stored.
+	pinned []PipPackage
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold

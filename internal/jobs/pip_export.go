@@ -32,8 +32,9 @@ import (
 	"github.com/MorganKryze/sealift/sbom"
 )
 
-// ErrPipSelection reports a selection sent for a pip export.
-var ErrPipSelection = errors.New("jobs: a pip export carries the analysis's whole set and takes no selection")
+// ErrPipSelection reports a pip selection that maps to no set of its
+// analysis; the error that wraps it gives the reason.
+var ErrPipSelection = errors.New("jobs: the selection maps to no set of this analysis")
 
 // ErrPipNotSetUp reports a pip export or check on a server with no package
 // index, which can export no pip project at all.

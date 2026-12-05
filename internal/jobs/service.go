@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -534,19 +536,9 @@ func (s *Service) preparePipExport(project store.Project, analysisID string, req
 	if index == nil {
 		return PipResult{}, nil, ErrPipNotSetUp
 	}
-	if len(req.Selection) > 0 {
-		return PipResult{}, nil, ErrPipSelection
-	}
-	analysisInfo, err := s.store.AnalysisInfo(project.ID, analysisID)
+	result, err := s.effectivePipResult(project, analysisID, req.Selection)
 	if err != nil {
 		return PipResult{}, nil, err
-	}
-	if analysisInfo.State != store.Done {
-		return PipResult{}, nil, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, analysisInfo.State)
-	}
-	var result PipResult
-	if err := json.Unmarshal(analysisInfo.PipResult, &result); err != nil {
-		return PipResult{}, nil, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
 	}
 	if len(result.Packages) == 0 {
 		return PipResult{}, nil, fmt.Errorf("%w: analysis %s lists no package", ErrPipNotExportable, analysisID)
@@ -558,6 +550,149 @@ func (s *Service) preparePipExport(project store.Project, analysisID string, req
 		return PipResult{}, nil, err
 	}
 	return result, index, nil
+}
+
+// ErrPipSetNotResolved refuses a pip selection whose kept set has not
+// resolved: it resolves, failed, was interrupted, or was never asked for.
+var ErrPipSetNotResolved = errors.New("jobs: the set with these choices is not resolved yet")
+
+// SetNotResolvedNeed is the need review-check answers while the set of a
+// pip selection is not resolved. No reason covers it.
+const SetNotResolvedNeed ReasonKind = "set-not-resolved"
+
+// pipSetNotResolved is ErrPipSetNotResolved for one chosen set: its moved
+// pins and what became of its resolve.
+type pipSetNotResolved struct {
+	chosen map[string]string
+	words  string
+}
+
+func (e *pipSetNotResolved) Error() string {
+	var pins []string
+	for _, name := range slices.Sorted(maps.Keys(e.chosen)) {
+		pins = append(pins, name+" "+e.chosen[name])
+	}
+	return "jobs: the set with " + andList(pins) + " " + e.words
+}
+
+func (e *pipSetNotResolved) Is(target error) bool { return target == ErrPipSetNotResolved }
+
+// check is review-check's answer while the set is not resolved: its one
+// need, uncovered, and its state as the refusal.
+func (e *pipSetNotResolved) check() ReviewCheck {
+	words := strings.TrimPrefix(e.Error(), "jobs: ")
+	var c ReviewCheck
+	c.need(ReasonNeed{Kind: SetNotResolvedNeed, Dependencies: slices.Sorted(maps.Keys(e.chosen))}, words)
+	c.Refusals = []string{words}
+	return c
+}
+
+// effectivePipResult returns the result the export, the check and the
+// review read for a selection: the pins as written, the proposed set or a
+// kept set, with Packages replaced. It reads the kept set and never
+// resolves; a selection with no resolved set is ErrPipSetNotResolved, and
+// one that maps to no set of the analysis ErrPipSelection with its reason.
+func (s *Service) effectivePipResult(project store.Project, analysisID string, sel map[string][]string) (PipResult, error) {
+	info, err := s.store.AnalysisInfo(project.ID, analysisID)
+	if err != nil {
+		return PipResult{}, err
+	}
+	if info.State != store.Done {
+		return PipResult{}, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, info.State)
+	}
+	var result PipResult
+	if err := json.Unmarshal(info.PipResult, &result); err != nil {
+		return PipResult{}, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
+	}
+	if len(sel) == 0 {
+		return result, nil
+	}
+	one := make(map[string]string, len(sel))
+	for name, versions := range sel {
+		if len(versions) != 1 {
+			return PipResult{}, fmt.Errorf("%w: a pip selection names one version per pin", ErrPipSelection)
+		}
+		one[name] = versions[0]
+	}
+	chosen, err := checkSelection(result, one)
+	if err != nil {
+		return PipResult{}, fmt.Errorf("%w: %w", ErrPipSelection, err)
+	}
+	if len(chosen) == 0 {
+		return result, nil
+	}
+	pinned := result.Packages
+	if result.Proposed != nil && maps.Equal(chosen, proposalOf(result)) {
+		result.Packages = result.Proposed.Packages
+	} else {
+		kept, set, err := s.Selection(project.ID, analysisID, SelectionKey(chosen))
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return PipResult{}, &pipSetNotResolved{chosen: chosen, words: "was never resolved: choose the versions again"}
+		case err != nil:
+			return PipResult{}, err
+		case set == nil:
+			return PipResult{}, &pipSetNotResolved{chosen: chosen, words: notResolvedWords(kept)}
+		}
+		result.Packages, result.Advisories = set.Packages, set.Advisories
+		result.Signals, result.Malicious = set.Signals, set.Malicious
+	}
+	result.pinned = pinned
+	result.Removed = removedFrom(result, pinned)
+	result.Blocking = blockingIn(result.Blocking, result.Packages)
+	return result, nil
+}
+
+// notResolvedWords says where a kept set's resolve stands.
+func notResolvedWords(kept store.SelectionInfo) string {
+	switch kept.State {
+	case store.SelectionRunning:
+		return "is resolving: check again once it resolves"
+	case store.SelectionFailed:
+		return "does not resolve: " + kept.Cause
+	default:
+		return "was interrupted: choose the versions again"
+	}
+}
+
+// removedFrom is the previous crossing's packages a shipped set no longer
+// holds: those the analysis found gone and those only the pinned set held.
+func removedFrom(r PipResult, pinned []PipPackage) []PipRemoved {
+	if r.Previous == nil {
+		return r.Removed
+	}
+	holds := func(name string) bool {
+		return slices.ContainsFunc(r.Packages, func(p PipPackage) bool { return pip.Normalize(p.Name) == pip.Normalize(name) })
+	}
+	var out []PipRemoved
+	for _, gone := range r.Removed {
+		if !holds(gone.Name) {
+			out = append(out, gone)
+		}
+	}
+	for _, q := range pinned {
+		if q.Previous != nil && !holds(q.Name) {
+			out = append(out, PipRemoved{Name: q.Name, Version: q.Previous.Version, CVEs: q.Previous.CVEs})
+		}
+	}
+	slices.SortFunc(out, func(a, b PipRemoved) int { return strings.Compare(pip.Normalize(a.Name), pip.Normalize(b.Name)) })
+	return out
+}
+
+// blockingIn keeps the blocked packages a shipped set does not hold at
+// another version: a pin the set moved off its blocked version no longer
+// blocks.
+func blockingIn(blocking []PipBlocking, pkgs []PipPackage) []PipBlocking {
+	out := []PipBlocking{}
+	for _, b := range blocking {
+		moved := slices.ContainsFunc(pkgs, func(p PipPackage) bool {
+			return pip.Normalize(p.Name) == pip.Normalize(b.Name) && !pip.SameVersion(p.Version, b.Version)
+		})
+		if !moved {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // submitExport queues an export job whose directory pending holds, and

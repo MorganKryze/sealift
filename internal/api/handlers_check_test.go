@@ -433,3 +433,17 @@ func TestExportAndCheckRefuseAnAnalysisOfAnotherPlatform(t *testing.T) {
 		t.Errorf("check status %d %+v, want 200 with the one refusal %q", code, check, want)
 	}
 }
+
+func TestReviewCheckAnswersSetNotResolvedAsANeedNoReasonCovers(t *testing.T) {
+	check := jobs.ReviewCheck{
+		Needs:    []jobs.ReasonNeed{{Kind: jobs.SetNotResolvedNeed, Dependencies: []string{"zipp"}}},
+		Refusals: []string{"the set with zipp 3.19.2 is resolving: check again once it resolves"},
+	}
+	got := reviewCheckToAPI(check, false)
+	if len(got.Needs) != 1 || got.Needs[0].Kind != "set-not-resolved" || got.Needs[0].Covered || got.Ready {
+		t.Errorf("needs = %+v, ready %t; want one uncovered set-not-resolved need, not ready", got.Needs, got.Ready)
+	}
+	if !slices.Equal(got.Refusals, check.Refusals) {
+		t.Errorf("refusals = %v, want %v", got.Refusals, check.Refusals)
+	}
+}

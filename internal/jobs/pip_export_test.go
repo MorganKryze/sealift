@@ -2110,6 +2110,8 @@ func signedReviewResult(r PipResult, indexReason string) PipResult {
 		SealedAt: time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC),
 	}
 	r.Packages[0].Previous = &PipPrevious{Version: "2024.8.30", CVEs: []PipFinding{}}
+	// idna stands for a pin here: a package no file pins asks no jump.
+	r.Packages[1].Files = []string{"requirements.txt"}
 	r.Packages[1].Previous = &PipPrevious{Version: "2.10", CVEs: []PipFinding{}, MajorJump: true}
 	r.Packages[2].Previous = &PipPrevious{Version: "2.31.0", CVEs: []PipFinding{}}
 	r.Packages[2].CVEs = []PipFinding{{ID: "CVE-2099-0001", Severity: "HIGH", FixedVersions: []string{}}}
@@ -2483,5 +2485,215 @@ func TestPipExportRefusesWhenOSVDoesNotAnswer(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(e.Dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a refused export left a manifest: %v", err)
 		}
+	}
+}
+
+// chosenExport reserves an export of the selection fixture's analysis for
+// sel, reading the result the export reads for it, with an index client
+// whose every request fails the test.
+func (f *selectionFixture) chosenExport(t *testing.T, sel map[string][]string) (*PipExport, error) {
+	t.Helper()
+	project, err := f.st.Project(f.a.Project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.svc.effectivePipResult(project, f.analysis, sel)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := f.st.NewDir("exports", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the export read %s from the index", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(pages.Close)
+	return &PipExport{
+		Store: f.st, Index: &pip.Client{Index: pages.URL + "/simple/"}, Project: project, Settings: f.st.Settings(), OSV: quietOSV(t),
+		Trivy:    &exportTrivy{cannedTrivy: &cannedTrivy{report: pipTrivyReport()}},
+		Analysis: PipAnalysisRef{ID: f.analysis, Dir: filepath.Join(project.Dir, "analyses", f.analysis), Result: result},
+		Dir:      pending.Path(), ID: pending.ID(),
+	}, nil
+}
+
+func shippedOf(pkgs []PipPackage) []string {
+	out := make([]string, len(pkgs))
+	for i, p := range pkgs {
+		out[i] = p.Name + "@" + p.Version
+	}
+	return out
+}
+
+func TestPipExportShipsThePinsAsWrittenForAnEmptySelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	for _, sel := range []map[string][]string{nil, {"attrs": {"23.1.0"}}} {
+		e, err := f.chosenExport(t, sel)
+		if err != nil {
+			t.Fatalf("selection %v: %v", sel, err)
+		}
+		if got := shippedOf(e.Analysis.Result.Packages); !slices.Equal(got, []string{"attrs@23.1.0", "zipp@3.19.0"}) {
+			t.Errorf("selection %v ships %v, want the pins as written", sel, got)
+		}
+	}
+}
+
+func TestPipExportShipsTheProposedSetForTheProposal(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.1"}, "zipp": {"3.19.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shippedOf(e.Analysis.Result.Packages), shippedOf(f.result.Proposed.Packages); !slices.Equal(got, want) {
+		t.Errorf("the proposal ships %v, want the proposed set %v", got, want)
+	}
+}
+
+func TestPipExportShipsTheKeptSetForAChosenSelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	set, err := f.svc.SelectionSet(f.a.Project.ID, f.analysis, got.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := len(f.uv.Calls())
+	e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ships := shippedOf(e.Analysis.Result.Packages); !slices.Equal(ships, shippedOf(set)) || !slices.Contains(ships, "zipp@3.19.2") {
+		t.Errorf("the chosen selection ships %v, want the kept set %v", ships, shippedOf(set))
+	}
+	if n := len(f.uv.Calls()) - calls; n != 0 {
+		t.Errorf("reading the chosen set ran uv %d times, want none", n)
+	}
+}
+
+func TestPipExportRefusesASelectionWhoseSetIsNotResolvedNamingIt(t *testing.T) {
+	f := newSelectionFixture(t)
+	calls := len(f.uv.Calls())
+	_, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	if !errors.Is(err, ErrPipSetNotResolved) || !strings.Contains(err.Error(), "zipp 3.19.2") {
+		t.Errorf("err = %v, want ErrPipSetNotResolved naming zipp 3.19.2", err)
+	}
+	if n := len(f.uv.Calls()) - calls; n != 0 {
+		t.Errorf("the refusal ran uv %d times, want none", n)
+	}
+	if _, err := f.chosenExport(t, map[string][]string{"zipp": {"9.9.9"}}); !errors.Is(err, ErrPipSelection) || !strings.Contains(err.Error(), "zipp 9.9.9 is neither its pinned version 3.19.0 nor one of its candidates") {
+		t.Errorf("err = %v, want ErrPipSelection with its reason", err)
+	}
+	if _, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.1", "3.19.2"}}); !errors.Is(err, ErrPipSelection) || !strings.Contains(err.Error(), "one version per pin") {
+		t.Errorf("err = %v, want ErrPipSelection for two versions of one pin", err)
+	}
+}
+
+func TestPipExportReadsNoIndexForTheSetItShipsAndSealsTheSameSha256Twice(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	calls := len(f.uv.Calls())
+	var sums []string
+	for range 2 {
+		e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runPipExport(context.Background(), e); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		var m report.PipManifest
+		if err := json.Unmarshal(readFile(t, filepath.Join(e.Dir, "manifest.json")), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.FormatVersion != report.PipManifestFormatVersion {
+			t.Errorf("formatVersion = %d, want %d kept", m.FormatVersion, report.PipManifestFormatVersion)
+		}
+		sums = append(sums, m.Archive.SHA256)
+	}
+	if sums[0] != sums[1] {
+		t.Errorf("the same chosen selection sealed to %s then %s", sums[0], sums[1])
+	}
+	if n := len(f.uv.Calls()) - calls; n != 0 {
+		t.Errorf("the exports ran uv %d times, want none", n)
+	}
+}
+
+func TestPipExportReExportsAnAnalysisWrittenBeforeRankingToTheSameSha256(t *testing.T) {
+	ix := piptest.NewIndex(t)
+	f := donePipAnalysis(t, ix)
+	old := f.ref.Result
+	old.Pins, old.Proposed, old.ReleaseCut, old.PinCut = nil, nil, nil, nil
+	if err := f.st.WriteJSON(filepath.Join(f.ref.Dir, "pip-result.json"), old); err != nil {
+		t.Fatal(err)
+	}
+	f.ref.Result = old
+	before := f.newPipExport(t)
+	if _, err := runPipExport(context.Background(), before); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	read, err := f.svc.effectivePipResult(f.project, f.ref.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ref.Result = read
+	again := f.newPipExport(t)
+	if _, err := runPipExport(context.Background(), again); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var sums []string
+	for _, e := range []*PipExport{before, again} {
+		var m report.PipManifest
+		if err := json.Unmarshal(readFile(t, filepath.Join(e.Dir, "manifest.json")), &m); err != nil {
+			t.Fatal(err)
+		}
+		sums = append(sums, m.Archive.SHA256)
+	}
+	if sums[0] != sums[1] {
+		t.Errorf("an analysis written before ranking re-exported to %s, then %s", sums[0], sums[1])
+	}
+}
+
+func TestCheckExportAnswersTheSamePipNeedsAsTheExportAsks(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.a.Trivy.(*sbomTrivy).rows = append(f.a.Trivy.(*sbomTrivy).rows, [5]string{"zipp", "3.19.2", "CVE-2099-0003", "HIGH", ""})
+	f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ReasonNeed{Kind: CVEWithoutFixReason, Dependencies: []string{"zipp"}, Version: "3.19.2", CVEs: []string{"CVE-2099-0003"}}
+	if check.Ready() || !slices.ContainsFunc(check.Needs, func(n ReasonNeed) bool { return fmt.Sprint(n) == fmt.Sprint(want) }) {
+		t.Errorf("check = %+v, want not ready with %+v", check, want)
+	}
+	_, err = f.svc.QueueExport(f.a.Project.ID, f.analysis, req)
+	var invalid *ErrInvalidReasons
+	if !errors.As(err, &invalid) || !slices.Equal(invalid.Problems, check.problems) {
+		t.Errorf("QueueExport err = %v, want the check's problems %v", err, check.problems)
+	}
+	req.Reasons = []Reason{pipReason(CVEWithoutFixReason, "The proxy never reaches it.", "zipp")}
+	if check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req); err != nil || !check.Ready() {
+		t.Errorf("check with the reason = %+v, %v; want ready", check, err)
+	}
+}
+
+func TestCheckExportAnswersSetNotResolvedWhileTheChosenSetResolves(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.svc.selectionSlot <- struct{}{}
+	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"}); err != nil {
+		t.Fatal(err)
+	}
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}})
+	<-f.svc.selectionSlot
+	f.wait(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ReasonNeed{Kind: SetNotResolvedNeed, Dependencies: []string{"zipp"}}
+	if check.Ready() || len(check.Needs) != 1 || fmt.Sprint(check.Needs[0]) != fmt.Sprint(want) {
+		t.Errorf("needs = %+v, want only %+v", check.Needs, want)
+	}
+	if len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0], "zipp 3.19.2") || !strings.Contains(check.Refusals[0], "is resolving") {
+		t.Errorf("refusals = %v, want the set named as resolving", check.Refusals)
 	}
 }
