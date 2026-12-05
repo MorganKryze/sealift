@@ -210,6 +210,40 @@ func TestKeepsFiftyItemsWhenTheBoundFallsInsideARoundOfKinds(t *testing.T) {
 	if kinds[carriedSignal] != 17 || kinds[carriedCVE] != 17 || kinds[carriedJump] != 16 {
 		t.Errorf("row carries %v, want 17 signals, 17 CVEs and 16 jumps", kinds)
 	}
+	for i, c := range imps[0].Kept.Carried {
+		want := fmt.Sprintf("%s-%02d@1.0.0", carriedSignal, i)
+		if i >= 34 {
+			want = fmt.Sprintf("%s-%02d@1.0.0", carriedJump, i-34)
+		} else if i >= 17 {
+			want = fmt.Sprintf("%s-%02d@1.0.0", carriedCVE, i-17)
+		}
+		if c.Subject != want {
+			t.Fatalf("item %d is %s, want %s: kept items stay in the record's order", i, c.Subject, want)
+		}
+	}
+}
+
+// A signal too large for the row ends its kind, so the smaller signal after
+// it waits on the report rather than showing out of the record's order.
+func TestEndsAKindAtItsFirstItemThatDoesNotFit(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	plantCarrying(t, root, "alice", idAt(november, 0), []Carried{
+		{Kind: carriedSignal, Subject: "big@1.0.0", Signals: 1, Reason: strings.Repeat("r", 33000)},
+		{Kind: carriedSignal, Subject: "small@1.0.0", Signals: 1, Reason: "r"},
+		{Kind: carriedCVE, Subject: "xlsx@0.18.5", IDs: []string{"CVE-2023-30533"}, Reason: "r"},
+	})
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	var got []string
+	for _, c := range imps[0].Kept.Carried {
+		got = append(got, c.Subject)
+	}
+	if len(got) != 1 || got[0] != "xlsx@0.18.5" || imps[0].CarriedMore != 2 {
+		t.Errorf("row carries %v and %d more, want the CVE alone and 2 more", got, imps[0].CarriedMore)
+	}
 }
 
 // worstSignals are the seven signals a package may carry, each fact and
