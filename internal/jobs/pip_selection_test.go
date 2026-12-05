@@ -395,3 +395,68 @@ func TestResolveSelectionStopsAResolveAfterItsTimeLimitAndSaysSo(t *testing.T) {
 		t.Errorf("record = %+v, want failed after the time limit, saying so", got)
 	}
 }
+
+// withAnalysisReads rewrites the fixture's pip-result.json as if its
+// signals step had read attrs 23.1.0 and zipp 3.19.0: roles, a signal and
+// an OSV entry each, and an overflow beyond the signals kept.
+func (f *selectionFixture) withAnalysisReads(t *testing.T) PipResult {
+	t.Helper()
+	res := f.result
+	res.Packages = slices.Clone(res.Packages)
+	for i, p := range res.Packages {
+		res.Packages[i].Roles = []PipRole{{Role: "Owner", User: p.Name + "-owner"}}
+	}
+	res.Signals, res.Malicious = nil, nil
+	for _, p := range res.Packages {
+		res.Signals = append(res.Signals, Signalled{Name: p.Name, Version: p.Version, Signals: []PackageSignal{{Kind: NewPackage, Seen: "2026-11-01"}}})
+		res.Malicious = append(res.Malicious, Malicious{Name: p.Name, Version: p.Version, ID: "MAL-2026-" + p.Name, Modified: "2026-11-01T00:00:00Z"})
+	}
+	res.SignalsChecked = &SignalsChecked{Day: "2026-11-01", Registry: "pypi.example", OSV: "osv.example", Lists: []string{"pypi-2026-11"}, Count: 3}
+	path := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses", f.analysis, "pip-result.json")
+	if err := f.st.WriteJSON(path, res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestResolveSelectionCarriesTheAnalysissReadsForThePackagesItHeld(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.withAnalysisReads(t)
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
+	if err != nil || set == nil {
+		t.Fatalf("Selection: %v, %v", set, err)
+	}
+	i := slices.IndexFunc(set.Packages, func(p PipPackage) bool { return p.Name == "attrs" })
+	if i < 0 || set.Packages[i].Version != "23.1.0" || !slices.Equal(set.Packages[i].Roles, []PipRole{{Role: "Owner", User: "attrs-owner"}}) {
+		t.Errorf("kept set = %+v, want attrs 23.1.0 with the roles the analysis read", set.Packages)
+	}
+	isAttrs := func(name, version string) bool { return name == "attrs" && version == "23.1.0" }
+	if !slices.ContainsFunc(set.Signals, func(s Signalled) bool { return isAttrs(s.Name, s.Version) }) {
+		t.Errorf("signals = %+v, want the analysis's signal of attrs 23.1.0", set.Signals)
+	}
+	if !slices.ContainsFunc(set.Malicious, func(m Malicious) bool { return isAttrs(m.Name, m.Version) && m.ID == "MAL-2026-attrs" }) {
+		t.Errorf("OSV entries = %+v, want the analysis's MAL-2026-attrs", set.Malicious)
+	}
+	if slices.ContainsFunc(set.Signals, func(s Signalled) bool { return s.Name == "zipp" && s.Version == "3.19.0" }) ||
+		slices.ContainsFunc(set.Malicious, func(m Malicious) bool { return m.Version == "3.19.0" }) {
+		t.Errorf("signals %+v, OSV entries %+v; want nothing of zipp 3.19.0, which the set does not hold", set.Signals, set.Malicious)
+	}
+}
+
+func TestChosenSignalsNamesALookAlikeOfAPackageTheAnalysisRead(t *testing.T) {
+	st, project := pipSignalStore(t)
+	index := newFakeSignalIndex(t, map[string][]pipRel{"de-mo": oldRels("1.0", "2.0")})
+	r := pipSignalRun(t, st, project, index, noOSV(t), enteringPkg("de-mo", "2.0"))
+	held := enteringPkg("demo", "1.0")
+	out, err := r.chosenSignals(PipResult{Packages: []PipPackage{held}}, []PipPackage{held, enteringPkg("de-mo", "2.0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(out.Signals, func(s Signalled) bool { return s.Name == "de-mo" })
+	if i < 0 || !slices.ContainsFunc(out.Signals[i].Signals, func(s PackageSignal) bool {
+		return s.Kind == LookAlike && s.Facts.Like == "demo" && s.Source.Kind == "project"
+	}) {
+		t.Errorf("signals = %+v, want de-mo named a look-alike of demo, which the set holds", out.Signals)
+	}
+}
