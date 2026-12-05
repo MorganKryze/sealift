@@ -129,3 +129,89 @@ func TestWriteSelectionRefusesAnAnalysisThatDoesNotExistOrAKeyThatLeavesItsDirec
 		t.Errorf("a key with ..: err = %v, want ErrNotFound", err)
 	}
 }
+
+// The tools account can write every directory under projects/. A link at
+// any directory of a set's path, to another project or out of the data
+// volume, must carry no read, write, sweep or removal to its target.
+func TestSelectionsRefuseALinkInTheSetsPath(t *testing.T) {
+	const aid = "20261204T100000Z"
+	key := selectionKey('c')
+	full := filepath.Join("selections", aid, key)
+	for _, at := range []string{"selections", filepath.Join("selections", aid), full} {
+		for _, target := range []string{"outside the volume", "another project"} {
+			t.Run(at+" to "+target, func(t *testing.T) {
+				s := openTestStore(t)
+				committedAnalysis(t, s, aid)
+				linked := t.TempDir()
+				if target == "another project" {
+					linked = filepath.Join(s.Root(), "projects", "proj-2", "notes")
+				}
+				rest, err := filepath.Rel(at, full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				planted := filepath.Join(linked, rest)
+				record := []byte(`{"key":"` + key + `","state":"running"}`)
+				if err := os.MkdirAll(planted, dirMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(planted, "selection.json"), record, fileMode); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(s.Root(), "projects", "proj-1", at)
+				if err := os.MkdirAll(filepath.Dir(link), dirMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(linked, link); err != nil {
+					t.Fatal(err)
+				}
+
+				info := SelectionInfo{Key: key, Selection: map[string]string{"zipp": "3.19.2"}, State: SelectionResolved}
+				if err := s.WriteSelection("proj-1", aid, info); err == nil {
+					t.Error("WriteSelection through the link succeeded, want a refusal")
+				}
+				if err := s.WriteSelectionSet("proj-1", aid, key, []string{}); err == nil {
+					t.Error("WriteSelectionSet through the link succeeded, want a refusal")
+				}
+				if got, err := s.Selection("proj-1", aid, key); err == nil {
+					t.Errorf("Selection read %+v through the link, want a refusal", got)
+				}
+				if got, err := s.Selections("proj-1", aid); err == nil && len(got) != 0 {
+					t.Errorf("Selections listed %+v through the link, want none", got)
+				}
+				if n, err := s.MarkRunningInterrupted(); n != 0 || err != nil {
+					t.Errorf("the sweep changed %d files (err %v) through the link, want none", n, err)
+				}
+				_ = s.DeleteAnalysis("proj-1", aid)
+
+				got, err := os.ReadFile(filepath.Join(planted, "selection.json"))
+				if err != nil || string(got) != string(record) {
+					t.Errorf("the link's target holds %q (err %v), want %q untouched", got, err, record)
+				}
+				if _, err := os.Stat(filepath.Join(planted, "pip-set.json")); !os.IsNotExist(err) {
+					t.Errorf("a set was written through the link: stat err = %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A delete that removed the analysis and then failed on its sets leaves
+// them for the next delete to remove.
+func TestDeleteAnalysisRemovesTheSetsOfAnAnalysisAlreadyGone(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	if err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: selectionKey('a'), State: SelectionResolved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(s.Root(), "projects", "proj-1", "analyses", aid)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAnalysis("proj-1", aid); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteAnalysis of an analysis already gone: %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root(), "projects", "proj-1", "selections", aid)); !os.IsNotExist(err) {
+		t.Errorf("the gone analysis's sets: stat err = %v, want them removed", err)
+	}
+}

@@ -125,12 +125,21 @@ func (s *Store) AnalysisLog(projectID, id string) (*os.File, error) {
 }
 
 // DeleteAnalysis removes a committed analysis directory and the sets its
-// review's choices kept.
+// review's choices kept. The sets go first, so a delete that fails on them
+// keeps the analysis, and a retry removes the sets of one already gone.
 func (s *Store) DeleteAnalysis(projectID, id string) error {
-	if err := s.deleteJobDir(projectID, "analyses", id); err != nil {
+	if err := validID(projectID); err != nil {
 		return err
 	}
-	return s.deleteSelections(projectID, id)
+	if err := validID(id); err != nil {
+		return err
+	}
+	s.setsMu.Lock()
+	defer s.setsMu.Unlock()
+	if err := s.deleteSelections(projectID, id); err != nil {
+		return err
+	}
+	return s.deleteJobDir(projectID, "analyses", id)
 }
 
 // jobInfos lists every committed directory under projects/<projectID>/<kind>,
