@@ -856,6 +856,12 @@ describe("a review on the proposed versions", () => {
     expect(resolveSelection).not.toHaveBeenCalled()
   })
 
+  it("gives the current version its release age", () => {
+    const aged = { ...choosing, packages: choosing.packages.map((p) => (p.name === "jinja2" ? { ...p, wheel: { ...wheel("jinja2", "3.0.3"), uploadedAt: "2021-11-09T15:00:00Z" } } : p)) }
+    renderReview(aged)
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.0\.3, .*, 5 years, Current$/ })).toBeDefined()
+  })
+
   const ORJSON_REASON = { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" }
   const kept = (state: string, more: object = {}) => ({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state, started: "2026-12-05T10:00:00Z", ...more })
 
@@ -884,6 +890,49 @@ describe("a review on the proposed versions", () => {
     expect(within(jinja2).getByText("Does not resolve")).toBeDefined()
     expect(within(jinja2).getByText("Your choice")).toBeDefined()
     expect(within(screen.getByRole("row", { name: /^Django/ })).queryByText("Does not resolve")).toBeNull()
+  })
+
+  const pulling = {
+    ...proposal,
+    packages: [...written, pkg("asgiref", "3.8.1", { files: [] }), pkg("sqlparse", "0.5.0", { files: [] })],
+    proposed: { packages: [...proposedSet, pkg("asgiref", "3.8.1", { files: [], via: ["django"] }), pkg("sqlparse", "0.5.3", { files: [], via: ["django"] })] },
+  }
+
+  it("lists pulled-in packages changed first with via", () => {
+    renderReview(pulling)
+    const toggle = screen.getByRole("button", { name: /^3 packages pulled in/ })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    const list = screen.getByRole("table", { name: "Packages pulled in" })
+    const rows = within(list).getAllByRole("row").slice(1)
+    expect(rows.map((row) => row.querySelector("[data-pulled-name]")?.textContent)).toEqual(["charset-normalizer", "sqlparse", "asgiref"])
+    expect(rows[0].textContent).toMatch(/2\.0\.12\s*to\s*3\.4\.2/)
+    expect(within(rows[0]).getByText("via requests")).toBeDefined()
+    expect(within(rows[2]).getByText("via django")).toBeDefined()
+    expect(within(rows[2]).getByText("3.8.1")).toBeDefined()
+  })
+
+  it("asks no reason for a pulled-in package across its major", async () => {
+    renderReview(pulling, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    expect(within(screen.getByRole("region", { name: "Reasons" })).queryByText("charset-normalizer")).toBeNull()
+    expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].reasons?.map((r) => r.dependencies[0])).toEqual(["orjson"])
+  })
+
+  it("opens Jump from a version outside the major and sends its reason", async () => {
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, needs: [{ kind: "major-jump", dependencies: ["urllib3"], version: "2.5.0", from: "1.26.20", covered: false }] }))
+    renderReview(proposal, ORJSON_REASON)
+    fireEvent.click(screen.getByRole("button", { name: /^1 pin kept on its major/ }))
+    openVersions("urllib3")
+    fireEvent.click(screen.getByRole("button", { name: "Jump urllib3 to 2.5.0" }))
+    const dialog = screen.getByRole("dialog")
+    expect(within(dialog).getByRole("radio", { name: "Jump to 2.5.0" })).toHaveAttribute("aria-checked", "true")
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "urllib3 2 runs in our client tests since PR #301" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Record" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"], urllib3: ["2.5.0"] }))
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].reasons).toContainEqual({ kind: "major-jump", dependencies: ["urllib3"], text: "urllib3 2 runs in our client tests since PR #301" }))
   })
 
   it("leaves room for a version change of two calendar versions on one line", () => {

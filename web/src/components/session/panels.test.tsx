@@ -333,6 +333,48 @@ describe("the pip panels", () => {
     expect(onReplace).toHaveBeenCalled()
   })
 
+  it("opens Jump with Keep and Jump to and records a reason", () => {
+    const onRecord = vi.fn()
+    const onKeep = vi.fn()
+    const urllib3: PipPackage = {
+      name: "urllib3", version: "1.26.20", files: ["requirements.txt"], pinnedAt: [{ file: "requirements.txt", line: 7 }], wheel: wheel("urllib3", "1.26.20"),
+      cves: [{ id: "CVE-2025-50181", severity: "HIGH", fixedVersions: ["2.5.0"] }, { id: "CVE-2025-50182", severity: "MEDIUM", fixedVersions: ["2.5.0"] }],
+    }
+    render(<PipJumpPanel pkg={urllib3} reason="" choice={{ keep: "1.26.20", to: "2.5.0", age: "5 months", before: [0, 1, 1, 0, 0], after: [0, 0, 0, 0, 0], onKeep }} onRecord={onRecord} onReplace={() => {}} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByRole("heading", { name: "Major jump" })).toBeInTheDocument()
+    expect(within(dialog).getByText("1.26.20").closest("[data-version-change]")).toHaveTextContent(/1\.26\.20\s*to\s*2\.5\.0/)
+    expect(within(dialog).getByText("5 months")).toBeInTheDocument()
+    expect(within(dialog).getByText("Known CVEs").nextElementSibling).toHaveTextContent(/1 high\s*1 medium\s*to\s*0/)
+    expect(within(dialog).getByText("requirements.txt, line 7")).toBeInTheDocument()
+    expect(within(dialog).getByRole("radio", { name: "Jump to 2.5.0" })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByRole("button", { name: "Record" })).toHaveAttribute("aria-disabled", "true")
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "urllib3 2 runs in our client tests" } })
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledWith("urllib3 2 runs in our client tests")
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Keep 1.26.20" }))
+    expect(screen.queryByLabelText(/^Reason/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onKeep).toHaveBeenCalled()
+  })
+
+  it("shows the fixing version, the files in full and the target in Decide for a fix with no wheel", () => {
+    const FILE = "orjson-3.9.15-cp311-cp311-manylinux_2_34_x86_64.musllinux_1_2_x86_64.manylinux_2_17.whl"
+    const orjson: PipPackage = {
+      name: "orjson", version: "3.9.10", files: ["requirements.txt"], pinnedAt: [{ file: "requirements.txt", line: 6 }], wheel: wheel("orjson", "3.9.10"),
+      cves: [{ id: "CVE-2024-27454", severity: "MEDIUM", fixedVersions: ["3.9.15"], noWheelFix: { version: "3.9.15", publishes: "other-platforms", files: [FILE] } }],
+    }
+    const target = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
+    render(<PipDecidePanel pkg={orjson} kind="cve-without-fix" target={target} reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByText("Fix has no wheel for the target")).toBeInTheDocument()
+    expect(within(dialog).getByText("Fixed in").nextElementSibling).toHaveTextContent(/^3\.9\.15 and later; the index publishes wheels for other platforms only:/)
+    const file = within(dialog).getByText(FILE)
+    expect(file.className).not.toMatch(/truncate/)
+    expect(file.className).toMatch(/overflow-wrap:anywhere/)
+    expect(within(dialog).getByText("Target").nextElementSibling).toHaveTextContent("Python 3.11.2 · linux x86_64 · glibc 2.28")
+  })
+
   it("explains CVE and yanked in Decide and major jump in Jump", () => {
     const { unmount } = render(<PipDecidePanel pkg={{ ...requests, cves: ecdsa.cves }} kind="yanked" reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
     expect(within(panel()).getAllByRole("button", { name: "What a yanked release is" })).toHaveLength(1)

@@ -285,6 +285,28 @@ const review = (made, name) => async (page) => {
   if (made.reasons) await stored(page, made.reasons)
 }
 
+// A chosen set as internal/api answers it: the POST of the choices answers the kept record (202 while it
+// resolves), and the GET by its key reads the same record. The choice made is Jinja2 at 3.1.4.
+const CHOSEN = { certifi: "2024.7.4", django: "4.2.16", idna: "3.7", jinja2: "3.1.4", pillow: "10.3.0", requests: "2.32.4" }
+const UV_CAUSE = "Because jinja2==3.1.4 depends on markupsafe>=2.0 and you require markupsafe==1.1.1, we can conclude that your requirements are unsatisfiable."
+function keptSet(state) {
+  const made = proposal()
+  const record = { key: SHA(41), selection: CHOSEN, state, started: "2026-12-05T10:00:00Z" }
+  if (state === "failed") return { ...record, cause: UV_CAUSE, pins: ["jinja2"], ended: "2026-12-05T10:00:06Z" }
+  if (state !== "resolved") return record
+  const packages = made.proposed.packages.map((p) =>
+    p.name === "jinja2" ? { ...p, version: "3.1.4", wheel: wheel("jinja2", "3.1.4", "py3-none-any", 250), cves: [finding("CVE-2024-56201", "MEDIUM", ["3.1.5"]), finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] }
+    : p.name === "charset-normalizer" ? { ...p, version: "3.4.1", wheel: wheel("charset-normalizer", "3.4.1", MANYLINUX, 251) } : p,
+  )
+  return { ...record, ended: "2026-12-05T10:00:06Z", set: { packages } }
+}
+const choosing = (state) => async (page) => {
+  await review(proposal())(page)
+  const kept = keptSet(state)
+  await page.route((url) => url.pathname.startsWith(`/api/projects/${ID}/analyses/${AT}/selections`), (route) => route.fulfill({ status: route.request().method() === "POST" && state === "running" ? 202 : 200, json: kept }))
+}
+const PICK_JINJA2 = [{ role: "button", name: "Versions of Jinja2" }, { role: "radio", name: /^3\.1\.4,/ }]
+
 // The seeded instance's answer with review.yanked set to refuse.
 const refusing = (before) => async (page) => {
   await before(page)
@@ -380,7 +402,13 @@ export const states = [
   { path: PATH, name: "review on the proposed versions, every group open", before: review(proposal()), click: [button(/^1 pin kept on its major/), button(/^6 pins unchanged/)], ready: "requirements.txt:13" },
   { path: PATH, name: "review on the proposed versions, Pillow's versions open", before: review(proposal()), click: [button("Versions of Pillow")], ready: "Outside major 10" },
   { path: PATH, name: "review on the proposed versions, every version of requests", before: review(proposal()), click: [button("Versions of requests"), button("Show all 14 newer versions")], ready: "Key versions only" },
-  { path: PATH, name: "review on the proposed versions, a choice of Jinja2", before: review(proposal()), click: [button("Versions of Jinja2"), { role: "radio", name: /^3\.1\.4,/ }], ready: "Your choice" },
+  { path: PATH, name: "review on the proposed versions, a choice of Jinja2", before: choosing("resolved"), click: PICK_JINJA2, ready: "Your choice" },
+  { path: PATH, name: "review on the proposed versions, checking a choice", before: choosing("running"), click: PICK_JINJA2, ready: "Checking the set with your choices" },
+  { path: PATH, name: "review on the proposed versions, a choice resolved", before: choosing("resolved"), click: [...PICK_JINJA2, button(/packages pulled in/)], ready: "3.4.1" },
+  { path: PATH, name: "review on the proposed versions, a choice that does not resolve", before: choosing("failed"), click: PICK_JINJA2, ready: `The set with your choices does not resolve: ${UV_CAUSE}` },
+  { path: PATH, name: "review on the proposed versions, the packages pulled in", before: review(proposal()), click: [button(/packages pulled in/)], ready: "Show all 23 packages" },
+  { path: PATH, name: "review on the proposed versions, Jump for urllib3", before: choosing("running"), click: [button(/^1 pin kept on its major/), button("Versions of urllib3"), button("Jump urllib3 to 2.5.0")], ready: "Write a reason to record." },
+  { path: PATH, name: "review on the proposed versions, Decide on a fix with no wheel", before: review(proposal()), click: [button("Decide orjson")], ready: ORJSON_FIX.files[0] },
   { path: PATH, name: "review on the proposed versions, 150 pins", before: review(rankedWorst(), LONG_NAME), click: [button(/^15 pins kept on their major/), button("Show all 38 pins")], ready: "Opens once ecdsa and mlflow have a reason." },
   { path: PATH, name: "review on the proposed versions, 150 pins unchanged", before: review(rankedWorst(), LONG_NAME), click: [button(/^95 pins unchanged/), button("Show all 95 pins")], ready: "stable-pin-094" },
 ]

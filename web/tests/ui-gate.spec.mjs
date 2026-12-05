@@ -603,6 +603,8 @@ async function inspect(page, { where, capture, url, width, theme, prepare, ready
   }
   if (CAPTURES) {
     mkdirSync(CAPTURES, { recursive: true })
+    // A full-page capture keeps the sticky header where the page was scrolled, over the content there.
+    await page.evaluate(() => window.scrollTo(0, 0))
     await page.screenshot({ path: join(CAPTURES, `${capture}-${width}-${theme}.png`), fullPage: true, animations: "disabled" })
   }
   failures.push(...(await extra?.(page) ?? []))
