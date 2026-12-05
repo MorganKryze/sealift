@@ -45,10 +45,14 @@ type Progress struct {
 	// Signed receives, once the signature verifies and the manifest parses,
 	// the review the manifest carries as the import reads it, or the
 	// problem that kept it out; nil and "" when it carries none.
-	Signed  func(review *archive.Review, problem string)
-	Listed  func(rep Report)      // the manifest is read: the report so far, every package pending, no outcome
-	Checked func()                // the archive passed its checks
-	Ended   func(i int, r Result) // package i has ended
+	Signed func(review *archive.Review, problem string)
+	// Requirements receives, right after Signed, the requirements files a
+	// pip manifest signs as the import reads them, or the problem that kept
+	// the list out; nil and "" when it carries none.
+	Requirements func(files []archive.RequirementsFile, problem string)
+	Listed       func(rep Report)      // the manifest is read: the report so far, every package pending, no outcome
+	Checked      func()                // the archive passed its checks
+	Ended        func(i int, r Result) // package i has ended
 	// Cancelled closes when the attempt's user cancels it. The checks stop at
 	// once and the publishing before its next package: the package in flight
 	// finishes its upload and its read back, so its result says what Nexus
@@ -422,6 +426,9 @@ func runPip(ctx, publishing context.Context, a Attempt, newPublisher func(Settin
 	rep.Crossing = crossingOf(m.CreatedAt, len(m.Packages), m.Review)
 	if a.Progress.Signed != nil {
 		a.Progress.Signed(m.Review, m.ReviewProblem)
+	}
+	if a.Progress.Requirements != nil {
+		a.Progress.Requirements(m.Requirements, m.RequirementsProblem)
 	}
 
 	listed := make([]Result, len(m.Packages))

@@ -249,6 +249,13 @@ func (q *Queue) process(c *current) {
 				logf("could not keep the signed review; the archive stays for a retry", err)
 			}
 		},
+		// The files are kept beside the review; a list that does not keep
+		// leaves the archive to import as before.
+		Requirements: func(files []archive.RequirementsFile, problem string) {
+			if err := q.s.KeepRequirements(it.user, it.id, files, problem); err != nil {
+				logf("could not keep the signed requirements files", err)
+			}
+		},
 		Listed: func(rep importer.Report) {
 			if err := q.s.Listed(it.user, it.id, n, rep); err != nil {
 				logf("could not store the package list", err)
