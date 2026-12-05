@@ -1,8 +1,10 @@
-// The Signals band on an npm update's Review, and Decide on its packages. `seed` writes each project as the store
-// writes it: ranking.json with `signals`, `malicious`, `signalsChecked`, `pinOffers` and `pins`, pins.json for an
+// The Signals band on an npm update's, an add's and a pip crossing's Review, and Decide on their packages. `seed`
+// writes each npm project as the store writes it: ranking.json with `signals`, `malicious`, `signalsChecked`, `pinOffers` and `pins`, pins.json for an
 // analysis that pinned, and each candidate's pnpm-lock.yaml, from which the server's
 // review-check reads what the selection ships. The server answers every route, review-check included; a reason
-// sits in sessionStorage, as the Review keeps it. Package names are public; accounts, dates and scripts are made up.
+// sits in sessionStorage, as the Review keeps it. An add keeps add.json and ranking.json with `add`. The gate's
+// server has no pip index, so the pip project and its check are answered by page.route, its pipResult as
+// pip-result.json holds it with `signals`. Package names are public; accounts, dates and scripts are made up.
 
 import { createHash } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -118,6 +120,87 @@ const PINS = [{ name: "tar-fs", from: "2.1.4", to: "2.1.1", path: ["puppeteer", 
 const PINNED_DEPS = UPDATE_DEPS.map((d) => (d.brings ? { ...d, brings: ["@puppeteer/browsers@2.10.5", "tar-fs@2.1.1"] } : d))
 const PINNED_SIGNALS = UPDATE_SIGNALS.filter((s) => s.name !== "tar-fs")
 
+const button = (name) => ({ role: "button", name })
+const reasoned = (entries) => (page) => page.addInitScript(([key, value]) => sessionStorage.setItem(key, JSON.stringify(value)), [`sealift:reasons:${ANALYSIS}`, entries])
+const reasonOf = (keys, text) => [`signal:${keys.join(",")}`, text]
+
+/**
+ * An npm add: each package `adds` names joins the project at its version, its candidate lockfile holding itself
+ * and the hidden packages it brings, as add.json and ranking.json with `add` keep it.
+ */
+function npmAdd(root, id, adds, signals) {
+  const write = writer(root, id)
+  const manifest = JSON.stringify({ name: id, dependencies: { react: "19.2.0" } }, null, 2)
+  write("package.json", manifest)
+  write("project.json", { id, name: id, target: NPM_TARGET, createdAt: CREATED, manifestSha256: sha(manifest) })
+  const analysis = (path, content) => write(`analyses/${ANALYSIS}/${path}`, content)
+  const added = (name, version, via) => ({ name, version, ...(via ? { via } : {}), published: "2026-11-29T09:00:00Z", publisher: { state: "named", name: "made-up-maintainer" }, cves: [] })
+  const result = {
+    target: NPM_TARGET,
+    before: ZERO,
+    after: ZERO,
+    dependencies: adds.map((a) => ({ name: a.name, current: "", vector: ZERO, cves: [], candidates: [{ version: a.version, vector: ZERO, cves: [], signals: [], key: true, resolved: true, published: "2026-11-29T09:00:00Z", leavesLine: false }] })),
+    warnings: [],
+    add: { unchanged: 120, peers: [], packages: adds.flatMap((a) => [added(a.name, a.version), ...(a.brings ?? []).map((key) => added(key.slice(0, key.lastIndexOf("@")), key.slice(key.lastIndexOf("@") + 1), a.name))]) },
+    signals,
+    signalsChecked: CHECKED,
+  }
+  analysis("status.json", { state: "done", pnpmVersion: "10.34.5", trivyVersion: "0.76.2", trivyDbDate: DATABASE })
+  analysis("add.json", { alone: false, packages: adds.map(({ name, version }) => ({ name, version })) })
+  analysis("ranking.json", JSON.stringify(result, null, 2))
+  for (const a of adds) analysis(`candidates/${a.name}@${a.version}/pnpm-lock.yaml`, lockfile([`${a.name}@${a.version}`, ...(a.brings ?? [])]))
+}
+
+// An add of three packages: date-fns by a new account, @react-pdf/renderer whose two hidden packages share one,
+// and papaparse with no signal.
+const ADDS = [
+  { name: "date-fns", version: "4.1.1" },
+  { name: "@react-pdf/renderer", version: "4.3.1", brings: ["@react-pdf/layout@4.4.1", "@react-pdf/pdfkit@4.0.4"] },
+  { name: "papaparse", version: "5.5.3" },
+]
+const ADD_SIGNALS = [
+  signalled("date-fns", "4.1.1", [publisher("datefns-release", [run("0.1.0", "4.1.0", 120, "2014-10-01", "2024-09-17", "kossnocorp")])], { direct: true, dates: days(120, "2024-09-17", 30) }),
+  ...["@react-pdf/layout@4.4.1", "@react-pdf/pdfkit@4.0.4"].map((key) => {
+    const at = key.lastIndexOf("@")
+    return signalled(key.slice(0, at), key.slice(at + 1), [publisher("reactpdf-bot", [run("1.0.0", "4.0.0", 60, "2018-01-01", "2025-06-01", "diegomura")])], { path: ["@react-pdf/renderer"] })
+  }),
+]
+const ADD_PATH = `/crossings/signals-add?analysis=${ANALYSIS}`
+const ADD_REASONS = Object.fromEntries([
+  reasonOf(["date-fns@4.1.1"], "date-fns moved its releases to a release account on 17 Nov."),
+  reasonOf(["@react-pdf/layout@4.4.1", "@react-pdf/pdfkit@4.0.4"], "The maintainer named reactpdf-bot in the 4.3.1 release notes."),
+])
+
+// A pip crossing whose tree takes attrs from a new account and certifi with a new install hook.
+const PIP_ID = "signals-pip"
+const PIP_TARGET = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
+const PYPI = { kind: "registry", host: "pypi.org" }
+const wheel = (name, version, i) => ({ file: `${name}-${version}-py3-none-any.whl`, url: `https://files.pythonhosted.org/packages/${name}-${version}.whl`, sha256: String(i).repeat(64).slice(0, 64), size: 48_000 + i, uploadedAt: "2026-11-29T09:00:00Z" })
+const PIP_PACKAGES = ["attrs", "certifi", "httpx", "idna", "sniffio"].map((name, i) => ({ name, version: `24.${i}.0`, files: ["requirements.txt"], pinnedAt: [{ file: "requirements.txt", line: i + 1 }], wheel: wheel(name, `24.${i}.0`, i + 1), cves: [] }))
+const PIP_SIGNALS = [
+  signalled("attrs", "24.0.0", [{ ...publisher("attrs-release", [run("1.0.0", "23.2.0", 60, "2015-01-28", "2023-12-31", "hynek")]), source: PYPI }], { direct: true, dates: days(60, "2023-12-31", 50) }),
+  signalled("certifi", "24.1.0", [{ kind: "provenance-gone", seen: SEEN, source: PYPI, facts: { attested: false, before: { version: "24.0.9", published: "2026-08-30T10:00:00Z", repository: "github.com/certifi/python-certifi", workflow: ".github/workflows/release.yml", ref: "refs/tags/24.0.9" } } }], { direct: true }),
+]
+const pipAnalysis = { id: ANALYSIS, projectId: PIP_ID, state: "done", createdAt: CREATED, uvVersion: "0.13.7", trivyVersion: "0.76.2", trivyDbDate: DATABASE, pipResult: { target: PIP_TARGET, files: ["requirements.txt"], packages: PIP_PACKAGES, blocking: [], warnings: [], signals: PIP_SIGNALS, signalsChecked: { ...CHECKED, registry: "pypi.org", lists: ["pip 2026-11-28 sha256:" + "b".repeat(64)] } } }
+const pipProject = { id: PIP_ID, name: PIP_ID, ecosystem: "pip", pipTarget: PIP_TARGET, createdAt: CREATED, analyses: [pipAnalysis], exports: [] }
+// The project, and the review-check as the export answers it: one need per signalled package, covered once a
+// reason names it.
+const pipCrossing = async (page) => {
+  await page.route((url) => url.pathname === `/api/projects/${PIP_ID}`, (route) => (route.request().method() === "GET" ? route.fulfill({ json: pipProject }) : route.fallback()))
+  await page.route((url) => url.pathname === `/api/projects/${PIP_ID}/analyses/${ANALYSIS}/review-check`, (route) => {
+    const reasons = route.request().postDataJSON().reasons ?? []
+    const needs = PIP_SIGNALS.map((s) => {
+      const dependencies = [`${s.name}@${s.version}`]
+      return { kind: "signal", dependencies, version: s.version, covered: reasons.some((r) => r.kind === "signal" && r.dependencies.join() === dependencies.join()) }
+    })
+    return route.fulfill({ json: { ready: needs.every((n) => n.covered), needs, refusals: [], reasonProblems: [] } })
+  })
+}
+const PIP_REASONS = Object.fromEntries(PIP_SIGNALS.map((s) => reasonOf([`${s.name}@${s.version}`], "Checked against the project's release notes.")))
+const both = (...steps) => async (page) => {
+  for (const step of steps) await step(page)
+}
+
 export function seed(root) {
   npmUpdate(root, "signals-band", UPDATE_DEPS, UPDATE_SIGNALS)
   npmUpdate(root, "signals-refused", UPDATE_DEPS, UPDATE_SIGNALS, MALICIOUS)
@@ -125,11 +208,9 @@ export function seed(root) {
   npmUpdate(root, "signals-pinned", PINNED_DEPS, PINNED_SIGNALS, undefined, { pins: PINS })
 
   npmUpdate(root, "signals-worst", WORST_DEPS, WORST_SIGNALS)
+  npmAdd(root, "signals-add", ADDS, ADD_SIGNALS)
 }
 
-const button = (name) => ({ role: "button", name })
-const reasoned = (entries) => (page) => page.addInitScript(([key, value]) => sessionStorage.setItem(key, JSON.stringify(value)), [`sealift:reasons:${ANALYSIS}`, entries])
-const reasonOf = (keys, text) => [`signal:${keys.join(",")}`, text]
 const ALL_REASONS = Object.fromEntries(UPDATE_SIGNALS.map((s) => reasonOf([`${s.name}@${s.version}`], "Read the release notes and the diff of this version.")))
 const PINNED_REASONS = Object.fromEntries(PINNED_SIGNALS.map((s) => reasonOf([`${s.name}@${s.version}`], "Read the release notes and the diff of this version.")))
 const LONG_REASON = `${"The platform team checked the new release account against the vendor's security page and the signed tag. ".repeat(3).slice(0, 299)}.`
@@ -180,4 +261,11 @@ export const states = [
   { path: "/crossings/signals-pinned", name: "the pinned analysis's Review, ready to seal", before: reasoned(PINNED_REASONS), ready: "1 pinned hidden dependency" },
   { path: "/crossings/signals-worst", name: "the Signals band, the worst case", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk")], ready: "@aws-sdk/client-014", measure: pathLinesUp },
   { path: "/crossings/signals-worst", name: "the worst case, every name of the group", widths: WIDTHS, before: reasoned(WORST_REASONS), click: [button("Packages of @aws-sdk"), button("Show all 142 packages")], ready: "@aws-sdk/client-141" },
+  { path: ADD_PATH, name: "an add's Signals band, a reason missing", ready: "3 signals in 3 of 5 packages" },
+  { path: ADD_PATH, name: "an add's Signals band, the group open", click: [button("Packages of @react-pdf")], ready: "@react-pdf/pdfkit" },
+  { path: ADD_PATH, name: "an add's Signals band, ready to seal", before: reasoned(ADD_REASONS), ready: "Ready to seal" },
+  { path: ADD_PATH, name: "Decide on an add's package", click: [button("Decide date-fns")], ready: "Back to Check" },
+  { path: `/crossings/${PIP_ID}`, name: "a pip Review's Signals band, a reason missing", before: pipCrossing, ready: "2 signals in 2 of 5 packages" },
+  { path: `/crossings/${PIP_ID}`, name: "a pip Review's Signals band, ready to seal", before: both(pipCrossing, reasoned(PIP_REASONS)), ready: "Ready to seal" },
+  { path: `/crossings/${PIP_ID}`, name: "Decide on a pip package", before: pipCrossing, click: [button("Decide attrs")], ready: "attrs-release" },
 ]
