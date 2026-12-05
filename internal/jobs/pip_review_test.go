@@ -600,6 +600,32 @@ func TestCheckPipReasonsRefusesAnAnalysisThatDroppedSignalledPackages(t *testing
 	}
 }
 
+func TestCheckPipReasonsAddsTheSignalledPackagesEachReadDropped(t *testing.T) {
+	read := func(count int) *SignalsChecked {
+		return &SignalsChecked{Day: "2026-12-03", Registry: "pypi.org", OSV: "api.osv.dev", Count: count}
+	}
+	for _, tc := range []struct {
+		name             string
+		analysis, chosen *SignalsChecked
+		want             string
+	}{
+		{"the analysis's read dropped one", read(1), nil, "kept 1 of 2"},
+		{"the chosen set's read dropped one", read(0), read(1), "kept 1 of 2"},
+		{"both reads dropped some", read(2), read(3), "kept 1 of 6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pipReviewResult()
+			r.Signals = []Signalled{signalledAt("idna", "3.10", "", NewPackage)}
+			r.SignalsChecked, r.chosenChecked = tc.analysis, tc.chosen
+			reasons := append(pipReviewReasons(), signalReason("A new release we read.", "idna@3.10"))
+			want := []string{"the analysis " + tc.want + " signalled packages, and no reason can cover the rest: split the project and analyse each part"}
+			if c := pipCheckOf(r, reasons); !slices.Equal(c.Refusals, want) || c.Ready() {
+				t.Errorf("refusals = %q, want %q", c.Refusals, want)
+			}
+		})
+	}
+}
+
 func TestPipReviewOfSignsASignalledPin(t *testing.T) {
 	r := pipReviewResult()
 	r.Signals = []Signalled{signalledAt("IDNA", "3.10", "", NewPackage)}
