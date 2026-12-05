@@ -1961,14 +1961,15 @@ func TestPipImportKeepsTheRequirementsFilesItsManifestSigns(t *testing.T) {
 	}
 }
 
-func TestPipImportThatCannotKeepItsRequirementsFilesStillImports(t *testing.T) {
+func TestPipImportThatCannotKeepItsRequirementsFilesImportsAndKeepsTheArchiveForARetry(t *testing.T) {
 	n := importtest.NewPyPINexus(t, pipRepo)
 	r := newImportRig(t, rigOptions{settings: onPyPI(n, true), hold: true})
 	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(pipRequirementsFiles()...), pipWheels(t)...)
 	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
 	waitEntered(t, r)
 	// A file where the kept files' directory goes makes their keep fail.
-	if err := os.WriteFile(filepath.Join(r.data, "alice", id, "requirements"), nil, 0o600); err != nil {
+	blocked := filepath.Join(r.data, "alice", id, "requirements")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	close(r.release)
@@ -1983,5 +1984,21 @@ func TestPipImportThatCannotKeepItsRequirementsFilesStillImports(t *testing.T) {
 	}
 	if !strings.Contains(r.logs.String(), "could not keep the signed requirements files") {
 		t.Errorf("the log does not say the files were not kept: %s", r.logs)
+	}
+	want := &imports.Removal{Reason: "could not store the signed requirements files; nothing was removed, see the service log"}
+	if d := r.deletes(); len(d) != 0 || done.ArchiveRemoved() || !reflect.DeepEqual(done.Attempts[0].Removal, want) {
+		t.Fatalf("deletes %v, removal %+v; want the archive kept with %+v", d, done.Attempts[0].Removal, want)
+	}
+
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	importOf(t, r.retry("t", id), http.StatusAccepted)
+	again := waitEnded(t, r.store, id)
+	if again.Outcome() != importer.OutcomeComplete || !again.ArchiveRemoved() {
+		t.Fatalf("retry: outcome %q, archive removed %v; want complete and removed", again.Outcome(), again.ArchiveRemoved())
+	}
+	if kept, problem, err := r.store.Requirements("alice", id); err != nil || problem != "" || len(kept) != 2 {
+		t.Errorf("after the retry kept %+v, problem %q, err %v; want both files", kept, problem, err)
 	}
 }
