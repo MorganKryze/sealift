@@ -472,6 +472,7 @@ func PipReviewOf(r PipResult, reasons []Reason) archive.Review {
 	}
 	review.Missing = missingOf(r.Without, normalized)
 	review.SignalsChecked = signedCheck(r.SignalsChecked)
+	review.ChosenChecked = signedCheck(r.chosenChecked)
 	review.Signals = sc.signed(r.Signals, reasons)
 	return review
 }

@@ -2828,3 +2828,36 @@ func TestResolveSelectionCauseNamesNoIndexCredentials(t *testing.T) {
 		t.Errorf("refusals = %v, want the failed set named without the index's credentials", check.Refusals)
 	}
 }
+
+func TestPipReviewSignsTheChosenSetsOwnReadBesideTheAnalysiss(t *testing.T) {
+	f := newSelectionFixture(t)
+	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	f.rewriteSet(t, key, func(set *PipSelectionSet) {
+		if set.ChosenChecked == nil {
+			t.Fatal("the kept set records no read of zipp 3.19.2, which only it holds")
+		}
+		set.ChosenChecked.Day = "2027-01-09"
+		set.ChosenChecked.OSV = "osv.example:8443"
+		set.ChosenChecked.Lists = []string{"2027-01-08 sha256:bb", "2027-01-08 sha256:aa"}
+	})
+	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"zipp": {"3.19.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := PipReviewOf(r, nil)
+	if want := signedCheck(f.result.SignalsChecked); !reflect.DeepEqual(review.SignalsChecked, want) {
+		t.Errorf("signalsChecked = %+v, want the analysis's read %+v", review.SignalsChecked, want)
+	}
+	c := review.ChosenChecked
+	if c == nil || c.Day != "2027-01-09" || c.OSV != "osv.example:8443" ||
+		!slices.Equal(c.Lists, []string{"2027-01-08 sha256:aa", "2027-01-08 sha256:bb"}) {
+		t.Errorf("chosenChecked = %+v, want the set's own read, lists sorted", c)
+	}
+}
+
+func TestPipReviewSignsNoChosenReadWithoutAKeptSet(t *testing.T) {
+	f := newSelectionFixture(t)
+	if review := PipReviewOf(f.result, nil); review.ChosenChecked != nil {
+		t.Errorf("chosenChecked = %+v, want none", review.ChosenChecked)
+	}
+}
