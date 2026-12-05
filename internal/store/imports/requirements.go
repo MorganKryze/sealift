@@ -114,13 +114,19 @@ func (s *Store) Requirement(user, id, name string) (*os.File, error) {
 	if !slices.ContainsFunc(kept.Files, func(e RequirementsEntry) bool { return e.Name == name }) {
 		return nil, ErrNotFound
 	}
-	path := filepath.Join(s.dir(user, id), requirementsDir, name)
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("imports: a kept requirements file is missing or not a file")
-	}
-	f, err := os.Open(path)
+	// The root keeps the read inside the import's directory, links included.
+	root, err := os.OpenRoot(s.dir(user, id))
 	if err != nil {
 		return nil, fmt.Errorf("imports: %w", err)
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Join(requirementsDir, name))
+	if err != nil {
+		return nil, fmt.Errorf("imports: a kept requirements file is missing: %w", err)
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("imports: a kept requirements file is not a file")
 	}
 	return f, nil
 }

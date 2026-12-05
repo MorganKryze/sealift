@@ -201,3 +201,27 @@ func runningImportFor(t *testing.T, s *Store, user string) Import {
 	}
 	return imp
 }
+
+func TestRequirementReadsNothingThroughALinkOutOfTheImport(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.KeepRequirements("alice", imp.ID, []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "requirements.txt"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "alice", imp.ID, requirementsDir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := s.Requirement("alice", imp.ID, "requirements.txt"); err == nil {
+		f.Close()
+		t.Fatal("Requirement followed a link out of the import's directory")
+	}
+}
