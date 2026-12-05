@@ -2029,15 +2029,15 @@ func TestPipImportThatCannotKeepItsRequirementsFilesImportsAndKeepsTheArchiveFor
 	}
 }
 
-func TestGetImportShowsThePageWithoutADamagedRequirementsIndex(t *testing.T) {
+func TestGetImportMarksTheFilesUnreadWhenTheirIndexIsDamaged(t *testing.T) {
 	r := newImportRig(t, rigOptions{})
 	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", "requests==2.32.3\n")}, "")
 	if err := os.WriteFile(filepath.Join(r.data, "alice", imp.ID, "requirements.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
-	if got.Id != imp.ID || got.Requirements != nil {
-		t.Errorf("id %q, requirements %+v; want the import without its requirements files", got.Id, got.Requirements)
+	if got.Id != imp.ID || got.Requirements == nil || len(got.Requirements.Files) != 0 || got.Requirements.Problem == nil || *got.Requirements.Problem != requirementsUnread {
+		t.Errorf("id %q, requirements %+v; want no file and the block marked unread", got.Id, got.Requirements)
 	}
 	if logs := r.logs.String(); !strings.Contains(logs, "could not read the kept requirements files") || !strings.Contains(logs, imp.ID) {
 		t.Errorf("the log does not name the damaged index: %s", logs)

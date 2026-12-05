@@ -195,6 +195,10 @@ func (h *Handlers) ListImports(ctx context.Context, _ ListImportsRequestObject) 
 	return ListImports200JSONResponse(out), nil
 }
 
+// requirementsUnread is the problem an import's page shows when the index
+// of its kept requirements files does not read.
+const requirementsUnread = "requirements.json does not read"
+
 // GetImport reads one of the user's imports. Another user's id is a missing one.
 func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (GetImportResponseObject, error) {
 	// The store checks the id's shape before it joins any path.
@@ -210,11 +214,11 @@ func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (G
 		return nil, err
 	}
 	// Only this answer, to the import's own user, names the kept files.
-	// The page shows the import without them when their index does not read.
+	// The page marks the files unread when their index does not read.
 	files, problem, err := h.store.Requirements(imp.User, imp.ID)
 	if err != nil {
 		h.log.Warn("could not read the kept requirements files", "user", imp.User, "id", imp.ID, "error", cleanText(err.Error()))
-		files, problem = nil, ""
+		files, problem = nil, requirementsUnread
 	}
 	if len(files) > 0 || problem != "" {
 		kept := &ImportRequirements{Files: make([]ImportRequirementsFile, len(files))}
