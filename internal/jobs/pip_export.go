@@ -939,6 +939,7 @@ func (e *PipExport) writeRequirements(status analysisStatus) ([]archive.Requirem
 	if err != nil {
 		return nil, fmt.Errorf("jobs: rewrite the requirements files: %w", err)
 	}
+	constraints := pip.ConstraintFiles(files)
 	info := store.RequirementsInfo{Files: []store.RequirementsChange{}, Unchanged: len(files) - len(rewritten), ReadAt: status.CreatedAt}
 	signed := make([]archive.RequirementsFile, 0, len(rewritten))
 	dir := filepath.Join(e.Dir, "requirements")
@@ -947,7 +948,7 @@ func (e *PipExport) writeRequirements(status analysisStatus) ([]archive.Requirem
 	}
 	for _, r := range rewritten {
 		sum := sha256.Sum256(r.Text)
-		change := store.RequirementsChange{Name: r.Name, SHA256: hex.EncodeToString(sum[:]), Pins: []store.RequirementsPin{}}
+		change := store.RequirementsChange{Name: r.Name, SHA256: hex.EncodeToString(sum[:]), Pins: []store.RequirementsPin{}, Constraints: constraints[r.Name]}
 		for _, c := range r.Changes {
 			change.Pins = append(change.Pins, store.RequirementsPin{
 				Name: c.Name, Line: c.Line, From: c.From, To: c.To, Major: !pip.SameLine(c.From, c.To),

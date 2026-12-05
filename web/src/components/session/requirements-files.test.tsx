@@ -96,6 +96,13 @@ describe("RequirementsFiles", () => {
     expect([...lines.querySelectorAll("li")].map((li) => li.textContent)).toEqual([`12requests==2.32.3 \\`, `13    --hash=sha256:${HASH_A} \\`, `14    --hash=sha256:${HASH_B}`])
   })
 
+  it("counts a constraints file's changes as constraints", () => {
+    renderFiles(info([file("requirements.txt", [pin("Django", 7, "4.2.11", "4.2.16")]), { ...file("constraints.txt", [pin("certifi", 2, "2024.2.2", "2024.8.30"), pin("idna", 3, "3.6", "3.7")]), constraints: true }]))
+    expect(fileToggle("constraints.txt")).toHaveTextContent(/constraints\.txt\s*2 constraints changed/)
+    expect(fileToggle("requirements.txt")).toHaveTextContent(/requirements\.txt\s*1 pin changed/)
+    expect(within(block()).getByText(/as read at Analyse/).closest("p")).toHaveTextContent(/^3 pins changed in 2 files/)
+  })
+
   it("shows 10 changed pins then Show all", () => {
     renderFiles(info([file("requirements.txt", many(12))]))
     expect(pinRows("requirements.txt")).toHaveLength(10)

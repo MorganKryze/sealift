@@ -3018,6 +3018,24 @@ func TestPipExportSignsTheChangedRequirementsFilesInTheManifest(t *testing.T) {
 	}
 }
 
+func TestPipExportMarksAConstraintsFileItRewrote(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setAnalysisCopy(t, e, "requirements.txt", "-c constraints.txt\nattrs==23.1.0\n")
+	setAnalysisCopy(t, e, "constraints.txt", "zipp==3.19.0\n")
+	_, info := sealedRequirements(t, e)
+	marks := map[string]bool{}
+	for _, file := range info.Files {
+		marks[file.Name] = file.Constraints
+	}
+	if want := map[string]bool{"constraints.txt": true, "requirements.txt": false}; !reflect.DeepEqual(marks, want) {
+		t.Errorf("constraints marks = %v, want %v", marks, want)
+	}
+}
+
 func TestPipExportLeavesUnchangedRequirementsFilesOut(t *testing.T) {
 	f := newSelectionFixture(t)
 	e, err := f.chosenExport(t, theProposal)

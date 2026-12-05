@@ -1622,9 +1622,11 @@ type ReasonNeed struct {
 
 // RequirementsChange One rewritten file and its moved pins, in line order
 type RequirementsChange struct {
-	Name   string            `json:"name"`
-	Pins   []RequirementsPin `json:"pins"`
-	Sha256 string            `json:"sha256"`
+	// Constraints True for a file reached through -c, whose pins are constraints. Absent otherwise, and from an export written before this release.
+	Constraints *bool             `json:"constraints,omitempty"`
+	Name        string            `json:"name"`
+	Pins        []RequirementsPin `json:"pins"`
+	Sha256      string            `json:"sha256"`
 }
 
 // RequirementsPin One moved pin of a rewritten file

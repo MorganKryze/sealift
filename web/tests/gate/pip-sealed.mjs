@@ -196,7 +196,8 @@ function moved(name, line, from, to, { hashes, major = false, files = 2 } = {}) 
   const after = hashes === "dropped" ? [`${name}==${to}`] : lines(to, line * 3 + 1)
   return { name, line, from, to, ...(major ? { major } : {}), ...(hashes ? { hashes } : {}), before: lines(from, line), after }
 }
-const changed = (name, pins) => ({ name, sha256: HEX(name.length), pins })
+// A file reached through -c counts constraints, as the export marks it.
+const changed = (name, pins) => ({ name, sha256: HEX(name.length), pins, ...(name === "constraints.txt" ? { constraints: true } : {}) })
 const requirementsInfo = (files, more = {}) => ({ files, unchanged: 0, inArchive: true, readAt: CREATED, ...more })
 
 // Frame 05's files: every hashed pin rewritten from the index's listing.

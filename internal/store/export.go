@@ -56,6 +56,9 @@ type RequirementsChange struct {
 	Name   string            `json:"name"`
 	SHA256 string            `json:"sha256"`
 	Pins   []RequirementsPin `json:"pins"`
+	// Constraints marks a file reached through -c, whose pins are
+	// constraints.
+	Constraints bool `json:"constraints,omitempty"`
 }
 
 // RequirementsPin is one moved pin of a rewritten file: its spelling, its

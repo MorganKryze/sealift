@@ -176,7 +176,7 @@ function FileItem({ file, href, open, onToggle, shown, whole, onWhole, written, 
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={onToggle} className="flex min-h-12 w-full items-center gap-3 px-4 py-2 text-left [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
         <FilePenLine aria-hidden="true" className="size-4 flex-none text-muted" />
         <span className="min-w-0 flex-1 text-[13px] text-muted [overflow-wrap:anywhere]">
-          <span className="font-mono text-ink">{file.name}</span> {figure(count)} {plural(count, "pin", "pins")} changed
+          <span className="font-mono text-ink">{file.name}</span> {figure(count)} {file.constraints ? plural(count, "constraint", "constraints") : plural(count, "pin", "pins")} changed
         </span>
         {off > 0 ? <HashChip tone="warn">dropped</HashChip> : rewritten(file) ? <HashChip tone="ok">rewritten</HashChip> : null}
         {/* Room for the download link, which sits over the row beside the chevron. */}

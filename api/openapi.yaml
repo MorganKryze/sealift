@@ -3433,6 +3433,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RequirementsPin"
+        constraints:
+          type: boolean
+          description: >-
+            True for a file reached through -c, whose pins are constraints.
+            Absent otherwise, and from an export written before this release.
       required:
         - name
         - sha256
