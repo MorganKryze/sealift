@@ -55,6 +55,9 @@ func postSelection(t *testing.T, srv *httptest.Server, projectID, analysisID, bo
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= http.StatusBadRequest {
+		t.Logf("POST selections answered %d: %s", resp.StatusCode, data)
+	}
 	return resp.StatusCode, data
 }
 
@@ -65,8 +68,13 @@ func getSelection(t *testing.T, srv *httptest.Server, projectID, analysisID, key
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	// A failed test then shows the problem body, the cause of a 500.
+	if resp.StatusCode != http.StatusOK {
+		t.Logf("GET selection answered %d: %s", resp.StatusCode, data)
+	}
 	var out PipSelection
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.Unmarshal(data, &out)
 	return resp.StatusCode, out
 }
 
