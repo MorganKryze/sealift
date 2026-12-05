@@ -23,8 +23,8 @@ export function counted(row: AuditRow): boolean {
   return row.outcome === "complete" && total > 0 && inNexus === total && row.review.figures?.cvesAfter !== undefined
 }
 
-/** How many CVEs, jumped packages, yanked releases, peer conflicts or dependencies not carried a carried item stands for. */
-const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : 1)
+/** How many CVEs, jumped packages, signals, yanked releases, peer conflicts, pins or dependencies not carried a carried item stands for. */
+const weight = (item: Carried) => (item.kind === "cve" ? item.ids?.length || 1 : item.kind === "jump" ? item.moves || 1 : item.kind === "signal" ? item.signals || 1 : 1)
 
 function carriedParts(items: Carried[]): string[] {
   const of = (kind: Carried["kind"]) => sum(items.filter((i) => i.kind === kind).map(weight))
@@ -34,10 +34,15 @@ function carriedParts(items: Carried[]): string[] {
   if (of("yanked") > 0) parts.push(plural(of("yanked"), "yanked release"))
   if (of("peer") > 0) parts.push(plural(of("peer"), "peer conflict"))
   if (of("missing") > 0) parts.push(plural(of("missing"), "dependency not in the archive", "dependencies not in the archive"))
+  if (of("signal") > 0) parts.push(plural(of("signal"), "signal"))
+  if (of("pin") > 0) parts.push(plural(of("pin"), "pin"))
   return parts
 }
 
-/** What a carried item is, as its opened row names it: "1 known CVE", "major jump · 3 packages", "peer conflict · react ^18.0.0, project 19.1.0", "1 dependency not in the archive". */
+/**
+ * What a carried item is, as its opened row names it: "1 known CVE", "major jump · 3 packages", "peer conflict · react ^18.0.0, project 19.1.0",
+ * "1 dependency not in the archive", "2 signals", "pin · the resolve would have taken 2.9.4", "yanked release".
+ */
 export function carriedLabel(item: Carried): string {
   switch (item.kind) {
     case "cve":
@@ -48,7 +53,11 @@ export function carriedLabel(item: Carried): string {
       return item.peer ? `peer conflict · ${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}` : "peer conflict"
     case "missing":
       return "1 dependency not in the archive"
-    default:
+    case "signal":
+      return plural(weight(item), "signal")
+    case "pin":
+      return item.from ? `pin · the resolve would have taken ${item.from}` : "pin"
+    case "yanked":
       return "yanked release"
   }
 }
@@ -58,6 +67,9 @@ function withMore(parts: string[], more: number): string {
   if (more === 0) return parts.join(", ") || "0"
   return parts.length > 0 ? `${parts.join(", ")}, and ${plural(more, "more carried item")}` : plural(more, "carried item")
 }
+
+/** Whether a row's record says its signals were not checked: a review sealed before signals, or a record that kept figures only. */
+export const signalsNotChecked = (row: AuditRow) => (row.review.state === "kept" || row.review.state === "figures") && !row.review.signalsChecked
 
 /** What a row carried with a reason, in words: "1 known CVE, 2 major jumps, 1 peer conflict", "0", or why the record cannot say. */
 export function carriedWords(row: AuditRow): string {
@@ -115,7 +127,11 @@ export function monthTotals(rows: AuditRow[]) {
   const recordedJumps = sum(shown.filter((r) => r.review.state === "figures").map((r) => r.review.figures?.jumps ?? 0))
   const parts = carriedParts([...items, ...(recordedJumps > 0 ? [{ kind: "jump" as const, subject: "", moves: recordedJumps, reason: "" }] : [])])
   const unrecorded = shown.filter((r) => r.review.state === "figures" && (r.review.figures?.carried ?? 0) > 0).length
-  const carried = withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))) + (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "")
+  const unchecked = shown.filter(signalsNotChecked).length
+  const carried =
+    withMore(parts, sum(shown.map((r) => r.review.carriedMore ?? 0))) +
+    (unrecorded > 0 ? `; carried CVEs not recorded for ${plural(unrecorded, "import")}` : "") +
+    (unchecked > 0 ? `; signals not checked for ${plural(unchecked, "import")}` : "")
   return {
     before, after, carried,
     imports: shown.length,
@@ -151,11 +167,22 @@ function rfc3339(at: string, timeZone: string): string {
 }
 
 function itemLine(item: Carried): string {
-  if (item.kind === "cve") return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
-  if (item.kind === "jump") return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
-  if (item.kind === "peer") return item.peer ? `Peer conflict in ${item.subject} (${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}): ${item.reason}` : `Peer conflict in ${item.subject}: ${item.reason}`
-  if (item.kind === "missing") return `${item.subject} not in the archive: ${item.reason}`
-  return `Yanked release ${item.subject}: ${item.reason}`
+  switch (item.kind) {
+    case "cve":
+      return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
+    case "jump":
+      return `${plural(weight(item), "major jump")} in ${item.subject}: ${item.reason}`
+    case "peer":
+      return item.peer ? `Peer conflict in ${item.subject} (${item.peer.name} ${item.peer.range}, project ${item.peer.projectVersion}): ${item.reason}` : `Peer conflict in ${item.subject}: ${item.reason}`
+    case "missing":
+      return `${item.subject} not in the archive: ${item.reason}`
+    case "signal":
+      return `${plural(weight(item), "signal")} in ${item.subject}: ${item.reason}`
+    case "pin":
+      return item.from ? `${item.subject} pinned instead of ${item.from}: ${item.reason}` : `${item.subject} pinned: ${item.reason}`
+    case "yanked":
+      return `Yanked release ${item.subject}: ${item.reason}`
+  }
 }
 
 const HEADER = [
@@ -178,7 +205,8 @@ export function auditCsv(input: { instance: string; month: string; audit: Audit;
       if (!figures) return [noFigures(row), noFigures(row)]
       return [figures.cvesBefore[i] ?? 0, figures.cvesAfter ? (figures.cvesAfter[i] ?? 0) : "not checked together"]
     })
-    const items = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map(itemLine), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])].join("\n") : carriedWords(row)
+    const listed = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map(itemLine), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])] : [carriedWords(row)]
+    const items = [...listed, ...(signalsNotChecked(row) ? ["Signals not checked"] : [])].join("\n")
     rows.push([
       crossingName(row, audit.imports), reportAddress(origin, row.importer, row.id), row.ecosystem, row.packages.total, row.importer,
       result.missing ? `${result.label}, ${COUNT.format(result.missing)} not in Nexus` : result.label,

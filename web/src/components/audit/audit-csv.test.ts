@@ -31,6 +31,7 @@ function row(over: Partial<Row> = {}): Row {
     review: {
       state: "kept",
       figures: { updated: 17, cvesBefore: [1, 10, 11, 3, 2], cvesAfter: [0, 1, 1, 0, 1], carried: 1, jumps: 2 },
+      signalsChecked: true,
       carried: [
         { kind: "cve", subject: "xlsx@0.18.5", ids: ["CVE-2023-30533"], reason: REASON },
         { kind: "jump", subject: "React 19", moves: 2, reason: "The new router needs React 19." },
@@ -159,7 +160,7 @@ describe("auditCsv", () => {
 
   it("quotes a reason with a comma, a quote and a line break", () => {
     expect(csvCell('Fixed upstream, "soon"\nsee #12')).toBe('"Fixed upstream, ""soon""\nsee #12"')
-    const text = csv([row({ review: { state: "kept", carried: [{ kind: "jump", subject: "zod", moves: 1, reason: 'Schemas, "ours"\nonly' }] } })]).text
+    const text = csv([row({ review: { state: "kept", signalsChecked: true, carried: [{ kind: "jump", subject: "zod", moves: 1, reason: 'Schemas, "ours"\nonly' }] } })]).text
     expect(parse(text)[1][18].value).toBe('1 major jump in zod: Schemas, "ours"\nonly')
   })
 
@@ -236,5 +237,45 @@ describe("a dependency not in the archive", () => {
     const rows = parse(csv([r]).text)
     expect(rows[1].at(-1)?.value).toBe(`xlsx@0.20.3 not in the archive: ${LEFT_OUT}`)
     expect(rows[2].at(-1)?.value).toBe("1 dependency not in the archive")
+  })
+})
+
+describe("signals and pins", () => {
+  const SIGNAL = "Attested from the same repository and workflow as 1.12.1."
+  const PIN = "Held at the version the earlier account published."
+  const signal = (subject: string, signals?: number) => ({ kind: "signal" as const, subject, ...(signals ? { signals } : {}), reason: SIGNAL })
+  const pin = (from?: string) => ({ kind: "pin" as const, subject: "colord@2.9.3", ...(from ? { from } : {}), reason: PIN })
+
+  it("words signals in the row and writes their reasons in the CSV", () => {
+    const r = row()
+    r.review.carried = [signal("@floating-ui/dom@1.7.4", 2), signal("axios@1.12.2", 1), pin("2.9.4")]
+    expect(carriedWords(r)).toBe("3 signals, 1 pin")
+    expect(carriedLabel(signal("axios@1.12.2", 1))).toBe("1 signal")
+    expect(carriedLabel(signal("axios@1.12.2", 2))).toBe("2 signals")
+    expect(carriedLabel(signal("axios@1.12.2"))).toBe("1 signal")
+    expect(carriedLabel(pin("2.9.4"))).toBe("pin · the resolve would have taken 2.9.4")
+    expect(carriedLabel(pin())).toBe("pin")
+    const rows = parse(csv([r]).text)
+    expect(rows[1].at(-1)?.value).toBe([`2 signals in @floating-ui/dom@1.7.4: ${SIGNAL}`, `1 signal in axios@1.12.2: ${SIGNAL}`, `colord@2.9.3 pinned instead of 2.9.4: ${PIN}`].join("\n"))
+    expect(rows[2].at(-1)?.value).toBe("3 signals, 1 pin")
+  })
+
+  it("names a yanked release as such and no other kind as yanked", () => {
+    const yanked = { kind: "yanked" as const, subject: "colord@2.9.2", reason: "kept" }
+    expect(carriedLabel(yanked)).toBe("yanked release")
+    for (const item of [signal("a@1.0.0", 1), pin("1.0.0"), pin()]) expect(carriedLabel(item)).not.toMatch(/yanked/i)
+    const r = row()
+    r.review.carried = [yanked, signal("a@1.0.0", 1), pin("1.0.0")]
+    const cell = parse(csv([r]).text)[1].at(-1)?.value ?? ""
+    expect(cell.split("\n").filter((line) => /yanked/i.test(line))).toEqual(["Yanked release colord@2.9.2: kept"])
+  })
+
+  it("writes Signals not checked for an import sealed before signals, and counts it in the total", () => {
+    const older = row()
+    older.review.signalsChecked = undefined
+    const rows = parse(csv([older, row({ id: "20261125T150000Z-e0000002" })]).text)
+    expect(rows[1].at(-1)?.value.split("\n").at(-1)).toBe("Signals not checked")
+    expect(rows[2].at(-1)?.value).not.toContain("Signals not checked")
+    expect(rows[3].at(-1)?.value).toBe("2 known CVEs, 4 major jumps; signals not checked for 1 import")
   })
 })

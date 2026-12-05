@@ -427,6 +427,7 @@ const monthName = (d) => new Intl.DateTimeFormat("en-GB", { month: "long", year:
 const now = new Date()
 const NOVEMBER = "/audit?month=2026-11"
 const USUAL_CROSSING = /^web-portal · 26 Nov/
+const KIOSK_CARRIED = "6 known CVEs, 15 major jumps, 1 peer conflict, 1 dependency not in the archive, 6 signals, 1 pin"
 
 // The audit, read by bob. The current month's state visits the bare address, whatever the run's month holds; the others
 // sit in fixed months: November with every result, August empty, July with 60 imports.
@@ -437,8 +438,9 @@ export const AUDIT = {
     { path: NOVEMBER, user: "bob", name: "focus", ready: "warehouse-scanner.tar.gz", widths: [1024], focus: { role: "link", name: USUAL_CROSSING } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "What a CVE is", opens: { role: "link", name: "Read more" } } },
     { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "1 known CVE", said: "Dev dependency, runs at build time on our own HTML" } },
-    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict, 1 dependency not in the archive", said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
-    { path: NOVEMBER, user: "bob", name: "left out", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: "6 known CVEs, 15 major jumps, 1 peer conflict, 1 dependency not in the archive", said: MISSING_REASON } },
+    { path: NOVEMBER, user: "bob", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: KIOSK_CARRIED, said: "peer conflict · react ^16.8.5 || ^17.0.0 || ^18.0.0, project 19.2.0" } },
+    { path: NOVEMBER, user: "bob", name: "left out", ready: "warehouse-scanner.tar.gz", open: { role: "button", name: KIOSK_CARRIED, said: MISSING_REASON } },
+    { path: NOVEMBER, user: "bob", name: "signals", ready: "Signals not checked", open: { role: "button", name: KIOSK_CARRIED, said: "pin · the resolve would have taken 2.1.4" } },
     { path: "/audit?month=2026-08", user: "bob", ready: "Nothing crossed this month" },
     { path: "/audit?month=2026-07", user: "bob", name: "scrolled", ready: "Export CSV", scroll: 0.5, sticky: true },
   ],

@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, type LucideIcon } from "lucide-react"
+import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, TriangleAlert, type LucideIcon } from "lucide-react"
 import { useId, useState, type ReactNode } from "react"
 
 import { useBrand } from "@/components/frame/brand"
@@ -10,7 +10,7 @@ import { Term } from "@/components/ui/term"
 import { monthRange, type Audit } from "@/import/api/queries"
 import { cn } from "@/lib/utils"
 
-import { auditCsv, carriedLabel, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, SEVERITIES, type AuditRow, type Carried } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, SEVERITIES, signalsNotChecked, type AuditRow, type Carried } from "./audit-csv"
 
 export { carriedWords, counted, monthRange }
 
@@ -136,6 +136,11 @@ function Item({ item }: { item: Carried }) {
                 </span>
               ))}
             </>
+          ) : item.kind === "signal" ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-warn">
+              <TriangleAlert aria-hidden="true" className="size-3.5 flex-none" />
+              {carriedLabel(item)}
+            </span>
           ) : (
             <span className="min-w-0 wrap-break-word">{carriedLabel(item)}</span>
           )}
@@ -203,6 +208,7 @@ function Row({ row, rows, severities, open, onToggle }: { row: AuditRow; rows: A
               ) : (
                 <span className="text-[13px] text-ink-2">{carriedWords(row)}</span>
               )}
+              {signalsNotChecked(row) ? <span className="block text-[13px] text-muted">Signals not checked</span> : null}
             </td>
           </>
         ) : (
