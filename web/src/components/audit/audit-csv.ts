@@ -1,9 +1,11 @@
 import { crossingLabel, localDay } from "@/components/import/archive-row"
 import { reportAddress } from "@/components/report/report"
 import type { Audit } from "@/import/api/queries"
+import { dayWords, kindWords, sourceWords } from "@/lib/signals"
 
 export type AuditRow = Audit["imports"][number]
 export type Carried = NonNullable<AuditRow["review"]["carried"]>[number]
+export type CarriedSignal = NonNullable<Carried["facts"]>[number]
 
 export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const
 
@@ -61,6 +63,31 @@ export function carriedLabel(item: Carried): string {
       return "yanked release"
   }
 }
+
+/** A signal's fact in short, as an opened row gives it: "by fui-release", "no attestation", "postinstall added", or nothing when it was not read. */
+export function shortFact({ kind, fact }: CarriedSignal): string {
+  switch (kind) {
+    case "new-publisher":
+      if (fact.role) return `${fact.role} ${fact.account ?? ""}${fact.others ? ` and ${plural(fact.others, "other role")}` : ""} added`
+      return fact.account ? `by ${fact.account}` : ""
+    case "provenance-gone":
+      return fact.attested ? `built from ${fact.repository ?? "another repository"}` : "no attestation"
+    case "look-alike":
+      return fact.like ? `like ${fact.like}` : ""
+    case "new-package":
+      return fact.created ? `created ${dayWords(fact.created)}` : ""
+    case "install-script":
+      return `${fact.script ?? "install"} added`
+  }
+}
+
+/** When and where a signal was seen: "seen 1 Dec · npm registry"; day words the UTC day. */
+const seenStamp = (signal: CarriedSignal, ecosystem: Ecosystem, day: (value: string) => string = dayWords) => `seen ${day(signal.seen)} · ${sourceWords(signal.source, ecosystem)}`
+
+/** A package's seen stamps, each once, in its signals' order. */
+export const seenStamps = (signals: CarriedSignal[], ecosystem: Ecosystem): string[] => [...new Set(signals.map((s) => seenStamp(s, ecosystem)))]
+
+type Ecosystem = "npm" | "pip"
 
 /** Adds to carried words the items the audit left out of the answer to bound it. */
 function withMore(parts: string[], more: number): string {
@@ -166,7 +193,13 @@ function rfc3339(at: string, timeZone: string): string {
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}${offset}`
 }
 
-function itemLine(item: Carried): string {
+/** A signal item's facts as the CSV writes them, each signal with its kind, fact and seen stamp, the day as YYYY-MM-DD. */
+function signalFacts(item: Carried, ecosystem: Ecosystem): string {
+  if (!item.facts) return "facts not recorded"
+  return item.facts.map((s) => [kindWords(s.kind), shortFact(s), seenStamp(s, ecosystem, (day) => day)].filter(Boolean).join(", ")).join("; ")
+}
+
+function itemLine(item: Carried, ecosystem: Ecosystem): string {
   switch (item.kind) {
     case "cve":
       return `${plural(weight(item), "known CVE")} in ${item.subject} (${(item.ids ?? []).join(", ")}): ${item.reason}`
@@ -177,7 +210,7 @@ function itemLine(item: Carried): string {
     case "missing":
       return `${item.subject} not in the archive: ${item.reason}`
     case "signal":
-      return `${plural(weight(item), "signal")} in ${item.subject}: ${item.reason}`
+      return `${plural(weight(item), "signal")} in ${item.subject} (${signalFacts(item, ecosystem)}): ${item.reason}`
     case "pin":
       return item.from ? `${item.subject} pinned instead of ${item.from}: ${item.reason}` : `${item.subject} pinned: ${item.reason}`
     case "yanked":
@@ -205,7 +238,7 @@ export function auditCsv(input: { instance: string; month: string; audit: Audit;
       if (!figures) return [noFigures(row), noFigures(row)]
       return [figures.cvesBefore[i] ?? 0, figures.cvesAfter ? (figures.cvesAfter[i] ?? 0) : "not checked together"]
     })
-    const listed = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map(itemLine), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])] : [carriedWords(row)]
+    const listed = row.review.state === "kept" && row.review.carried?.length ? [...row.review.carried.map((item) => itemLine(item, row.ecosystem)), ...(row.review.carriedMore ? [`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`] : [])] : [carriedWords(row)]
     const items = [...listed, ...(signalsNotChecked(row) ? ["Signals not checked"] : [])].join("\n")
     rows.push([
       crossingName(row, audit.imports), reportAddress(origin, row.importer, row.id), row.ecosystem, row.packages.total, row.importer,

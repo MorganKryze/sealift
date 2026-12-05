@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Audit } from "@/import/api/queries"
 import { OFFLINE_PLACES, offlineCrumbs } from "@/import/lib/places"
 import { routeTree } from "@/import/routeTree.gen"
+import { dayWords } from "@/lib/signals"
 
 import { carriedWords, counted, currentMonth, monthRange } from "./audit"
 
@@ -63,7 +64,13 @@ const NOVEMBER = [WEB, SEARCH, FAILED, REFUSED, OLD, FIGURES, RUNNING]
 const REASON_SIGNAL = "The project moved its releases to a new npm account on 27 Nov, said in its repository's release notes."
 const REASON_PIN = "Held at the version the earlier account published."
 const SIGNALLED: Row["review"]["carried"] & object = [
-  { kind: "signal", subject: "@floating-ui/dom@1.7.4", signals: 2, reason: REASON_SIGNAL },
+  {
+    kind: "signal", subject: "@floating-ui/dom@1.7.4", signals: 2, reason: REASON_SIGNAL,
+    facts: [
+      { kind: "provenance-gone", seen: "2026-12-01", source: { kind: "registry", host: "registry.npmjs.org" }, fact: { attested: false } },
+      { kind: "new-publisher", seen: "2026-12-01", source: { kind: "registry", host: "registry.npmjs.org" }, fact: { account: "fui-release" } },
+    ],
+  },
   { kind: "signal", subject: "axios@1.12.2", signals: 1, reason: "Attested from the same repository and workflow as 1.12.1." },
   { kind: "pin", subject: "colord@2.9.3", from: "2.9.4", reason: REASON_PIN },
 ]
@@ -272,15 +279,19 @@ describe("the audit", () => {
     expect(table().querySelector("tfoot")).toHaveTextContent("1 known CVE, 2 major jumps, 3 signals, 1 pin")
   })
 
-  it("opens each signal with its count and reason, and each pin with the version the resolve would have taken", async () => {
+  it("opens each signal with its kind, fact, seen stamp and reason, and each pin with the version the resolve would have taken", async () => {
     answer = () => json(audit([{ ...WEB, review: { ...WEB.review, carried: SIGNALLED } }]))
     await open("/audit?month=2026-11")
     fireEvent.click(await screen.findByRole("button", { name: "3 signals, 1 pin" }))
     const items = within(rowOf("web-portal").nextElementSibling as HTMLElement).getAllByRole("listitem")
     expect(items[0]).toHaveTextContent("@floating-ui/dom@1.7.4")
-    expect(items[0]).toHaveTextContent("2 signals")
+    expect(items[0]).toHaveTextContent("Provenance gone no attestation")
+    expect(items[0]).toHaveTextContent("New publisher by fui-release")
+    expect(within(items[0]).getAllByText(`seen ${dayWords("2026-12-01")} · npm registry`)).toHaveLength(1)
     expect(items[0]).toHaveTextContent(REASON_SIGNAL)
+    expect(items[0]).not.toHaveTextContent("Facts not recorded")
     expect(items[1]).toHaveTextContent("1 signal")
+    expect(items[1]).toHaveTextContent("Facts not recorded; the report lists them.")
     expect(items[2]).toHaveTextContent("colord@2.9.3")
     expect(items[2]).toHaveTextContent("pin · the resolve would have taken 2.9.4")
     expect(items[2]).toHaveTextContent(REASON_PIN)

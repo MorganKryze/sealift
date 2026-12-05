@@ -37,13 +37,35 @@ function npmPackages(total, present) {
 const zero = [0, 0, 0, 0, 0]
 const vec = (critical, high, medium, low, unknown = 0) => [critical, high, medium, low, unknown]
 
+/** The facts of a signal the store keeps for the audit, set as its kind sets them. */
+function shortFact({ kind, facts: f }) {
+  const set = (fact) => Object.fromEntries(Object.entries(fact).filter(([, v]) => v !== undefined && v !== "" && v !== 0))
+  switch (kind) {
+    case "new-publisher":
+      return f.roles?.length ? set({ account: f.roles[0].user, role: f.roles[0].role, others: f.roles.length - 1 }) : set({ account: f.publisher })
+    case "provenance-gone":
+      return set({ attested: f.attested, repository: f.repository })
+    case "look-alike":
+      return set({ like: f.like })
+    case "new-package":
+      return set({ created: f.created })
+    case "install-script":
+      return set({ script: f.script })
+  }
+  return {}
+}
+
 /**
  * The carried items the store derives from a review: one per dependency left out, per signalled package, per pin, per
  * dependency and version with a reason, per jump, per yanked release, per peer conflict.
  */
 function carriedOf(review) {
   const out = (review.missing ?? []).map((m) => ({ kind: "missing", subject: `${m.dependency}@${m.version}`, reason: m.reason }))
-  for (const p of review.signals ?? []) if (p.signals.length > 0) out.push({ kind: "signal", subject: `${p.name}@${p.version}`, signals: p.signals.length, reason: p.reason })
+  for (const p of review.signals ?? []) {
+    if (p.signals.length === 0) continue
+    const facts = p.signals.map((s) => ({ kind: s.kind, seen: s.seen, source: s.source, fact: shortFact(s) }))
+    out.push({ kind: "signal", subject: `${p.name}@${p.version}`, signals: p.signals.length, facts, reason: p.reason })
+  }
   for (const p of review.pins ?? []) out.push({ kind: "pin", subject: `${p.name}@${p.to}`, from: p.from, reason: p.reason })
   const byDep = new Map()
   for (const c of review.left) {

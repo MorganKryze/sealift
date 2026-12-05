@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Audit } from "@/import/api/queries"
+import { dayWords } from "@/lib/signals"
 
-import { auditCsv, carriedLabel, carriedWords, csvCell } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedWords, csvCell, seenStamps, shortFact, type Carried, type CarriedSignal } from "./audit-csv"
 
 // Los Angeles sits west of UTC, so a time early in a UTC day falls on the day before.
 vi.hoisted(() => {
@@ -243,12 +244,35 @@ describe("a dependency not in the archive", () => {
 describe("signals and pins", () => {
   const SIGNAL = "Attested from the same repository and workflow as 1.12.1."
   const PIN = "Held at the version the earlier account published."
-  const signal = (subject: string, signals?: number) => ({ kind: "signal" as const, subject, ...(signals ? { signals } : {}), reason: SIGNAL })
+  const npm = { kind: "registry", host: "registry.npmjs.org" }
+  const FACTS: Carried["facts"] & object = [
+    { kind: "provenance-gone", seen: "2026-12-01", source: npm, fact: { attested: false } },
+    { kind: "new-publisher", seen: "2026-12-01", source: npm, fact: { account: "fui-release" } },
+  ]
+  const signal = (subject: string, signals?: number, facts?: Carried["facts"]) => ({ kind: "signal" as const, subject, ...(signals ? { signals } : {}), ...(facts ? { facts } : {}), reason: SIGNAL })
   const pin = (from?: string) => ({ kind: "pin" as const, subject: "colord@2.9.3", ...(from ? { from } : {}), reason: PIN })
+
+  it("words each kind's fact in short", () => {
+    const at = (kind: CarriedSignal["kind"], fact: CarriedSignal["fact"]): CarriedSignal => ({ kind, seen: "2026-12-01", source: npm, fact })
+    expect(shortFact(at("new-publisher", { account: "fui-release" }))).toBe("by fui-release")
+    expect(shortFact(at("new-publisher", { account: "zi-release", role: "Owner" }))).toBe("Owner zi-release added")
+    expect(shortFact(at("new-publisher", { account: "zi-release", role: "Owner", others: 2 }))).toBe("Owner zi-release and 2 other roles added")
+    expect(shortFact(at("provenance-gone", { attested: false }))).toBe("no attestation")
+    expect(shortFact(at("provenance-gone", {}))).toBe("no attestation")
+    expect(shortFact(at("provenance-gone", { attested: true, repository: "github.com/fork/chokidar" }))).toBe("built from github.com/fork/chokidar")
+    expect(shortFact(at("look-alike", { like: "chokidar-cli" }))).toBe("like chokidar-cli")
+    expect(shortFact(at("new-package", { created: "2026-11-25T08:00:00Z" }))).toBe(`created ${dayWords("2026-11-25T08:00:00Z")}`)
+    expect(shortFact(at("new-package", {}))).toBe("")
+    expect(shortFact(at("install-script", { script: "postinstall" }))).toBe("postinstall added")
+    expect(seenStamps([at("look-alike", {}), { ...at("new-package", {}), source: { kind: "popular", list: "2026-11-30 sha256:aa" } }, at("install-script", {})], "npm")).toEqual([
+      `seen ${dayWords("2026-12-01")} · npm registry`,
+      `seen ${dayWords("2026-12-01")} · npm downloads, ${dayWords("2026-11-30")}`,
+    ])
+  })
 
   it("words signals in the row and writes their reasons in the CSV", () => {
     const r = row()
-    r.review.carried = [signal("@floating-ui/dom@1.7.4", 2), signal("axios@1.12.2", 1), pin("2.9.4")]
+    r.review.carried = [signal("@floating-ui/dom@1.7.4", 2, FACTS), signal("axios@1.12.2", 1), pin("2.9.4")]
     expect(carriedWords(r)).toBe("3 signals, 1 pin")
     expect(carriedLabel(signal("axios@1.12.2", 1))).toBe("1 signal")
     expect(carriedLabel(signal("axios@1.12.2", 2))).toBe("2 signals")
@@ -256,7 +280,13 @@ describe("signals and pins", () => {
     expect(carriedLabel(pin("2.9.4"))).toBe("pin · the resolve would have taken 2.9.4")
     expect(carriedLabel(pin())).toBe("pin")
     const rows = parse(csv([r]).text)
-    expect(rows[1].at(-1)?.value).toBe([`2 signals in @floating-ui/dom@1.7.4: ${SIGNAL}`, `1 signal in axios@1.12.2: ${SIGNAL}`, `colord@2.9.3 pinned instead of 2.9.4: ${PIN}`].join("\n"))
+    expect(rows[1].at(-1)?.value).toBe(
+      [
+        `2 signals in @floating-ui/dom@1.7.4 (Provenance gone, no attestation, seen 2026-12-01 · npm registry; New publisher, by fui-release, seen 2026-12-01 · npm registry): ${SIGNAL}`,
+        `1 signal in axios@1.12.2 (facts not recorded): ${SIGNAL}`,
+        `colord@2.9.3 pinned instead of 2.9.4: ${PIN}`,
+      ].join("\n"),
+    )
     expect(rows[2].at(-1)?.value).toBe("3 signals, 1 pin")
   })
 

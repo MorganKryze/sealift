@@ -611,7 +611,7 @@ The two read routes answer any request whose token passes the check, whoever sta
 | 400 | `from` is not before `to`, or they lie more than 32 days apart. The answer repeats neither |
 | 429 | Another audit is running: the service reads one at a time |
 
-A `carried` item has a `kind`: `cve`, `jump`, `yanked`, `peer` for a peer conflict an add carried, which adds `peer` with the peer, its range and the project's version, or `missing` for a dependency the archive does not carry. A record written by 0.8.0 or earlier holds no `peer` item.
+A `carried` item has a `kind`: `cve`, `jump`, `yanked`, `peer` for a peer conflict an add carried, which adds `peer` with the peer, its range and the project's version, or `missing` for a dependency the archive does not carry. A record written by 0.8.0 or earlier holds no `peer` item. A `signal` item names a signalled package and adds `signals`, its count of signals, and `facts`: each signal's `kind`, the UTC day it was `seen`, its `source` and its `fact` in short, such as the account that published the version or the install script it adds. A signal item without `facts` holds its count alone. A `pin` item names the pinned version and adds `from`, the version the resolve would have taken. The review's `signalsChecked` is true when the archive was sealed with signals. A record written by 0.11.0 or earlier holds no signal or pin item and no `signalsChecked`.
 
 A field that a record cannot fill is absent, never zero. A volume written by 0.7.0 or 0.8.0 answers both routes, and reading them changes no stored file.
 
