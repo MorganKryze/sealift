@@ -2767,3 +2767,43 @@ func TestCheckExportAsksTheSignalsAndRefusesTheOSVEntriesOnlyAChosenSetHolds(t *
 		t.Errorf("QueueExport err = %v, want zipp 3.19.2 refused as MAL-2026-9", err)
 	}
 }
+
+func TestPipReviewCountsThePreviousCVEsOfAPinTheChosenSetDrops(t *testing.T) {
+	f := newSelectionFixture(t)
+	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	res := f.result
+	res.Previous = &PipPreviousCrossing{ProjectID: f.a.Project.ID, ProjectName: "earlier", ExportID: "e1", AnalysisID: "a0", SealedAt: released}
+	res.Packages = slices.Clone(res.Packages)
+	var before []CVE
+	for i, p := range res.Packages {
+		res.Packages[i].Previous = &PipPrevious{Version: p.Version, CVEs: p.CVEs}
+		before = append(before, pipCVEs(p.CVEs)...)
+	}
+	if len(before) != 2 {
+		t.Fatalf("the pinned set holds the CVEs %v, want two", before)
+	}
+	path := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses", f.analysis, "pip-result.json")
+	if err := f.st.WriteJSON(path, res); err != nil {
+		t.Fatal(err)
+	}
+	// The set resolved before the crossing was written: its zipp is
+	// compared with the crossing's here, as a set resolved after it is.
+	f.rewriteSet(t, key, func(set *PipSelectionSet) {
+		set.Packages = slices.DeleteFunc(set.Packages, func(p PipPackage) bool { return p.Name == "attrs" })
+		for i, p := range set.Packages {
+			if at := slices.IndexFunc(res.Packages, func(q PipPackage) bool { return q.Name == p.Name }); at >= 0 {
+				set.Packages[i].Previous = res.Packages[at].Previous
+			}
+		}
+	})
+	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"zipp": {"3.19.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Removed, func(g PipRemoved) bool { return g.Name == "attrs" && g.Version == "23.1.0" && len(g.CVEs) == 1 }) {
+		t.Errorf("removed = %+v, want attrs 23.1.0 with its CVE, which the crossing and the pins held and the set drops", r.Removed)
+	}
+	if got, want := PipReviewOf(r, nil).CVEs.Before, cveCounts(before); got != want {
+		t.Errorf("cves.before = %v, want %v: the dropped pin's CVE counted", got, want)
+	}
+}
