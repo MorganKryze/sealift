@@ -1012,8 +1012,34 @@ func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderOSVDoesNotListStaysNotAvaila
 	svc, _ := newLookupService(t, reg, nil)
 	svc.SetOSV(&osv.Client{URL: fakeMalware(t, nil, nil, nil).URL})
 	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "velnoric"})
-	if got.State != LookupNotAvailable || got.Refused != nil || got.Signals != nil {
-		t.Errorf("lookup = %+v, want not available with nothing read", got)
+	if got.State != LookupNotAvailable || got.Version != "" || got.Refused != nil || got.Signals != nil {
+		t.Errorf("lookup = %+v, want not available with no version and nothing read", got)
+	}
+}
+
+func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderStaysNotAvailableWhenOSVDoesNotAnswer(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(down.Close)
+	for _, tt := range []struct {
+		name   string
+		client *osv.Client
+	}{
+		{"OSV answers 503", &osv.Client{URL: down.URL}},
+		{"no OSV client", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"velnoric": {
+				"0.0.1-security": {time: "2026-02-01T00:00:00Z", user: "npm"},
+			}}}
+			svc, _ := newLookupService(t, reg, nil)
+			if tt.client != nil {
+				svc.SetOSV(tt.client)
+			}
+			got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "velnoric"})
+			if got.State != LookupNotAvailable || got.Version != "" || got.Refused != nil || got.Signals != nil || got.CheckedAt != "" {
+				t.Errorf("lookup = %+v, want not available with no version, nothing read and no check time", got)
+			}
+		})
 	}
 }
 
