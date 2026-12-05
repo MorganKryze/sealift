@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowRight, ArrowUpRight, ChevronDown, Info, LoaderCircle, Lock, Minus, Pause } from "lucide-react"
-import { useEffect, useId, useRef, useState, type ReactNode } from "react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, Info, LoaderCircle, Lock, Minus, Pause } from "lucide-react"
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { useNavigate } from "@tanstack/react-router"
 
@@ -13,6 +13,7 @@ import { ReadySummary } from "@/components/session/ready-summary"
 import { MissingRows, ReasonsBlock, RefusedRows } from "@/components/session/reasons-block"
 import { signalDecision } from "@/components/session/signals-band"
 import { AddDecidePanel, DecidePanel, JumpPanel, SeverityCounts, SignalDecidePanel, VersionChange, releaseAge, signalledOf } from "@/components/session/review-panels"
+import { VersionList, YourChoice } from "@/components/session/version-list"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -23,7 +24,7 @@ import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import { exportSelection } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
 import { pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
-import { afterVectorOf, cveFix, cvesOf, familyOf, groupDependencies, pickedOf, type ReviewGroupKey } from "@/lib/reviewGroups"
+import { afterVectorOf, cveFix, cvesOf, familyOf, groupDependencies, npmJump, npmOptions, pickedOf, type ReviewGroupKey } from "@/lib/reviewGroups"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
 
@@ -52,6 +53,8 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   const selection = useSelection(analysis.id)
   const reasons = useReasons(analysis.id)
   const [open, setOpen] = useState<Set<ReviewGroupKey>>(new Set())
+  // The dependencies whose versions are open in place; a pick that moves one to another group opens that group.
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set())
   const [opened, setOpened] = useState<Opened | null>(null)
   const [focusAfter, setFocusAfter] = useState<string | null>(null)
   const causeId = useId()
@@ -177,6 +180,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
 
   const picked = (dependency: DependencyResult) => pickedOf(dependency, selection.selection[dependency.name])
   const groups = groupDependencies(dependencies, selection.selection, families)
+  const isOpen = (key: ReviewGroupKey) => open.has(key) || groups[key].some((d) => openRows.has(d.name))
   const departs = dependencies.some((d) => picked(d) !== (d.best || d.current))
   // The combined check measured the proposal only; any other selection sums each package's own scan.
   const checkedTogether = !departs && result.after !== undefined
@@ -198,7 +202,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
   const severityRow = ready || hasCveBand
     ? undefined
     : (["updated", "kept", "unchanged"] as const)
-        .filter((key) => open.has(key))
+        .filter((key) => isOpen(key))
         .flatMap((key) => groups[key].map((d) => ({ key, d })))
         .find(({ key, d }) => total(rowVectors(key, d, picked(d)).flat()) > 0)
 
@@ -236,10 +240,21 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
                   : "Opens once the check is ready."
 
   function toggle(key: ReviewGroupKey) {
+    const closing = isOpen(key)
     setOpen((was) => {
       const next = new Set(was)
-      if (next.has(key)) next.delete(key)
+      if (closing) next.delete(key)
       else next.add(key)
+      return next
+    })
+    if (closing) setOpenRows((was) => new Set([...was].filter((name) => !groups[key].some((d) => d.name === name))))
+  }
+
+  function toggleRow(name: string) {
+    setOpenRows((was) => {
+      const next = new Set(was)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
       return next
     })
   }
@@ -310,8 +325,11 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
                 first={index === 0}
                 dependencies={groups[key]}
                 picked={picked}
-                open={open.has(key)}
+                open={isOpen(key)}
                 onToggle={() => toggle(key)}
+                openRows={openRows}
+                onToggleRow={toggleRow}
+                onChoose={(dependency, version) => selection.pick(dependency.name, version, dependency.current)}
                 explainJump={key === "kept" && !hasJumpBand}
                 oldNotes={oldNotes}
                 severityAt={severityRow?.key === key ? severityRow.d.name : undefined}
@@ -502,9 +520,13 @@ interface GroupProps {
   /** The dependency whose row explains severities, when this group holds the first one. */
   severityAt?: string
   onJump: (name: string) => void
+  /** The dependencies whose versions are open in place under their row. */
+  openRows: Set<string>
+  onToggleRow: (name: string) => void
+  onChoose: (dependency: DependencyResult, version: string) => void
 }
 
-function Group({ kind, first, dependencies, picked, open, onToggle, explainJump, oldNotes, severityAt, onJump }: GroupProps) {
+function Group({ kind, first, dependencies, picked, open, onToggle, explainJump, oldNotes, severityAt, onJump, openRows, onToggleRow, onChoose }: GroupProps) {
   const look = GROUPS[kind]
   const Icon = look.icon
   const vectors = dependencies.map((d) => rowVectors(kind, d, picked(d)))
@@ -513,6 +535,7 @@ function Group({ kind, first, dependencies, picked, open, onToggle, explainJump,
   const summary =
     kind === "updated" ? { n: fixed, words: fixed === 1 ? "known CVE fixed" : "known CVEs fixed" } : kind === "kept" && left > 0 ? { n: left, words: left === 1 ? "known CVE left" : "known CVEs left" } : undefined
   const th = "py-2 pr-3 text-left text-xs font-semibold text-muted"
+  const columns = kind === "updated" ? 5 : kind === "kept" ? 4 : 3
 
   return (
     <div data-group={kind} className={cn(!first && "border-t border-rule")}>
@@ -557,50 +580,80 @@ function Group({ kind, first, dependencies, picked, open, onToggle, explainJump,
                 const notes = oldNotes ? (candidate?.signals ?? []).filter((s) => s.name === "publisher-changed") : []
                 const fixes = fixesOf(dependency, version)
                 const explain = severityAt === dependency.name ? <Term id="severity" /> : null
+                // The unchanged group lists no versions: a row there has no candidate a pick could take.
+                const listed = kind !== "unchanged" && dependency.candidates.length > 0
+                const rowOpen = listed && openRows.has(dependency.name)
+                const chevron = listed ? (
+                  <Button type="button" variant="ghost" size="icon" className={cn("-mr-1 flex-none text-muted", kind === "updated" && "-mt-1.5")} aria-expanded={rowOpen} aria-label={`Versions of ${dependency.name}`} onClick={() => onToggleRow(dependency.name)}>
+                    {rowOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                  </Button>
+                ) : null
+                const mine = version !== (dependency.best || dependency.current) && version !== dependency.current
+                const jump = rowOpen ? npmJump(dependency) : undefined
                 return (
-                  <tr key={dependency.name} className="border-b border-rule last:border-b-0">
-                    <td className="py-2 pr-3 align-top">
-                      <span className="font-medium text-ink [overflow-wrap:anywhere]">{dependency.name}</span>
-                      {notes.map((signal) => (
-                        <span key={signal.name} className="mt-0.5 flex items-start gap-1 text-xs text-muted">
-                          <Info aria-hidden="true" className="mt-0.5 size-3 flex-none" />
-                          <span className="[overflow-wrap:anywhere]">{signal.evidence}</span>
-                        </span>
-                      ))}
-                    </td>
-                    <td className="py-2 pr-3 align-top">
-                      {kind === "unchanged" ? (
-                        <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{dependency.current}</span>
-                      ) : (
-                        <VersionChange before={dependency.current} after={kind === "kept" ? (dependency.jump ?? version) : version} />
-                      )}
-                    </td>
-                    <td className="py-2 pr-3 align-top">
-                      <span className="inline-flex flex-wrap items-center gap-x-1">
-                        <SeverityCounts vector={kind === "updated" ? fixedVector : leftVector} />
-                        {kind !== "updated" || total(fixedVector) > 0 ? explain : null}
-                      </span>
-                      {kind !== "updated" && fixes.length > 0 ? <FixedIn fixes={fixes} /> : null}
-                    </td>
-                    {kind === "updated" ? (
+                  <Fragment key={dependency.name}>
+                    <tr className={cn("border-b border-rule", rowOpen ? "border-b-0" : "last:border-b-0")}>
+                      <td className="py-2 pr-3 align-top">
+                        <span className="font-medium text-ink [overflow-wrap:anywhere]">{dependency.name}</span>
+                        {notes.map((signal) => (
+                          <span key={signal.name} className="mt-0.5 flex items-start gap-1 text-xs text-muted">
+                            <Info aria-hidden="true" className="mt-0.5 size-3 flex-none" />
+                            <span className="[overflow-wrap:anywhere]">{signal.evidence}</span>
+                          </span>
+                        ))}
+                      </td>
+                      <td className="py-2 pr-3 align-top">
+                        {kind === "unchanged" ? (
+                          <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{dependency.current}</span>
+                        ) : (
+                          <VersionChange before={dependency.current} after={kind === "kept" ? (dependency.jump ?? version) : version} />
+                        )}
+                        {mine ? <YourChoice /> : null}
+                      </td>
                       <td className="py-2 pr-3 align-top">
                         <span className="inline-flex flex-wrap items-center gap-x-1">
-                          <SeverityCounts vector={leftVector} />
-                          {total(fixedVector) > 0 ? null : explain}
+                          <SeverityCounts vector={kind === "updated" ? fixedVector : leftVector} />
+                          {kind !== "updated" || total(fixedVector) > 0 ? explain : null}
                         </span>
-                        {fixes.length > 0 ? <FixedIn fixes={fixes} /> : null}
+                        {kind !== "updated" && fixes.length > 0 ? <FixedIn fixes={fixes} /> : null}
                       </td>
+                      {kind === "updated" ? (
+                        <td className="py-2 pr-3 align-top">
+                          <span className="inline-flex flex-wrap items-center gap-x-1">
+                            <SeverityCounts vector={leftVector} />
+                            {total(fixedVector) > 0 ? null : explain}
+                          </span>
+                          {fixes.length > 0 ? <FixedIn fixes={fixes} /> : null}
+                        </td>
+                      ) : null}
+                      {kind === "updated" ? (
+                        <td className="py-2 align-top">
+                          <span className="flex items-start justify-between gap-2 text-ink-2">
+                            <span className="whitespace-nowrap">{releaseAge(candidate?.published) ?? "no date"}</span>
+                            {chevron}
+                          </span>
+                        </td>
+                      ) : null}
+                      {kind === "kept" ? (
+                        <td className="py-1 text-right align-top">
+                          <span className="flex items-start justify-end gap-2">
+                            <Button type="button" variant="outline" size="sm" aria-label={`Jump ${dependency.name}`} onClick={() => onJump(dependency.name)}>
+                              <ArrowUpRight aria-hidden="true" />
+                              Jump
+                            </Button>
+                            {chevron}
+                          </span>
+                        </td>
+                      ) : null}
+                    </tr>
+                    {rowOpen ? (
+                      <tr className="border-b border-rule-2 last:border-b-0">
+                        <td colSpan={columns} className="p-0">
+                          <VersionList pin={dependency.name} options={npmOptions(dependency)} jump={jump} chosen={version} onChoose={(v) => onChoose(dependency, v)} onJump={jump ? () => onJump(dependency.name) : undefined} />
+                        </td>
+                      </tr>
                     ) : null}
-                    {kind === "updated" ? <td className="py-2 pr-3 align-top whitespace-nowrap text-ink-2">{releaseAge(candidate?.published) ?? "no date"}</td> : null}
-                    {kind === "kept" ? (
-                      <td className="py-1 text-right align-top">
-                        <Button type="button" variant="outline" size="sm" aria-label={`Jump ${dependency.name}`} onClick={() => onJump(dependency.name)}>
-                          <ArrowUpRight aria-hidden="true" />
-                          Jump
-                        </Button>
-                      </td>
-                    ) : null}
-                  </tr>
+                  </Fragment>
                 )
               })}
             </tbody>

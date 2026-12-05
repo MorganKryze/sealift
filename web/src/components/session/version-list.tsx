@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronsDown, ChevronsUp, PackageX, Sparkle } from "lucide-react"
+import { ArrowUpRight, ChevronsDown, ChevronsUp, PackageX, Sparkle, UserRound } from "lucide-react"
 import { useId, useState } from "react"
 
 import { SeverityCounts } from "@/components/session/review-panels"
@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils"
 export type VersionOption = {
   version: string
   label?: "Current" | "Proposed"
-  blocked?: "Yanked" | "No wheel for the target" | "Too recent" | "Does not resolve"
+  /** The block's badge: Yanked, No wheel for the target, Too recent or Does not resolve, or npm's blocking signal in words. */
+  blocked?: string
   analysed: boolean
   counts?: Counts
   age?: string
@@ -75,6 +76,16 @@ function Note({ option }: { option: VersionOption }) {
     )
   }
   return option.label === "Current" ? <span className="text-[12.5px] text-muted">Current</span> : null
+}
+
+/** The mark under a row's version when the developer picked a version other than the proposed one. */
+export function YourChoice() {
+  return (
+    <span className="mt-0.5 flex h-[22px] w-max items-center gap-1 rounded-full border border-info-line bg-info-tint px-2 text-xs font-medium text-info">
+      <UserRound aria-hidden="true" className="size-3.5 flex-none" />
+      Your choice
+    </span>
+  )
 }
 
 /**

@@ -622,3 +622,57 @@ describe("a review whose update brings signalled packages", () => {
     expect(screen.queryByText(note)).not.toBeInTheDocument()
   })
 })
+
+describe("an npm dependency's versions in place", () => {
+  // express offers 4.19.2, which keeps a low CVE, 4.21.2, which fixes everything and is proposed, and 5.1.0 out of its major.
+  const express: DependencyResult = {
+    ...update("express", "4.18.2", "4.21.2", [cve("CVE-2024-29041", "MEDIUM", "express@4.18.2", "4.19.2, 5.0.0")]),
+    jump: "5.1.0",
+    candidates: [
+      candidate("4.19.2", { vector: [0, 0, 0, 1, 0], cves: [cve("CVE-2024-43796", "LOW", "express@4.19.2", "4.20.0")] }),
+      candidate("4.21.2"),
+      candidate("5.1.0", { leavesLine: true }),
+    ],
+  }
+  const choosing = analysisOf("20261205T101500Z", [express, update("lodash", "4.17.20", "4.17.21", [cve("CVE-2021-23337", "HIGH", "lodash@4.17.20", "4.17.21")])])
+  const openVersions = (name: string) => {
+    const toggle = screen.getByRole("button", { name: `Versions of ${name}` })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    return screen.getByRole("radiogroup", { name: `Version of ${name}` })
+  }
+  const versionsOf = (name: string) => screen.getByRole("radiogroup", { name: `Version of ${name}` })
+  const lastSelection = () => vi.mocked(checkReview).mock.calls.at(-1)?.[2].selection
+
+  it("opens an npm row's versions in place", () => {
+    renderReview(choosing)
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    const versions = openVersions("express")
+    expect(within(versions).getByRole("radio", { name: "4.18.2, 1 medium, no date, Current" })).not.toBeChecked()
+    expect(within(versions).getByRole("radio", { name: /^4\.21\.2, 0 known CVEs, .+, Proposed$/ })).toBeChecked()
+    expect(within(versions).getByRole("radio", { name: /^4\.19\.2, 1 low, / })).not.toBeChecked()
+    expect(within(versions).queryByRole("radio", { name: /^5\.1\.0/ })).toBeNull()
+    expect(screen.getByRole("button", { name: "Jump express to 5.1.0" })).toBeDefined()
+    expect(versions.closest("tr")?.previousElementSibling?.textContent).toMatch(/^express/)
+  })
+
+  it("selects a version of the line chosen in place", async () => {
+    renderReview(choosing)
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.19\.2, / }))
+    const row = screen.getByRole("row", { name: /^express/ })
+    expect(within(row).getByText("Your choice")).toBeDefined()
+    expect(row.querySelector("[data-version-change]")?.textContent).toMatch(/4\.18\.2\s*to\s*4\.19\.2/)
+    expect(within(versionsOf("express")).getByRole("radio", { name: /^4\.19\.2, / })).toBeChecked()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem("sealift:selection:20261205T101500Z") ?? "{}").express).toEqual(["4.19.2"])
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    // The current version keeps express as it is: the row moves to kept on its major, its versions still open.
+    fireEvent.click(within(versionsOf("express")).getByRole("radio", { name: /^4\.18\.2, / }))
+    expect(screen.queryByText("Your choice")).toBeNull()
+    expect(screen.getByRole("button", { name: /^1 package kept on their major/ })).toHaveAttribute("aria-expanded", "true")
+    expect(within(versionsOf("express")).getByRole("radio", { name: /^4\.18\.2, / })).toBeChecked()
+    await waitFor(() => expect(lastSelection()).toEqual({ lodash: ["4.17.21"] }))
+  })
+})

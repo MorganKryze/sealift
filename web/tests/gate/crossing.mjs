@@ -41,6 +41,9 @@ export const states = [
   { path: "/crossings/reasons", name: "ready to seal", before: readyReasons, ready: "Ready to seal" },
   { path: "/crossings/reasons", name: "ready with a group open", before: readyReasons, click: [button(/^1 package updated/)], ready: "Ready to seal" },
   { path: "/crossings/reasons", name: "ready with the severity explanation open", before: readyReasons, click: [button("What a severity is")], ready: SEVERITY_TEXT },
+  // express's versions in place: the current one, the proposed 4.21.2 checked, 5.1.0 under its own heading.
+  { path: "/crossings/reasons", name: "npm versions open", before: readyReasons, click: [button(/^1 package updated/), button("Versions of express")], ready: "Ready to seal" },
+  { path: "/crossings/reasons", name: "npm versions open on a kept row", before: readyReasons, click: [button(/^3 packages kept/), button("Versions of react")], ready: "Ready to seal" },
   { path: "/crossings/worst", name: "ready, the worst case", before: worstReady, click: [button("7 packages of react 19"), button("11 CVEs of angular")], ready: "Ready to seal" },
   { path: "/crossings/demo?step=check", name: "check read back", ready: "Update demo" },
   { path: "/crossings/demo?step=review", name: "review gone back to", ready: "Ready to seal" },

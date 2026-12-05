@@ -1,4 +1,7 @@
-import type { AnalysisResult, DependencyResult } from "@/api/projects"
+import type { AnalysisResult, Candidate, DependencyResult } from "@/api/projects"
+import { releaseAge } from "@/components/session/review-panels"
+import type { VersionOption } from "@/components/session/version-list"
+import { humanizeSignal } from "@/lib/utils"
 
 export type ReviewGroupKey = "reasons" | "updated" | "kept" | "unchanged"
 
@@ -172,4 +175,38 @@ export function distinctCves(cves: DependencyResult["cves"]): DependencyResult["
     seen.add(cve.id)
     return true
   })
+}
+
+/** A candidate as its version list shows it: its first blocking signal is its badge, and one that did not resolve was never scanned. */
+function npmOption(dependency: DependencyResult, candidate: Candidate, latest: string | undefined, now: Date): VersionOption {
+  const block = candidate.signals.find((signal) => signal.blocking)
+  const age = releaseAge(candidate.published, now)
+  return {
+    version: candidate.version,
+    ...(candidate.version === dependency.best ? { label: "Proposed" as const } : {}),
+    ...(block ? { blocked: humanizeSignal(block.name) } : {}),
+    analysed: candidate.resolved,
+    ...(candidate.resolved ? { counts: candidate.vector } : {}),
+    ...(age ? { age } : {}),
+    key: candidate.key || candidate.version === dependency.best || candidate.version === latest,
+  }
+}
+
+/**
+ * A dependency's versions for its list: the current one, then the candidates of its line oldest first, as
+ * the analysis stores them (the proposed one too when the policy proposes it outside the line). Key
+ * versions are those the analysis scanned first, the proposed one and the latest of the line. The
+ * registry's date of the current version is not kept, so it shows none.
+ */
+export function npmOptions(dependency: DependencyResult, now: Date = new Date()): VersionOption[] {
+  const line = dependency.candidates.filter((c) => !c.leavesLine || c.version === dependency.best)
+  const latest = line.filter((c) => !c.leavesLine).at(-1)?.version
+  const current: VersionOption = { version: dependency.current, label: "Current", analysed: true, counts: dependency.vector, key: true }
+  return [current, ...line.map((c) => npmOption(dependency, c, latest, now))]
+}
+
+/** The jump out of a dependency's line under its own heading, unless the proposal already takes it. */
+export function npmJump(dependency: DependencyResult, now: Date = new Date()): VersionOption | undefined {
+  const jump = dependency.jump === dependency.best ? undefined : dependency.candidates.find((c) => c.version === dependency.jump)
+  return jump ? npmOption(dependency, jump, undefined, now) : undefined
 }

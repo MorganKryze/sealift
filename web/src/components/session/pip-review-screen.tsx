@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield, UserRound } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield } from "lucide-react"
 import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
@@ -16,7 +16,7 @@ import { ReadySummary } from "@/components/session/ready-summary"
 import { CveTable, MissingRows, ReasonBand, ReasonRow, RefusedRows } from "@/components/session/reasons-block"
 import { SignalsSection, signalDecision } from "@/components/session/signals-band"
 import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, releaseAge, severityOf, signalledOf } from "@/components/session/review-panels"
-import { VersionList, type VersionOption } from "@/components/session/version-list"
+import { VersionList, YourChoice, type VersionOption } from "@/components/session/version-list"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -1322,13 +1322,6 @@ interface PinGroupProps {
 }
 
 /** The developer's pick under a row's version, when it differs from the proposal. */
-const YOUR_CHOICE = (
-  <span className="mt-0.5 flex h-[22px] w-max items-center gap-1 rounded-full border border-info-line bg-info-tint px-2 text-xs font-medium text-info">
-    <UserRound aria-hidden="true" className="size-3.5 flex-none" />
-    Your choice
-  </span>
-)
-
 function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, openPins, onTogglePin, versions, chosen, marked, onChoose, onJump }: PinGroupProps & PinChoice) {
   const [all, setAll] = useState(false)
   const look = PIN_GROUPS[kind]
@@ -1416,7 +1409,7 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, 
                       </td>
                       <td className="py-2 pr-3 align-top">
                         {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
-                        {mine ? YOUR_CHOICE : null}
+                        {mine ? <YourChoice /> : null}
                         {marked.has(row.name) ? (
                           <span className="mt-0.5 flex w-max items-center gap-1 text-xs font-medium text-bad">
                             <CircleX aria-hidden="true" className="size-3.5 flex-none" />
