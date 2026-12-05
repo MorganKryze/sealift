@@ -386,6 +386,24 @@ describe("SignalDecidePanel", () => {
     expect(onRecord).toHaveBeenCalledWith("keep", "")
   })
 
+  it("records Keep with an empty reason, even after a reason was written for Carry", () => {
+    const onRecord = vi.fn()
+    render(<SignalDecidePanel item={colord} held="2.9.3" flow="update" reason="" onRecord={onRecord} onClose={() => {}} />)
+    const dialog = panel()
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Moved to an org account" } })
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Keep 2.9.3" }))
+    fireEvent.click(screen.getByRole("button", { name: "Record" }))
+    expect(onRecord).toHaveBeenCalledWith("keep", "")
+  })
+
+  it("offers no Keep when the project already holds the signalled version", () => {
+    render(<SignalDecidePanel item={colord} held="2.9.4" flow="update" reason="" onRecord={() => {}} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).queryByRole("radio", { name: /^Keep/ })).toBeNull()
+    expect(within(dialog).queryByText(/^Keep/)).toBeNull()
+    expect(screen.getByLabelText(/^Reason/)).toBeInTheDocument()
+  })
+
   it("offers Carry or Back to Check on an add's package", () => {
     const onRecord = vi.fn()
     const onBack = vi.fn()

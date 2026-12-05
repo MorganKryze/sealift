@@ -569,6 +569,19 @@ describe("a review whose update brings signalled packages", () => {
     expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["colord@2.9.4"], text: "The maintainers moved to a release account." })
   })
 
+  it("holds the project's version in the selection when Keep is recorded", async () => {
+    vi.mocked(checkReview).mockImplementation(async (_p, _a, req) => answered(req))
+    renderReview(signalled)
+    const band = await screen.findByRole("group", { name: /^1 signal in 1 package/ })
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)![2].selection).toEqual({ colord: ["2.9.4"] }))
+    fireEvent.click(within(band).getByRole("button", { name: "Decide colord" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.click(within(panel).getByRole("radio", { name: "Keep 2.9.3" }))
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    // An export's selection leaves out a dependency held at the project's version.
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)![2].selection).toEqual({}))
+  })
+
   it("shows the refusal first in Review", async () => {
     const refusal = "OSV malicious packages lists colord 2.9.4 as MAL-2026-1234"
     vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, refusals: [refusal], needs: [need(false)] }))
