@@ -182,3 +182,31 @@ func TestCarriedBytesCountsTheEscapedLengthOfReasonsAndPeerRanges(t *testing.T) 
 		t.Errorf("carriedBytes = %d, below the %d bytes the item marshals to", escaped, len(raw))
 	}
 }
+
+// Three kinds take turns: the fiftieth item falls on the second kind of a
+// round, so the third must wait for a round that never comes.
+func TestKeepsFiftyItemsWhenTheBoundFallsInsideARoundOfKinds(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	var carried []Carried
+	for _, kind := range []string{carriedSignal, carriedCVE, carriedJump} {
+		for i := range 30 {
+			carried = append(carried, Carried{Kind: kind, Subject: fmt.Sprintf("%s-%02d@1.0.0", kind, i), Reason: "kept on purpose"})
+		}
+	}
+	plantCarrying(t, root, "alice", idAt(november, 0), carried)
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d imports, %v", len(imps), err)
+	}
+	kinds := map[string]int{}
+	for _, c := range imps[0].Kept.Carried {
+		kinds[c.Kind]++
+	}
+	if got := len(imps[0].Kept.Carried); got != maxAuditCarried || imps[0].CarriedMore != 40 {
+		t.Errorf("row carries %d (%v) and %d more, want 50 and 40", got, kinds, imps[0].CarriedMore)
+	}
+	if kinds[carriedSignal] != 17 || kinds[carriedCVE] != 17 || kinds[carriedJump] != 16 {
+		t.Errorf("row carries %v, want 17 signals, 17 CVEs and 16 jumps", kinds)
+	}
+}
