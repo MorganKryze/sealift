@@ -484,8 +484,12 @@ func (e *PipExport) writeReports(ctx context.Context, emit func(Event), wheels [
 	emitStep(emit, "reports", store.Running, 0)
 	err := ctx.Err()
 	status := readAnalysisStatus(e.Analysis.Dir)
+	var signed []archive.RequirementsFile
 	if err == nil {
-		err = e.writeManifest(wheels, arch, key, status)
+		signed, err = e.writeRequirements(status)
+	}
+	if err == nil {
+		err = e.writeManifest(wheels, arch, key, status, signed)
 	}
 	var findings []rank.Finding
 	if err == nil {
@@ -762,7 +766,7 @@ func (e *PipExport) writeSummary(findings []rank.Finding, wheels []pipWheelFile,
 // writeManifest writes manifest.json, with the analysis's target, set and
 // review, and its signature with key. The review is checked as the import
 // reads it first, so an export never signs one the import would keep out.
-func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveManifest, key store.SigningKey, status analysisStatus) error {
+func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveManifest, key store.SigningKey, status analysisStatus, requirements []archive.RequirementsFile) error {
 	review := PipReviewOf(e.Analysis.Result, e.Reasons)
 	// As the npm export does: a name the import refuses drops the name only.
 	review.Project = e.Project.Name
@@ -792,6 +796,7 @@ func (e *PipExport) writeManifest(wheels []pipWheelFile, arch report.ArchiveMani
 		Archive:       arch,
 		Packages:      entries,
 		Review:        &review,
+		Requirements:  requirements,
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -820,6 +825,7 @@ func (e *PipExport) failed(ctx context.Context, steps []stepRecord) {
 	for _, name := range []string{
 		"downloads", archive.PipArchiveFile, "manifest.json", archive.SignatureFile,
 		"report.trivy.json", "report.cdx.json", "findings.csv", "summary.md", "export.cdx-input.json",
+		"requirements", "requirements.json",
 	} {
 		if err := os.RemoveAll(filepath.Join(e.Dir, name)); err != nil {
 			// The error's path can name a wheel, which the log never does.
@@ -880,4 +886,88 @@ func pipShipsWhatItSigns(add *AddResult, signed []archive.ReviewAdded, wheels []
 		return fmt.Errorf("jobs: the archive ships %s, which the add brings and the review does not sign", strings.Join(unsigned, ", "))
 	}
 	return nil
+}
+
+// pipMoves gives each ranked pin the shipped set holds at another version
+// its move, with the files of that release the analysis read from the
+// index.
+func pipMoves(r PipResult) map[string]pip.Move {
+	shipped := make(map[string]string, len(r.Packages))
+	for _, p := range r.Packages {
+		shipped[pip.Normalize(p.Name)] = p.Version
+	}
+	moves := map[string]pip.Move{}
+	for _, pin := range r.Pins {
+		to, ok := shipped[pin.Name]
+		if !ok || pip.SameVersion(to, pin.Version) {
+			continue
+		}
+		m := pip.Move{Version: to}
+		if i := slices.IndexFunc(pin.Candidates, func(c PipCandidate) bool { return pip.SameVersion(c.Version, to) }); i >= 0 {
+			m.Hashes, m.Missing = pin.Candidates[i].Hashes, pin.Candidates[i].Missing
+		}
+		moves[pin.Name] = m
+	}
+	return moves
+}
+
+// writeRequirements rewrites the analysis's copy of each requirements file
+// that pins a moved package into requirements/, indexes them in
+// requirements.json, and returns the files the manifest signs: all of them,
+// or none past the bound or a rule the import checks. A set that moves no
+// pin writes nothing.
+func (e *PipExport) writeRequirements(status analysisStatus) ([]archive.RequirementsFile, error) {
+	moves := pipMoves(e.Analysis.Result)
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	var files []pip.File
+	for _, name := range e.Analysis.Result.Files {
+		if name == addFile {
+			continue
+		}
+		if !archive.ValidRequirementsName(name) {
+			return nil, fmt.Errorf("jobs: the analysis names a requirements file the store does not allow")
+		}
+		data, err := store.ReadRegularFile(filepath.Join(e.Analysis.Dir, "requirements", name), maxSelectionSetBytes)
+		if err != nil {
+			return nil, fmt.Errorf("jobs: read the analysis's copy of %s: %w", name, withoutPath(err))
+		}
+		files = append(files, pip.File{Name: name, Data: data})
+	}
+	rewritten, err := pip.Rewrite(files, moves)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: rewrite the requirements files: %w", err)
+	}
+	info := store.RequirementsInfo{Files: []store.RequirementsChange{}, Unchanged: len(files) - len(rewritten), ReadAt: status.CreatedAt}
+	signed := make([]archive.RequirementsFile, 0, len(rewritten))
+	dir := filepath.Join(e.Dir, "requirements")
+	if err := os.Mkdir(dir, 0o770); err != nil {
+		return nil, fmt.Errorf("jobs: create requirements/: %w", withoutPath(err))
+	}
+	for _, r := range rewritten {
+		sum := sha256.Sum256(r.Text)
+		change := store.RequirementsChange{Name: r.Name, SHA256: hex.EncodeToString(sum[:]), Pins: []store.RequirementsPin{}}
+		for _, c := range r.Changes {
+			change.Pins = append(change.Pins, store.RequirementsPin{
+				Name: c.Name, Line: c.Line, From: c.From, To: c.To, Major: !pip.SameLine(c.From, c.To),
+				Hashes: string(c.Hashes), Before: c.Before, After: c.After,
+			})
+		}
+		info.Files = append(info.Files, change)
+		signed = append(signed, archive.RequirementsFile{Name: r.Name, SHA256: change.SHA256, Text: string(r.Text)})
+		if err := e.Store.WriteFile(filepath.Join(dir, r.Name), r.Text); err != nil {
+			return nil, fmt.Errorf("jobs: write the rewritten %s: %w", r.Name, withoutPath(err))
+		}
+	}
+	// Past the bound, or on a rule the import would keep the list out
+	// for, the files stay downloadable here and the manifest carries none.
+	info.InArchive = archive.CheckRequirements(signed) == ""
+	if !info.InArchive {
+		signed = nil
+	}
+	if err := e.Store.WriteJSON(filepath.Join(e.Dir, "requirements.json"), info); err != nil {
+		return nil, fmt.Errorf("jobs: write requirements.json: %w", withoutPath(err))
+	}
+	return signed, nil
 }

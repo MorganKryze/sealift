@@ -59,6 +59,9 @@ type PipManifest struct {
 	Archive       ArchiveManifest `json:"archive"`
 	Packages      []WheelEntry    `json:"packages"`
 	Review        *archive.Review `json:"review,omitempty"`
+	// Requirements are the requirements files the seal rewrote, absent
+	// when it moved no pin or they pass the bound.
+	Requirements []archive.RequirementsFile `json:"requirements,omitempty"`
 }
 
 // WheelEntry describes one wheel a pip archive carries: sha256 is the

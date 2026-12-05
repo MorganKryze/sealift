@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MorganKryze/sealift/archive"
 )
 
 // ExportInfo summarizes one export for the API: its identity, the analysis
@@ -27,7 +30,49 @@ type ExportInfo struct {
 	// Failure names the first step status.json recorded as failed, and
 	// why, for a failed export. Nil for a done or cancelled one.
 	Failure *StepFailure
+	// Requirements are the requirements files a pip seal rewrote; nil for
+	// an export that moved no pin, an npm export, and an export written
+	// before rewritten files.
+	Requirements *RequirementsInfo `json:"requirements,omitempty"`
 }
+
+// RequirementsInfo is what a pip seal did to the project's requirements
+// files, as requirements.json in the export's directory keeps it.
+type RequirementsInfo struct {
+	Files     []RequirementsChange `json:"files"` // changed files, by name
+	Unchanged int                  `json:"unchanged"`
+	// InArchive is false when the changed files pass the bound the
+	// manifest carries, or break a rule the import checks.
+	InArchive bool      `json:"inArchive"`
+	ReadAt    time.Time `json:"readAt"` // the analysis's index read
+}
+
+// RequirementsChange is one rewritten file and its moved pins, in line
+// order.
+type RequirementsChange struct {
+	Name   string            `json:"name"`
+	SHA256 string            `json:"sha256"`
+	Pins   []RequirementsPin `json:"pins"`
+}
+
+// RequirementsPin is one moved pin of a rewritten file: its spelling, its
+// first line in the file as read, its versions, what became of its --hash
+// options ("rewritten", "partial", "dropped", or "" with none), and its
+// physical lines before and after.
+type RequirementsPin struct {
+	Name   string   `json:"name"`
+	Line   int      `json:"line"`
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Major  bool     `json:"major,omitempty"`
+	Hashes string   `json:"hashes,omitempty"`
+	Before []string `json:"before"`
+	After  []string `json:"after"`
+}
+
+// requirementsInfoLimit bounds requirements.json read back: 32 files of
+// at most 4 MiB in all, each line kept twice.
+const requirementsInfoLimit = 16 << 20
 
 // exportManifest is the subset of manifest.json this package reads back.
 // internal/report owns the full shape; reading only these two fields here
@@ -117,6 +162,22 @@ func (s *Store) ExportFile(projectID, exportID, name string) (*os.File, error) {
 	return s.openProjectFile(filepath.Join(projectID, "exports", exportID, name))
 }
 
+// ExportRequirement opens one requirements file a pip seal rewrote, under
+// the export's requirements/ directory. A name the store would not keep
+// for a project is not found.
+func (s *Store) ExportRequirement(projectID, exportID, name string) (*os.File, error) {
+	if err := validID(projectID); err != nil {
+		return nil, err
+	}
+	if err := validID(exportID); err != nil {
+		return nil, err
+	}
+	if !archive.ValidRequirementsName(name) {
+		return nil, ErrNotFound
+	}
+	return s.openProjectFile(filepath.Join(projectID, "exports", exportID, "requirements", name))
+}
+
 // readExportInfo reads manifest.json for the analysis ID and creation
 // time, and lists every regular file in dir for Files. A missing or
 // unreadable manifest.json still yields an ExportInfo: CreatedAt falls
@@ -159,12 +220,26 @@ func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 		return info, fmt.Errorf("store: read status.json for %s: %w", id, err)
 	}
 
+	data, err := ReadRegularFile(filepath.Join(dir, "requirements.json"), requirementsInfoLimit)
+	switch {
+	case err == nil:
+		var req RequirementsInfo
+		if err := json.Unmarshal(data, &req); err != nil {
+			return info, fmt.Errorf("store: read requirements.json for %s: %w", id, err)
+		}
+		info.Requirements = &req
+	case !errors.Is(err, os.ErrNotExist):
+		return info, fmt.Errorf("store: read requirements.json for %s: %w", id, err)
+	}
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return info, fmt.Errorf("store: list %s: %w", dir, err)
 	}
 	for _, e := range entries {
-		if e.Type().IsRegular() && e.Name() != "status.json" {
+		// requirements.json indexes the requirements/ directory, which
+		// has routes of its own.
+		if e.Type().IsRegular() && e.Name() != "status.json" && e.Name() != "requirements.json" {
 			info.Files = append(info.Files, e.Name())
 		}
 	}

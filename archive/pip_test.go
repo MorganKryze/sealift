@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -540,5 +542,157 @@ func TestAnUnreadablePipReviewRefusesNothing(t *testing.T) {
 	}
 	if len(m.Packages) != 1 || m.Review != nil || m.ReviewProblem != "review.kept[0].name is not a valid package name" {
 		t.Errorf("manifest = %+v", m)
+	}
+}
+
+func TestParsePipManifestReadsAManifestWhoseRequirementsKeyItDoesNotKnow(t *testing.T) {
+	doc := pipManifestDoc()
+	doc["requirements"] = []any{
+		map[string]any{"name": "requirements.txt", "sha256": sha256Of("jinja2==3.1.6\n"), "text": "jinja2==3.1.6\n"},
+	}
+	m, err := ParsePipManifest(encode(t, doc))
+	if err != nil {
+		t.Fatalf("ParsePipManifest: %v", err)
+	}
+	if len(m.Packages) != 1 || m.Packages[0].Name != "jinja2" {
+		t.Errorf("packages = %+v", m.Packages)
+	}
+}
+
+func requirementsDoc(files ...[2]string) []any {
+	out := make([]any, len(files))
+	for i, f := range files {
+		out[i] = map[string]any{"name": f[0], "sha256": sha256Of(f[1]), "text": f[1]}
+	}
+	return out
+}
+
+func TestParsePipManifestReadsTheRequirementsFilesAManifestSigns(t *testing.T) {
+	doc := pipManifestDoc()
+	doc["requirements"] = requirementsDoc(
+		[2]string{"constraints.txt", "jinja2==3.1.6\r\n"},
+		[2]string{"requirements.txt", "\ufeff# web\njinja2[i18n]==3.1.6 \\\n\t--hash=sha256:" + testSHA256 + "\n"},
+	)
+	m, err := ParsePipManifest(encode(t, doc))
+	if err != nil {
+		t.Fatalf("ParsePipManifest: %v", err)
+	}
+	want := []RequirementsFile{
+		{Name: "constraints.txt", SHA256: sha256Of("jinja2==3.1.6\r\n"), Text: "jinja2==3.1.6\r\n"},
+		{Name: "requirements.txt", SHA256: sha256Of(m.Requirements[1].Text), Text: "\ufeff# web\njinja2[i18n]==3.1.6 \\\n\t--hash=sha256:" + testSHA256 + "\n"},
+	}
+	if m.RequirementsProblem != "" || !reflect.DeepEqual(m.Requirements, want) {
+		t.Errorf("requirements = %+v, problem %q; want %+v", m.Requirements, m.RequirementsProblem, want)
+	}
+}
+
+func TestParsePipManifestReadsNoRequirementsWhenTheKeyIsAbsent(t *testing.T) {
+	m, err := ParsePipManifest(encode(t, pipManifestDoc()))
+	if err != nil || m.Requirements != nil || m.RequirementsProblem != "" {
+		t.Errorf("requirements = %+v, problem %q, %v", m.Requirements, m.RequirementsProblem, err)
+	}
+}
+
+// requirementsProblem parses a manifest whose requirements key holds list
+// and returns the problem it reports, failing when the manifest is refused
+// or keeps any file.
+func requirementsProblem(t *testing.T, list any) string {
+	t.Helper()
+	doc := pipManifestDoc()
+	doc["requirements"] = list
+	m, err := ParsePipManifest(encode(t, doc))
+	if err != nil {
+		t.Fatalf("a broken list refused the manifest: %v", err)
+	}
+	if m.Requirements != nil || len(m.Packages) != 1 {
+		t.Errorf("a broken list kept %+v", m.Requirements)
+	}
+	return m.RequirementsProblem
+}
+
+func TestParsePipManifestReportsAFileWhoseSHA256DoesNotMatchNamingTheRule(t *testing.T) {
+	list := requirementsDoc([2]string{"requirements.txt", "jinja2==3.1.6\n"})
+	list[0].(map[string]any)["sha256"] = sha256Of("jinja2==3.1.5\n")
+	if got, want := requirementsProblem(t, list), "requirements[0].sha256 is not the sha256 of its text"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+	list[0].(map[string]any)["sha256"] = strings.ToUpper(sha256Of("jinja2==3.1.6\n"))
+	if got, want := requirementsProblem(t, list), "requirements[0].sha256 is not a lowercase hex sha256"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+}
+
+func TestParsePipManifestReportsAFileNameTheStoreRefuses(t *testing.T) {
+	const rule = "requirements[1].name is not a file name the collection's store accepts"
+	for _, name := range []string{"../requirements.txt", "dir/requirements.txt", ".hidden", "a..txt", "", strings.Repeat("a", 129), "req\u00e9.txt"} {
+		list := requirementsDoc([2]string{"constraints.txt", "x==1\n"}, [2]string{name, "jinja2==3.1.6\n"})
+		got := requirementsProblem(t, list)
+		if got != rule {
+			t.Errorf("name %q: problem = %q, want %q", name, got, rule)
+		}
+	}
+	list := requirementsDoc([2]string{"requirements.txt", "x==1\n"}, [2]string{"requirements.txt", "jinja2==3.1.6\n"})
+	if got, want := requirementsProblem(t, list), "requirements[1].name names a file the list already holds"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+}
+
+func TestParsePipManifestReportsAControlCharacterInAFile(t *testing.T) {
+	const rule = "requirements[0].text holds a control character other than tab, carriage return and line feed"
+	for _, text := range []string{"jinja2==3.1.6\x00\n", "# \x1b[31m\n", "jinja2==3.1.6\x7f\n", "a\u0085b\n", "\f\n"} {
+		if got := requirementsProblem(t, requirementsDoc([2]string{"requirements.txt", text})); got != rule {
+			t.Errorf("text %q: problem = %q, want %q", text, got, rule)
+		}
+	}
+	list := requirementsDoc([2]string{"requirements.txt", "x"})
+	list[0].(map[string]any)["text"] = "\xff\xfe"
+	if got, want := requirementsProblem(t, list), "requirements[0].text is not UTF-8"; got != want && got != "requirements[0].sha256 is not the sha256 of its text" {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+}
+
+func TestParsePipManifestReportsMoreThan32FilesOr4MiB(t *testing.T) {
+	var files [][2]string
+	for i := range MaxRequirements + 1 {
+		files = append(files, [2]string{fmt.Sprintf("r%02d.txt", i), "jinja2==3.1.6\n"})
+	}
+	if got, want := requirementsProblem(t, requirementsDoc(files...)), "requirements lists more than 32 files"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+	// Two files of 2.5 MiB each pass any bound on one file.
+	half := "# " + strings.Repeat("a", MaxRequirementsBytes*5/8) + "\n"
+	if got, want := requirementsProblem(t, requirementsDoc([2]string{"a.txt", half}, [2]string{"b.txt", half})), "requirements holds more than 4194304 bytes of text"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+	if got, want := requirementsProblem(t, map[string]any{"name": "requirements.txt"}), "requirements is not a list of files with a name, a sha256 and a text"; got != want {
+		t.Errorf("problem = %q, want %q", got, want)
+	}
+	exact := []RequirementsFile{{Name: "a.txt", Text: strings.Repeat("a", MaxRequirementsBytes)}}
+	exact[0].SHA256 = sha256Of(exact[0].Text)
+	if p := CheckRequirements(exact); p != "" {
+		t.Errorf("4 MiB in all reported %q, want it read", p)
+	}
+}
+
+func TestParsePipManifestReadsTheLargestListInBoundedAllocations(t *testing.T) {
+	doc := pipManifestDoc()
+	var files [][2]string
+	for i := range MaxRequirements {
+		files = append(files, [2]string{fmt.Sprintf("r%02d.txt", i), "# " + strings.Repeat("a", MaxRequirementsBytes/MaxRequirements-3) + "\n"})
+	}
+	doc["requirements"] = requirementsDoc(files...)
+	data := encode(t, doc)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	m, err := ParsePipManifest(data)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(m.Requirements) != MaxRequirements || m.RequirementsProblem != "" {
+		t.Fatalf("ParsePipManifest = %d files, %q, %v", len(m.Requirements), m.RequirementsProblem, err)
+	}
+	// The decoder's buffer, the raw list and the texts each hold the list
+	// once: a linear bound, far below what a quadratic read would take.
+	if got, bound := after.TotalAlloc-before.TotalAlloc, uint64(16*len(data)); got > bound {
+		t.Errorf("parsing a manifest of %d bytes allocated %d bytes, over %d", len(data), got, bound)
 	}
 }

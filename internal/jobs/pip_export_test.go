@@ -2003,7 +2003,7 @@ func TestPipExportRefusesAManifestTheImportCannotRead(t *testing.T) {
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	e := f.newPipExport(t)
 	w := pipWheelFile{PipPackage: PipPackage{Name: "demo", Version: "1.0", Wheel: &PipWheel{File: strings.Repeat("a", archive.MaxManifestSize)}}}
-	err := e.writeManifest([]pipWheelFile{w}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
+	err := e.writeManifest([]pipWheelFile{w}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "larger than the 16777216 bytes the import reads") {
 		t.Fatalf("writeManifest = %v, want the manifest refused for its size", err)
 	}
@@ -2439,13 +2439,13 @@ func TestPipExportRefusesAnAddWhoseArchiveAndReviewDisagree(t *testing.T) {
 	wheel := func(name, version string) pipWheelFile {
 		return pipWheelFile{PipPackage: PipPackage{Name: name, Version: version, Wheel: &PipWheel{File: name + "-" + version + "-py3-none-any.whl", Sha256: strings.Repeat("ab", 32)}}}
 	}
-	err := e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
+	err := e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "anyio@4.7.0") {
 		t.Errorf("writeManifest = %v, want anyio@4.7.0 refused: signed, not shipped", err)
 	}
 	e.Analysis.Result.Add.Packages = e.Analysis.Result.Add.Packages[:1]
 	e.Analysis.Result.Add.Packages = append(e.Analysis.Result.Add.Packages, AddedPackage{Name: "anyio", Version: "4.7.0", Via: "httpx"})
-	err = e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("anyio", "4.7.0"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{})
+	err = e.writeManifest([]pipWheelFile{wheel("httpx", "0.28.1"), wheel("anyio", "4.7.0"), wheel("urllib3", "1.26.0")}, report.ArchiveManifest{}, f.st.SigningKey(), analysisStatus{}, nil)
 	if err != nil {
 		t.Errorf("writeManifest = %v, want the add signed: every new wheel signed, every signed one shipped", err)
 	}
@@ -2951,5 +2951,160 @@ func TestPipExportShipsTheProposedSetForASelectionNamingOnePinAtItsProposal(t *t
 	}
 	if got, want := shippedOf(e.Analysis.Result.Packages), shippedOf(f.result.Proposed.Packages); !slices.Equal(got, want) {
 		t.Errorf("one pin at its proposal ships %v, want the proposed set %v", got, want)
+	}
+}
+
+// setAnalysisCopy writes the analysis's copy of a requirements file, which
+// a finished analysis never changes: a test stands for one that read text.
+func setAnalysisCopy(t *testing.T, e *PipExport, name, text string) {
+	t.Helper()
+	path := filepath.Join(e.Analysis.Dir, "requirements", name)
+	_ = os.Chmod(path, 0o600)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(e.Analysis.Result.Files, name) {
+		e.Analysis.Result.Files = append(e.Analysis.Result.Files, name)
+	}
+}
+
+// sealedRequirements runs e and returns the requirements its signed
+// manifest carries and the index it wrote beside them.
+func sealedRequirements(t *testing.T, e *PipExport) (archive.PipManifest, store.RequirementsInfo) {
+	t.Helper()
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	m, err := archive.ParsePipManifest(readFile(t, filepath.Join(e.Dir, "manifest.json")))
+	if err != nil {
+		t.Fatalf("ParsePipManifest: %v", err)
+	}
+	var info store.RequirementsInfo
+	if err := json.Unmarshal(readFile(t, filepath.Join(e.Dir, "requirements.json")), &info); err != nil {
+		t.Fatalf("requirements.json: %v", err)
+	}
+	return m, info
+}
+
+var theProposal = map[string][]string{"zipp": {"3.19.1"}}
+
+func TestPipExportSignsTheChangedRequirementsFilesInTheManifest(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, info := sealedRequirements(t, e)
+	const text = "attrs==23.1.1\nzipp==3.19.1\n"
+	want := []archive.RequirementsFile{{Name: "requirements.txt", SHA256: sha256Hex([]byte(text)), Text: text}}
+	if m.RequirementsProblem != "" || !reflect.DeepEqual(m.Requirements, want) {
+		t.Errorf("manifest requirements = %+v (%q), want %+v", m.Requirements, m.RequirementsProblem, want)
+	}
+	if m.FormatVersion != archive.PipFormatVersion {
+		t.Errorf("formatVersion = %d, want %d", m.FormatVersion, archive.PipFormatVersion)
+	}
+	if got := string(readFile(t, filepath.Join(e.Dir, "requirements", "requirements.txt"))); got != text {
+		t.Errorf("requirements/requirements.txt = %q, want %q", got, text)
+	}
+	if !info.InArchive || len(info.Files) != 1 || info.Files[0].SHA256 != want[0].SHA256 || len(info.Files[0].Pins) != 2 {
+		t.Fatalf("requirements.json = %+v", info)
+	}
+	if p := info.Files[0].Pins[1]; p.Name != "zipp" || p.Line != 2 || p.From != "3.19.0" || p.To != "3.19.1" || p.Major ||
+		!slices.Equal(p.Before, []string{"zipp==3.19.0"}) || !slices.Equal(p.After, []string{"zipp==3.19.1"}) {
+		t.Errorf("zipp's change = %+v", p)
+	}
+}
+
+func TestPipExportLeavesUnchangedRequirementsFilesOut(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setAnalysisCopy(t, e, "dev.txt", "# no pin here\n")
+	m, info := sealedRequirements(t, e)
+	if len(m.Requirements) != 1 || m.Requirements[0].Name != "requirements.txt" {
+		t.Errorf("manifest requirements = %+v, want requirements.txt alone", m.Requirements)
+	}
+	if info.Unchanged != 1 || len(info.Files) != 1 {
+		t.Errorf("requirements.json = %+v, want one changed and one unchanged", info)
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "requirements", "dev.txt")); !os.IsNotExist(err) {
+		t.Errorf("the unchanged dev.txt was written: %v", err)
+	}
+}
+
+func TestPipExportCarriesNoRequirementsPast4MiBAndSaysSo(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Five files under 1 MiB each, every one moved, pass 4 MiB together.
+	for i := range 5 {
+		setAnalysisCopy(t, e, fmt.Sprintf("extra%d.txt", i), "# "+strings.Repeat("a", 900<<10)+"\nattrs==23.1.0\n")
+	}
+	m, info := sealedRequirements(t, e)
+	if m.Requirements != nil || m.RequirementsProblem != "" {
+		t.Errorf("manifest requirements = %d files (%q), want the key absent", len(m.Requirements), m.RequirementsProblem)
+	}
+	if bytes.Contains(readFile(t, filepath.Join(e.Dir, "manifest.json")), []byte(`"requirements"`)) {
+		t.Error("manifest.json holds a requirements key past the bound")
+	}
+	if info.InArchive || len(info.Files) != 6 {
+		t.Errorf("requirements.json = inArchive %t, %d files; want the file offered and said out of the archive", info.InArchive, len(info.Files))
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "requirements", "requirements.txt")); err != nil {
+		t.Errorf("the rewritten file is not offered: %v", err)
+	}
+}
+
+func TestPipExportKeepsTheSameSHA256ForTheSameSelectionWithFiles(t *testing.T) {
+	f := newSelectionFixture(t)
+	var sums []string
+	var lists [][]archive.RequirementsFile
+	for range 2 {
+		e, err := f.chosenExport(t, theProposal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _ := sealedRequirements(t, e)
+		sums = append(sums, m.Archive.SHA256)
+		lists = append(lists, m.Requirements)
+	}
+	if sums[0] != sums[1] || len(lists[0]) != 1 || !reflect.DeepEqual(lists[0], lists[1]) {
+		t.Errorf("two seals gave %v and requirements %+v", sums, lists)
+	}
+}
+
+func TestPipExportWritesTheFilesFromTheAnalysissCopyNotTheProjects(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, theProposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setAnalysisCopy(t, e, "requirements.txt", "# as analysed\r\nattrs==23.1.0\r\nzipp==3.19.0\r\n")
+	m, _ := sealedRequirements(t, e)
+	if want := "# as analysed\r\nattrs==23.1.1\r\nzipp==3.19.1\r\n"; len(m.Requirements) != 1 || m.Requirements[0].Text != want {
+		t.Errorf("signed requirements = %+v, want the analysis's copy rewritten %q", m.Requirements, want)
+	}
+}
+
+func TestPipExportWritesNoRequirementsForThePinsAsWritten(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if bytes.Contains(readFile(t, filepath.Join(e.Dir, "manifest.json")), []byte(`"requirements"`)) {
+		t.Error("the pins as written carry a requirements key")
+	}
+	for _, name := range []string{"requirements", "requirements.json"} {
+		if _, err := os.Stat(filepath.Join(e.Dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s was written for the pins as written: %v", name, err)
+		}
 	}
 }

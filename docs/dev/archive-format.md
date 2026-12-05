@@ -182,6 +182,23 @@ The import report keeps the project and the review's figures in `crossing`, whic
 
 Before it signs the review, the export asks OSV again about every package the archive ships. It fails when a malicious-package entry now names one, when OSV does not answer, or when the deployment has no OSV address. The first two failures say to analyse again, except for a version the project's own files hold, which a new analysis keeps: an npm failure then names the version the project's tree holds and says to replace package.json, and a pip failure says to change the pin. The third says to set `SEALIFT_OSV_URL` and restart sealift. This read can only refuse: the signed facts are the analysis' own, so the same selection seals to the same sha256.
 
+## Rewritten requirements files
+
+A pip manifest may carry a top-level `requirements` list: the project's requirements files the seal rewrote, so the developer installs from the files that crossed. Each entry holds the file's `name`, the lowercase hex `sha256` of its text, and its `text`. Only the changed files are listed; a seal that moves no pin carries no key.
+
+The seal writes each file from the analysis's own copy of the requirements files and the hashes the analysis stored, never from the project's current files, so the same selection seals to the same sha256.
+
+The list holds at most 32 files and 4 MiB of text in all. Past either bound, or when a file breaks a rule below, the export keeps the list out of the manifest and says so: the export's `requirements.inArchive` is false, and the files stay downloadable from the connected side.
+
+`archive.ParsePipManifest` checks the list and reports a broken one in `RequirementsProblem` without refusing the manifest, so the import keeps no file and imports the wheels as before:
+
+1. At most 32 files and 4 MiB of text in all.
+2. Each name follows the store's rule: 1 to 128 letters, digits, dots, dashes and underscores, starting with a letter or digit, with no two dots in a row, and no name twice.
+3. `sha256` is lowercase hex and the sha256 of the text.
+4. The text is UTF-8 and holds no control character but tab, carriage return and line feed.
+
+The key does not change the `formatVersion`. An import that does not know it ignores it, as the manifest's rule 6 in [What `sealift import` checks](#what-sealift-import-checks) allows.
+
 ## manifest.json.sig
 
 An export writes `manifest.json.sig` beside `manifest.json`. It holds an Ed25519 signature (RFC 8032, pure, no context and no prehash) over the exact bytes of `manifest.json` as written. Carry the archive, `manifest.json` and `manifest.json.sig` together.
