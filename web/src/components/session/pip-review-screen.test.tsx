@@ -763,6 +763,14 @@ describe("a review on the proposed versions", () => {
     expect(screen.queryByRole("row", { name: /^orjson/ })).toBeNull()
   })
 
+  it("names the pin's place and the release that fixes it with no wheel on a reason row", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    const row = within(reasons).getByText("orjson").closest("li") as HTMLElement
+    expect(within(row).getByText("requirements.txt:6")).toBeDefined()
+    expect(row.textContent).toMatch(/fixed in 3\.9\.15, no wheel for the target/)
+  })
+
   it("shows each group's count with 0", () => {
     renderReview(proposal)
     expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()

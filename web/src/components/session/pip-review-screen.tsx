@@ -629,6 +629,8 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
               {cves.map(({ need, pkg }) => {
                 const kept = pkg.cves.filter(withoutFix).map(pipCve)
                 const single = kept.length === 1 ? kept[0] : undefined
+                // One release that fixes them all, published for other platforms only, is named; several are not.
+                const wheelless = [...new Set(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [cve.noWheelFix.version] : [])))]
                 return (
                   <ReasonRow
                     key={need.key}
@@ -639,6 +641,9 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                     more={single ? undefined : { label: `${plural(kept.length, "CVE", "CVEs")} of ${pipName(pkg)}`, content: <CveTable cves={kept} />, ruled: true }}
                   >
                     <PackageLine pkg={pkg} />
+                    {pkg.pinnedAt?.map((place) => (
+                      <p key={`${place.file}:${place.line}`} className="text-[12.5px] text-ink-2 [overflow-wrap:anywhere]">{`${place.file}:${place.line}`}</p>
+                    ))}
                     <div className="flex flex-wrap items-center gap-x-2">
                       {single ? (
                         <>
@@ -650,6 +655,11 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                       )}
                       {explainSeverity && need.key === firstSeverities ? <Term id="severity" /> : null}
                     </div>
+                    {wheelless.length === 1 ? (
+                      <p className="text-[12.5px] text-ink-2">
+                        fixed in <span className={cn(mono, "font-semibold text-ink")}>{wheelless[0]}</span>, no wheel for the target
+                      </p>
+                    ) : null}
                   </ReasonRow>
                 )
               })}
