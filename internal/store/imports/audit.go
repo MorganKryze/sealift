@@ -88,26 +88,54 @@ func (s *Store) Range(from, to time.Time, limit int) (imps []Audited, more, dama
 	return imps, more, damaged, nil
 }
 
-// capCarried keeps the first items of a's carried list that fit the row's
-// bounds and budget, counts the others in CarriedMore, and returns the bytes
-// it kept.
+// capCarried keeps the items of a's carried list that fit the row's bounds
+// and budget, counts the others in CarriedMore, and returns the bytes it
+// kept. Past the bounds it takes the next item of each kind in turn, so
+// sixty signalled packages leave a row's CVEs in view; the kept items stay
+// in the record's order.
 func capCarried(a *Audited, budget int) int {
 	if a.Kept == nil || len(a.Kept.Carried) == 0 {
 		return 0
 	}
 	room := min(budget, maxAuditRowBytes)
 	all, used := a.Kept.Carried, 0
-	n := 0
-	for n < len(all) && n < maxAuditCarried {
-		size := carriedBytes(all[n : n+1])
-		if used+size > room {
-			break
+	var kinds []string
+	queue := map[string][]int{}
+	for i, c := range all {
+		if _, ok := queue[c.Kind]; !ok {
+			kinds = append(kinds, c.Kind)
 		}
-		used += size
-		n++
+		queue[c.Kind] = append(queue[c.Kind], i)
+	}
+	keep := make([]bool, len(all))
+	n := 0
+	for took := true; took && n < maxAuditCarried; {
+		took = false
+		for _, kind := range kinds {
+			q := queue[kind]
+			if len(q) == 0 || n == maxAuditCarried {
+				continue
+			}
+			size := carriedBytes(all[q[0] : q[0]+1])
+			if used+size > room {
+				// A kind keeps its first items: one that does not fit ends it.
+				queue[kind] = nil
+				continue
+			}
+			used += size
+			keep[q[0]] = true
+			queue[kind] = q[1:]
+			n++
+			took = true
+		}
 	}
 	kept := *a.Kept
-	kept.Carried = slices.Clone(all[:n])
+	kept.Carried = make([]Carried, 0, n)
+	for i, c := range all {
+		if keep[i] {
+			kept.Carried = append(kept.Carried, c)
+		}
+	}
 	a.Kept = &kept
 	a.CarriedMore = len(all) - n
 	return used

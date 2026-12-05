@@ -1681,12 +1681,21 @@ components:
           minimum: 0
           description: >
             How many carried items the audit leaves out of carried to bound
-            its answer. The import's report lists them all. Absent when none.
+            its answer. Past the bound, the audit keeps the items of each kind
+            in turn, so no kind leaves the others out of view. The import's
+            report lists them all. Absent when none.
+        signalsChecked:
+          type: boolean
+          description: >
+            true when the kept review says the archive's packages were checked
+            for signals. Absent unless the state is kept, from a review sealed
+            before sealift read signals, and from every record written before
+            sealift kept the flag.
       required:
         - state
     CarriedItem:
       type: object
-      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
+      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin
       properties:
         kind:
           type: string
@@ -1701,7 +1710,7 @@ components:
             - pin
         subject:
           type: string
-          description: name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
+          description: name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency
         ids:
           type: array
           description: The CVE ids, on a cve item only
@@ -1710,6 +1719,17 @@ components:
         moves:
           type: integer
           description: The packages a jump moves, on a jump item only
+        signals:
+          type: integer
+          minimum: 1
+          description: >
+            How many signals the package carries, on a signal item only.
+            Absent from every record written before sealift kept signals.
+        from:
+          type: string
+          description: >
+            The version the resolve would have taken, on a pin item only.
+            Absent from every record written before sealift kept signals.
         peer:
           $ref: "#/components/schemas/CarriedPeer"
           description: >

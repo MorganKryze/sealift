@@ -384,11 +384,14 @@ type AuditReview struct {
 	// Carried What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier.
 	Carried *[]CarriedItem `json:"carried,omitempty"`
 
-	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none.
+	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. Past the bound, the audit keeps the items of each kind in turn, so no kind leaves the others out of view. The import's report lists them all. Absent when none.
 	CarriedMore *int `json:"carriedMore,omitempty"`
 
 	// Figures The review's figures. Absent unless the state is kept or figures.
 	Figures *CrossingReview `json:"figures,omitempty"`
+
+	// SignalsChecked true when the kept review says the archive's packages were checked for signals. Absent unless the state is kept, from a review sealed before sealift read signals, and from every record written before sealift kept the flag.
+	SignalsChecked *bool `json:"signalsChecked,omitempty"`
 
 	// State kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
 	State ReviewState `json:"state"`
@@ -419,8 +422,11 @@ type AuditRow struct {
 	Review   AuditReview     `json:"review"`
 }
 
-// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
+// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin
 type CarriedItem struct {
+	// From The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals.
+	From *string `json:"from,omitempty"`
+
 	// Ids The CVE ids, on a cve item only
 	Ids *[]string `json:"ids,omitempty"`
 
@@ -434,7 +440,10 @@ type CarriedItem struct {
 	Peer   *CarriedPeer `json:"peer,omitempty"`
 	Reason string       `json:"reason"`
 
-	// Subject name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
+	// Signals How many signals the package carries, on a signal item only. Absent from every record written before sealift kept signals.
+	Signals *int `json:"signals,omitempty"`
+
+	// Subject name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency
 	Subject string `json:"subject"`
 }
 

@@ -63,12 +63,21 @@ func auditRowOf(a imports.Audited) AuditRow {
 			if c.Moves > 0 {
 				item.Moves = &c.Moves
 			}
+			if c.Signals > 0 {
+				item.Signals = &c.Signals
+			}
+			if c.From != "" {
+				item.From = &c.From
+			}
 			if c.Peer != nil {
 				item.Peer = &CarriedPeer{Name: c.Peer.Name, Range: c.Peer.Range, ProjectVersion: c.Peer.ProjectVersion}
 			}
 			carried = append(carried, item)
 		}
 		row.Review.Carried = &carried
+		if imp.Kept.SignalsChecked {
+			row.Review.SignalsChecked = &imp.Kept.SignalsChecked
+		}
 		if a.CarriedMore > 0 {
 			row.Review.CarriedMore = &a.CarriedMore
 		}

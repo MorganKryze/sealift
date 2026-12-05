@@ -175,13 +175,13 @@ func carriedOf(r *archive.Review) []Carried {
 	if r == nil {
 		return out
 	}
-	// A dependency the archive lacks comes first: an audit row keeps its
-	// first items only, and a build fails on this one before any other.
+	// A dependency the archive lacks comes first: an audit row keeps each
+	// kind's first items, and a build fails on this one before any other.
 	for _, m := range r.Missing {
 		out = append(out, Carried{Kind: carriedMissing, Subject: m.Dependency + "@" + m.Version, Reason: m.Reason})
 	}
-	// Signals and pins come before the CVEs, so an audit row's first items
-	// keep them: they are what a CVE database does not see.
+	// Signals and pins come before the CVEs: they are what a CVE database
+	// does not see.
 	for _, sp := range r.Signals {
 		if len(sp.Signals) == 0 {
 			continue // facts not read ask no reason

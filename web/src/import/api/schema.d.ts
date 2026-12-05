@@ -740,22 +740,28 @@ export interface components {
             figures?: components["schemas"]["CrossingReview"];
             /** @description What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier. */
             carried?: components["schemas"]["CarriedItem"][];
-            /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
+            /** @description How many carried items the audit leaves out of carried to bound its answer. Past the bound, the audit keeps the items of each kind in turn, so no kind leaves the others out of view. The import's report lists them all. Absent when none. */
             carriedMore?: number;
+            /** @description true when the kept review says the archive's packages were checked for signals. Absent unless the state is kept, from a review sealed before sealift read signals, and from every record written before sealift kept the flag. */
+            signalsChecked?: boolean;
         };
-        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry */
+        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin */
         CarriedItem: {
             /**
              * @description missing is absent from every record written before sealift recorded it; signal and pin from every record written before sealift kept signals.
              * @enum {string}
              */
             kind: "cve" | "jump" | "yanked" | "peer" | "missing" | "signal" | "pin";
-            /** @description name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency */
+            /** @description name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency */
             subject: string;
             /** @description The CVE ids, on a cve item only */
             ids?: string[];
             /** @description The packages a jump moves, on a jump item only */
             moves?: number;
+            /** @description How many signals the package carries, on a signal item only. Absent from every record written before sealift kept signals. */
+            signals?: number;
+            /** @description The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals. */
+            from?: string;
             /** @description The peer, on a peer item only. Absent from every record written by sealift 0.8.0 or earlier. */
             peer?: components["schemas"]["CarriedPeer"];
             reason: string;

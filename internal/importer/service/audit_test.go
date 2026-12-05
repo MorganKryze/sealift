@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 	"github.com/MorganKryze/sealift/internal/store/imports"
+	"go.yaml.in/yaml/v3"
 )
 
 var (
@@ -278,5 +280,107 @@ func TestAnswersACarriedPeerConflictWithItsPeer(t *testing.T) {
 	}}
 	if row.Review.Carried == nil || !reflect.DeepEqual(*row.Review.Carried, want) {
 		t.Errorf("carried %s, want %s", mustJSON(row.Review.Carried), mustJSON(want))
+	}
+}
+
+func TestAnswersSignalsNotCheckedForAnImportSealedBeforeSignals(t *testing.T) {
+	r := newReportRig(t)
+	before := record(idAt(0), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	before.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
+	checked := record(idAt(1), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	checked.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}, SignalsChecked: true}
+	for _, imp := range []imports.Import{before, checked} {
+		r.plant(t, imp)
+		r.plantReview(t, imp, &archive.Review{})
+	}
+	a := readAudit(t, r.get(auditPath(auditFrom, auditTo), "b"))
+	if got := rowOf(t, a, idAt(0)).Review.SignalsChecked; got != nil {
+		t.Errorf("an import sealed before signals answers signalsChecked %v, want it absent", *got)
+	}
+	if got := rowOf(t, a, idAt(1)).Review.SignalsChecked; got == nil || !*got {
+		t.Errorf("an import whose signals were checked answers signalsChecked %v, want true", got)
+	}
+}
+
+func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
+	r := newReportRig(t)
+	carried := []imports.Carried{
+		{Kind: "signal", Subject: "colord@2.9.4", Signals: 2, Reason: "Attested from the same repository."},
+		{Kind: "pin", Subject: "colord@2.9.3", From: "2.9.4", Reason: "Held at the version the earlier account published."},
+	}
+	imp := record(idAt(0), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	imp.Kept = &imports.Kept{Review: true, Carried: carried, SignalsChecked: true}
+	r.plant(t, imp)
+	r.plantReview(t, imp, &archive.Review{})
+
+	// Sixty signalled packages come before three CVEs in the record: past
+	// fifty items, the row still keeps the CVEs in view.
+	many := make([]imports.Carried, 0, 63)
+	for i := range 60 {
+		many = append(many, imports.Carried{Kind: "signal", Subject: fmt.Sprintf("dep-%02d@1.0.0", i), Signals: 1, Reason: "kept on purpose"})
+	}
+	for i := range 3 {
+		many = append(many, imports.Carried{Kind: "cve", Subject: fmt.Sprintf("lib-%d@1.0.0", i), IDs: []string{"CVE-2026-0001"}, Reason: "not reachable"})
+	}
+	big := record(idAt(1), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
+	big.Kept = &imports.Kept{Review: true, Carried: many, SignalsChecked: true}
+	r.plant(t, big)
+	r.plantReview(t, big, &archive.Review{})
+
+	a := readAudit(t, r.get(auditPath(auditFrom, auditTo), "b"))
+	want := []CarriedItem{
+		{Kind: Signal, Subject: "colord@2.9.4", Signals: ptr(2), Reason: "Attested from the same repository."},
+		{Kind: Pin, Subject: "colord@2.9.3", From: ptr("2.9.4"), Reason: "Held at the version the earlier account published."},
+	}
+	if got := rowOf(t, a, idAt(0)).Review.Carried; got == nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("carried %s, want %s", mustJSON(got), mustJSON(want))
+	}
+
+	row := rowOf(t, a, idAt(1)).Review
+	if row.Carried == nil || row.CarriedMore == nil {
+		t.Fatalf("review %s, want a capped list and the count of the rest", mustJSON(row))
+	}
+	kinds := map[CarriedItemKind]int{}
+	for _, c := range *row.Carried {
+		kinds[c.Kind]++
+	}
+	if len(*row.Carried) != 50 || *row.CarriedMore != 13 || kinds[Cve] != 3 || kinds[Signal] != 47 {
+		t.Errorf("row carries %v and %d more, want 47 signals, 3 CVEs and 13 more", kinds, *row.CarriedMore)
+	}
+	if first := (*row.Carried)[0]; first.Subject != "dep-00@1.0.0" {
+		t.Errorf("row opens on %s, want the record's first item", first.Subject)
+	}
+}
+
+func TestKeepsTheContractsVersion1WithTheAuditsNewFieldsOptional(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "import.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Info       struct{ Version string }
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string
+				Properties map[string]any
+			}
+		}
+	}
+	if err := yaml.Unmarshal(b, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Info.Version != "1" {
+		t.Errorf("version %q, want 1", spec.Info.Version)
+	}
+	for schema, fields := range map[string][]string{"CarriedItem": {"signals", "from"}, "AuditReview": {"signalsChecked"}} {
+		s := spec.Components.Schemas[schema]
+		for _, f := range fields {
+			if _, ok := s.Properties[f]; !ok {
+				t.Errorf("%s has no %s", schema, f)
+			}
+			if slices.Contains(s.Required, f) {
+				t.Errorf("%s requires %s, want it optional", schema, f)
+			}
+		}
 	}
 }
