@@ -139,23 +139,33 @@ func TestResolveSelectionRefusesWhatTheAnalysisCannotResolve(t *testing.T) {
 }
 
 func TestResolveSelectionRefusesAnAnalysisThatRecordedNoReleaseCut(t *testing.T) {
-	f := newSelectionFixture(t)
-	res := f.result
-	res.ReleaseCut = nil
-	path := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses", f.analysis, "pip-result.json")
-	if err := f.st.WriteJSON(path, res); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
-	var refused *ErrSelectionRefused
-	if want := "this analysis did not record its release cut; analyse again to choose versions"; !errors.As(err, &refused) || refused.Cause != want {
-		t.Errorf("err = %v, want the refusal %q", err, want)
-	}
-	if n := len(chosenCalls(f.uv, "zipp==3.19.2")); n != 0 {
-		t.Errorf("uv resolved the chosen set %d times, want none", n)
-	}
-	if _, err := os.Stat(filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "selections")); !os.IsNotExist(err) {
-		t.Errorf("a refused selection left a record: stat err = %v", err)
+	for _, tc := range []struct {
+		name string
+		drop func(*PipResult)
+	}{
+		{"with no release cut", func(r *PipResult) { r.ReleaseCut = nil }},
+		{"with no pin cut", func(r *PipResult) { r.PinCut = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSelectionFixture(t)
+			res := f.result
+			tc.drop(&res)
+			path := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses", f.analysis, "pip-result.json")
+			if err := f.st.WriteJSON(path, res); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+			var refused *ErrSelectionRefused
+			if want := "this analysis did not record its release cut; analyse again to choose versions"; !errors.As(err, &refused) || refused.Cause != want {
+				t.Errorf("err = %v, want the refusal %q", err, want)
+			}
+			if n := len(chosenCalls(f.uv, "zipp==3.19.2")); n != 0 {
+				t.Errorf("uv resolved the chosen set %d times, want none", n)
+			}
+			if _, err := os.Stat(filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "selections")); !os.IsNotExist(err) {
+				t.Errorf("a refused selection left a record: stat err = %v", err)
+			}
+		})
 	}
 }
 
@@ -222,8 +232,25 @@ func TestResolveSelectionKeysASelectionByItsCheckedContentNotItsOrder(t *testing
 	}
 }
 
+// queuedEarlier moves the fixture's analysis to the id of a job queued an
+// hour before its run started, as a job waiting behind another is.
+func (f *selectionFixture) queuedEarlier(t *testing.T) {
+	t.Helper()
+	at, err := store.JobCreatedAt(f.analysis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := at.Add(-time.Hour).Format("20060102T150405Z")
+	dir := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses")
+	if err := os.Rename(filepath.Join(dir, f.analysis), filepath.Join(dir, earlier)); err != nil {
+		t.Fatal(err)
+	}
+	f.analysis = earlier
+}
+
 func TestResolveSelectionResolvesWithTheAnalysissIndexTargetAndCut(t *testing.T) {
 	f := newSelectionFixture(t)
+	f.queuedEarlier(t)
 	set := f.st.Settings()
 	set.MinReleaseAgeDays = 30
 	if err := f.st.UseSettings(set); err != nil {
@@ -235,13 +262,15 @@ func TestResolveSelectionResolvesWithTheAnalysissIndexTargetAndCut(t *testing.T)
 		t.Fatalf("%d resolves of the chosen set, want 1", len(calls))
 	}
 	in := calls[0]
-	info, err := f.st.AnalysisInfo(f.a.Project.ID, f.analysis)
-	if err != nil {
-		t.Fatal(err)
+	// The analysis held its pins to its run's start and the rest 7 days
+	// earlier, whenever it was queued.
+	started := f.result.ReleaseCut.Add(7 * 24 * time.Hour)
+	if f.result.PinCut == nil || !f.result.PinCut.Equal(started) {
+		t.Errorf("pip-result.json records the pin cut %v, want %s", f.result.PinCut, started)
 	}
-	if in.Index != f.a.Index.Index || in.Target != f.result.Target || !in.ExcludeNewer.Equal(*f.result.ReleaseCut) || !in.ExemptUntil.Equal(info.CreatedAt) {
+	if in.Index != f.a.Index.Index || in.Target != f.result.Target || !in.ExcludeNewer.Equal(*f.result.ReleaseCut) || !in.ExemptUntil.Equal(started) {
 		t.Errorf("resolved with index %q, target %+v, cut %s, exempt until %s; want %q, %+v, %s, %s",
-			in.Index, in.Target, in.ExcludeNewer, in.ExemptUntil, f.a.Index.Index, f.result.Target, f.result.ReleaseCut, info.CreatedAt)
+			in.Index, in.Target, in.ExcludeNewer, in.ExemptUntil, f.a.Index.Index, f.result.Target, f.result.ReleaseCut, started)
 	}
 	if !strings.Contains(string(in.Requirements), "attrs==23.1.0") {
 		t.Errorf("requirements = %q, want attrs at its pinned version", in.Requirements)

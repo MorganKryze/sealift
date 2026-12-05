@@ -175,7 +175,7 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	if len(chosen) == 0 || maps.Equal(chosen, proposalOf(result)) {
 		return store.SelectionInfo{Key: key, Selection: chosen, State: store.SelectionResolved, Started: info.CreatedAt}, true, nil
 	}
-	if result.ReleaseCut == nil {
+	if result.ReleaseCut == nil || result.PinCut == nil {
 		return store.SelectionInfo{}, false, refuseSelection("this analysis did not record its release cut; analyse again to choose versions")
 	}
 
@@ -264,7 +264,7 @@ func (s *Service) resolveChosen(ctx context.Context, run selectionRun) (PipSelec
 		return PipSelectionSet{}, nil, err
 	}
 	defer os.RemoveAll(dir)
-	start := run.analysis.CreatedAt
+	start := *res.PinCut
 	project := run.project
 	project.PipTarget = res.Target
 	settings := s.store.Settings()
@@ -272,11 +272,13 @@ func (s *Service) resolveChosen(ctx context.Context, run selectionRun) (PipSelec
 		Store: s.store, Tools: s.tools, Uv: run.uv, Trivy: s.trivy, Index: run.index, OSV: run.osv,
 		Project: project, Review: s.Review, Dir: dir, ID: run.analysis.ID, now: s.now,
 		Settings: store.Settings{
+			// The messages name the age in days; the cut itself is the
+			// analysis's, as heldCut below.
 			MinReleaseAgeDays:  int(start.Sub(*res.ReleaseCut) / (24 * time.Hour)),
 			ResolveParallelism: settings.ResolveParallelism,
 		},
 	}
-	r := &pipRun{stepLog: stepLog{ctx: ctx, root: s.store.Root(), emit: func(Event) {}}, a: a, createdAt: start, start: start}
+	r := &pipRun{stepLog: stepLog{ctx: ctx, root: s.store.Root(), emit: func(Event) {}}, a: a, createdAt: start, start: start, heldCut: res.ReleaseCut}
 	if err := r.readAnalysisSet(filepath.Join(project.Dir, "analyses", run.analysis.ID), res); err != nil {
 		return PipSelectionSet{}, nil, err
 	}

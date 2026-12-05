@@ -799,7 +799,7 @@ func TestPipResultHoldsExactlyTheResolvedSet(t *testing.T) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		t.Fatal(err)
 	}
-	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "pins", "releaseCut", "signals", "signalsChecked", "target", "warnings"}) {
+	if keys := slices.Sorted(maps.Keys(top)); !slices.Equal(keys, []string{"advisories", "blocking", "files", "packages", "pinCut", "pins", "releaseCut", "signals", "signalsChecked", "target", "warnings"}) {
 		t.Errorf("pip-result.json keys = %v", keys)
 	}
 	if string(top["blocking"]) != "[]" {

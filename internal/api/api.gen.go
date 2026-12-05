@@ -1037,6 +1037,9 @@ type PipAnalysisResult struct {
 	// Packages The resolved set, sorted by normalized name
 	Packages []PipPackage `json:"packages"`
 
+	// PinCut The upload time the pins' own versions were held to: the analysis's start, to the second. A chosen set's pins are held to it as well. Absent when releaseCut is.
+	PinCut *time.Time `json:"pinCut,omitempty"`
+
 	// Pins Each exact pin the target installs, once per package, whose package the set holds at its pinned version, with its newer releases and the proposal, sorted by name. Absent from an add, from an update with no such pin, and from an analysis written before this release.
 	Pins *[]PipPin `json:"pins,omitempty"`
 

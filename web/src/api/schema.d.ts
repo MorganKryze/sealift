@@ -1234,6 +1234,11 @@ export interface components {
              * @description The upload time the packages no pin fixes were held to, which a chosen set is held to as well. Absent with no ranked pin, and from an analysis written before this release.
              */
             releaseCut?: string;
+            /**
+             * Format: date-time
+             * @description The upload time the pins' own versions were held to: the analysis's start, to the second. A chosen set's pins are held to it as well. Absent when releaseCut is.
+             */
+            pinCut?: string;
             /** @description What each CVE id that the packages' cves lists name does, keyed by id, from the Trivy report. Absent from an analysis written before advisories were kept, and when no CVE has a title, a description or a date. */
             advisories?: {
                 [key: string]: components["schemas"]["Advisory"];

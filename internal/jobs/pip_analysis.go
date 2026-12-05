@@ -84,6 +84,10 @@ type PipResult struct {
 	// to, which a chosen set is held to as well; absent with no ranked
 	// pin, and before sealift kept chosen sets.
 	ReleaseCut *time.Time `json:"releaseCut,omitempty"`
+	// PinCut is the upload time the pins' own versions were held to: the
+	// run's start, to the second. A chosen set's pins are held to it as
+	// well. Absent when ReleaseCut is.
+	PinCut *time.Time `json:"pinCut,omitempty"`
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold
@@ -215,6 +219,9 @@ type pipRun struct {
 	// alsoHeld names the packages a chosen set holds beside those its
 	// signals read, so a look-alike of any of them is named.
 	alsoHeld []string
+	// heldCut is the release cut of the analysis a chosen set is resolved
+	// for; nil in an analysis, which takes it from its start and settings.
+	heldCut *time.Time
 }
 
 func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result.json") }
@@ -223,6 +230,9 @@ func (r *pipRun) resultPath() string { return filepath.Join(r.a.Dir, "pip-result
 // resolves it, and choose-wheels picks its wheel, among the files uploaded
 // before it.
 func (r *pipRun) releaseCut() time.Time {
+	if r.heldCut != nil {
+		return *r.heldCut
+	}
 	return r.start.Add(-time.Duration(r.a.Settings.MinReleaseAgeDays) * 24 * time.Hour)
 }
 
