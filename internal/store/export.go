@@ -34,6 +34,9 @@ type ExportInfo struct {
 	// an export that moved no pin, an npm export, and an export written
 	// before rewritten files.
 	Requirements *RequirementsInfo `json:"requirements,omitempty"`
+	// RequirementsErr is why requirements.json, present, did not read;
+	// Requirements is then nil though the seal may have rewritten files.
+	RequirementsErr error `json:"-"`
 }
 
 // RequirementsInfo is what a pip seal did to the project's requirements
@@ -272,6 +275,7 @@ func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 	// an index that does not read hides the rewritten files, not the export.
 	if req, err := readRequirementsInfo(filepath.Join(dir, "requirements.json")); err != nil {
 		slog.Warn("store: leaving out an export's unreadable requirements index", "project", projectID, "id", id, "error", err)
+		info.RequirementsErr = fmt.Errorf("store: read requirements.json for %s: %w", id, err)
 	} else {
 		info.Requirements = req
 	}

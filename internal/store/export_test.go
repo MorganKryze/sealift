@@ -285,7 +285,22 @@ func TestExportsKeepAnExportWhoseRequirementsIndexDoesNotRead(t *testing.T) {
 			if err != nil || info.Requirements != nil || len(info.Files) != 2 {
 				t.Errorf("ExportInfo = %+v, %v; want the export without its requirements", info, err)
 			}
+			if info.RequirementsErr == nil || got[0].RequirementsErr == nil {
+				t.Errorf("RequirementsErr = %v, listed %v; want the read error kept", info.RequirementsErr, got[0].RequirementsErr)
+			}
 		})
+	}
+}
+
+func TestExportWithoutRequirementsIndexKeepsNoReadError(t *testing.T) {
+	s := openTestStore(t)
+	writeExportDir(t, s, "20260917T101502Z", map[string]string{
+		"manifest.json":      `{"analysisId":"20260916T090000Z"}`,
+		"sealift-pip.tar.gz": "data",
+	})
+	info, err := s.ExportInfo("proj-1", "20260917T101502Z")
+	if err != nil || info.Requirements != nil || info.RequirementsErr != nil {
+		t.Errorf("ExportInfo = %+v, %v; want no requirements and no read error", info, err)
 	}
 }
 

@@ -4056,6 +4056,30 @@ func TestRequirementsZipAnswers404WhenTheSealChangedNoFile(t *testing.T) {
 	}
 }
 
+func TestRequirementsZipAnswers500WhenTheIndexDoesNotRead(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), []byte(`{"files":`), 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if got.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), "requirements.json") {
+		t.Errorf("zip of an export whose index does not read: status = %d, body %s; want 500 naming the index", got.StatusCode, body)
+	}
+}
+
 func TestRequirementsChangesReachTheExportAndTheProjectsList(t *testing.T) {
 	srv, h := newTestServer(t)
 	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)

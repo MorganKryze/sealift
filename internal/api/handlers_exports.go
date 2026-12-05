@@ -259,6 +259,11 @@ func (h *Handlers) DownloadExportRequirementsZip(_ context.Context, req Download
 	if err != nil {
 		return fail(err)
 	}
+	// An index that does not read says nothing about what the seal
+	// rewrote, so it answers 500 with its cause rather than 404.
+	if info.RequirementsErr != nil {
+		return fail(info.RequirementsErr)
+	}
 	if info.Requirements == nil || len(info.Requirements.Files) == 0 {
 		return fail(store.ErrNotFound)
 	}
