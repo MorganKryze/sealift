@@ -1158,6 +1158,26 @@ components:
             sealed before sealift recorded it.
           items:
             $ref: "#/components/schemas/SignedMissing"
+        signalsChecked:
+          $ref: "#/components/schemas/SignedSignalsChecked"
+        signals:
+          type: array
+          description: >
+            The shipped packages with a supply-chain signal, worst first as the
+            review signed them, each with its reason. A package whose facts
+            were not read holds notRead, no signal and no reason. Absent from
+            a review with none, and from every archive sealed before sealift
+            read signals.
+          items:
+            $ref: "#/components/schemas/SignedSignalled"
+        pins:
+          type: array
+          description: >
+            The hidden dependencies held to another version than the resolve
+            would take, each with its reason. Absent from a review with none,
+            and from every archive sealed before sealift read signals.
+          items:
+            $ref: "#/components/schemas/SignedPin"
       required:
         - updates
         - kept
@@ -1165,6 +1185,233 @@ components:
         - left
         - unchanged
         - yanked
+    SignedSignalsChecked:
+      type: object
+      description: >
+        When and against what the signals were read: the UTC day, the registry
+        or index host, OSV's host and each popular list's version. Absent from
+        every archive sealed before sealift read signals, whose packages were
+        not checked.
+      properties:
+        day:
+          type: string
+        registry:
+          type: string
+        osv:
+          type: string
+        lists:
+          type: array
+          items:
+            type: string
+      required:
+        - day
+        - registry
+        - osv
+    SignedSignalled:
+      type: object
+      description: A shipped package with its signals, as the review signed it.
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        path:
+          type: array
+          description: The names from a direct dependency to the package's parent. Absent for a direct dependency.
+          items:
+            type: string
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignedSignal"
+        notRead:
+          type: array
+          description: The facts that were not read, which raised no signal.
+          items:
+            type: string
+        reason:
+          type: string
+      required:
+        - name
+        - version
+        - signals
+        - reason
+    SignedSignal:
+      type: object
+      description: One signal, with the UTC day it was seen, its source and its raw facts.
+      properties:
+        kind:
+          type: string
+          enum: [new-publisher, provenance-gone, look-alike, new-package, install-script]
+        seen:
+          type: string
+        source:
+          $ref: "#/components/schemas/SignedSignalSource"
+        facts:
+          $ref: "#/components/schemas/SignedSignalFacts"
+      required:
+        - kind
+        - seen
+        - source
+        - facts
+    SignedSignalSource:
+      type: object
+      description: Where a signal's facts were read, registry, popular or project.
+      properties:
+        kind:
+          type: string
+        host:
+          type: string
+        list:
+          type: string
+          description: The popular list's version, its date and the sha256 of its file.
+        project:
+          type: string
+        crossing:
+          type: string
+      required:
+        - kind
+    SignedSignalFacts:
+      type: object
+      description: >
+        A signal's raw facts: each kind sets its own fields, the others are
+        absent. Dates are UTC days or RFC 3339 instants in UTC.
+      properties:
+        publisher:
+          type: string
+        published:
+          type: string
+        earlier:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignedRun"
+        earlierCount:
+          type: integer
+        attested:
+          type: boolean
+        repository:
+          type: string
+        before:
+          $ref: "#/components/schemas/SignedAttested"
+        like:
+          type: string
+        rule:
+          type: string
+        edits:
+          type: integer
+        rank:
+          type: integer
+        downloads:
+          type: integer
+          format: int64
+        period:
+          type: string
+        created:
+          type: string
+        versions:
+          type: integer
+        script:
+          type: string
+        command:
+          type: string
+        previous:
+          type: string
+        notRead:
+          type: array
+          items:
+            type: string
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignedRole"
+        recorded:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignedRole"
+    SignedRun:
+      type: object
+      description: Consecutive earlier versions by one publisher.
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        count:
+          type: integer
+        firstDate:
+          type: string
+        lastDate:
+          type: string
+        publisher:
+          type: string
+        repository:
+          type: string
+        workflow:
+          type: string
+      required:
+        - from
+        - to
+        - count
+        - firstDate
+        - lastDate
+        - publisher
+    SignedAttested:
+      type: object
+      description: What the attestation of the version before said.
+      properties:
+        version:
+          type: string
+        published:
+          type: string
+        repository:
+          type: string
+        workflow:
+          type: string
+        ref:
+          type: string
+        builtBy:
+          type: string
+        statement:
+          type: string
+        logIndex:
+          type: integer
+          format: int64
+      required:
+        - version
+    SignedRole:
+      type: object
+      description: An account and its role on a pip project.
+      properties:
+        role:
+          type: string
+        user:
+          type: string
+      required:
+        - role
+        - user
+    SignedPin:
+      type: object
+      description: A hidden dependency held to another version, with the version the resolve would have taken.
+      properties:
+        name:
+          type: string
+        from:
+          type: string
+          description: The version the resolve would have taken.
+        to:
+          type: string
+          description: The version pinned.
+        path:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+      required:
+        - name
+        - from
+        - to
+        - reason
     ReviewUpdate:
       type: object
       description: A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity
@@ -1434,25 +1681,36 @@ components:
           minimum: 0
           description: >
             How many carried items the audit leaves out of carried to bound
-            its answer. The import's report lists them all. Absent when none.
+            its answer. Past the bound, the audit keeps the items of each kind
+            in turn, so no kind leaves the others out of view. The import's
+            report lists them all. Absent when none.
+        signalsChecked:
+          type: boolean
+          description: >
+            true when the kept review says the archive's packages were checked
+            for signals. Absent unless the state is kept, from a review sealed
+            before sealift read signals, and from every record written before
+            sealift kept the flag.
       required:
         - state
     CarriedItem:
       type: object
-      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
+      description: The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin
       properties:
         kind:
           type: string
-          description: missing is absent from every record written before sealift recorded it.
+          description: missing is absent from every record written before sealift recorded it; signal and pin from every record written before sealift kept signals.
           enum:
             - cve
             - jump
             - yanked
             - peer
             - missing
+            - signal
+            - pin
         subject:
           type: string
-          description: name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
+          description: name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency
         ids:
           type: array
           description: The CVE ids, on a cve item only
@@ -1461,6 +1719,25 @@ components:
         moves:
           type: integer
           description: The packages a jump moves, on a jump item only
+        signals:
+          type: integer
+          minimum: 1
+          description: >
+            How many signals the package carries, on a signal item only.
+            Absent from every record written before sealift kept signals.
+        facts:
+          type: array
+          description: >
+            Each signal of the package in short, in the signed review's
+            order, on a signal item only. Absent from every record written
+            before sealift kept them: such an item holds its count alone.
+          items:
+            $ref: "#/components/schemas/CarriedSignal"
+        from:
+          type: string
+          description: >
+            The version the resolve would have taken, on a pin item only.
+            Absent from every record written before sealift kept signals.
         peer:
           $ref: "#/components/schemas/CarriedPeer"
           description: >
@@ -1472,6 +1749,56 @@ components:
         - kind
         - subject
         - reason
+    CarriedSignal:
+      type: object
+      description: One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short.
+      properties:
+        kind:
+          type: string
+          enum: [new-publisher, provenance-gone, look-alike, new-package, install-script]
+        seen:
+          type: string
+        source:
+          $ref: "#/components/schemas/SignedSignalSource"
+        fact:
+          $ref: "#/components/schemas/CarriedFact"
+      required:
+        - kind
+        - seen
+        - source
+        - fact
+    CarriedFact:
+      type: object
+      description: >
+        A signal's fact in short, as signed: each kind sets its own fields,
+        the others are absent. new-publisher sets account, the account that
+        published the version, or on PyPI the first account with a new role,
+        with role and others; provenance-gone sets attested and repository;
+        look-alike sets like; new-package sets created; install-script sets
+        script.
+      properties:
+        account:
+          type: string
+        role:
+          type: string
+          description: The account's new role on PyPI
+        others:
+          type: integer
+          description: How many other new roles the signal holds on PyPI
+        attested:
+          type: boolean
+        repository:
+          type: string
+          description: The repository that built an attested version
+        like:
+          type: string
+          description: The known name a look-alike resembles
+        created:
+          type: string
+          description: When the package was created, an RFC 3339 instant in UTC
+        script:
+          type: string
+          description: The install script the version adds
     CarriedPeer:
       type: object
       description: The peer of a carried peer conflict, its range and the version the project holds

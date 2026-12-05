@@ -25,4 +25,11 @@ describe("queueAnalysis", () => {
     await queueAnalysis("p1", "a1", without)
     expect(call()[1]?.body).toBeUndefined()
   })
+
+  it("sends the pins with the retried analysis", async () => {
+    const call = sent()
+    await queueAnalysis("p1", "a1", undefined, [{ name: "tar-fs", version: "2.1.3", reason: "Held until tarfs-maint is confirmed" }])
+    expect(call()[0]).toContain("/projects/p1/analyses?retry=a1")
+    expect(JSON.parse(String(call()[1]?.body))).toEqual({ pins: [{ name: "tar-fs", version: "2.1.3", reason: "Held until tarfs-maint is confirmed" }] })
+  })
 })

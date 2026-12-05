@@ -63,12 +63,24 @@ func auditRowOf(a imports.Audited) AuditRow {
 			if c.Moves > 0 {
 				item.Moves = &c.Moves
 			}
+			if c.Signals > 0 {
+				item.Signals = &c.Signals
+			}
+			if c.Facts != nil {
+				item.Facts = carriedSignalsOf(c.Facts)
+			}
+			if c.From != "" {
+				item.From = &c.From
+			}
 			if c.Peer != nil {
 				item.Peer = &CarriedPeer{Name: c.Peer.Name, Range: c.Peer.Range, ProjectVersion: c.Peer.ProjectVersion}
 			}
 			carried = append(carried, item)
 		}
 		row.Review.Carried = &carried
+		if imp.Kept.SignalsChecked {
+			row.Review.SignalsChecked = &imp.Kept.SignalsChecked
+		}
 		if a.CarriedMore > 0 {
 			row.Review.CarriedMore = &a.CarriedMore
 		}
@@ -76,4 +88,30 @@ func auditRowOf(a imports.Audited) AuditRow {
 		row.Review.Figures = figuresOf(imp)
 	}
 	return row
+}
+
+// carriedSignalsOf is each carried signal in the contract's shape.
+func carriedSignalsOf(facts []imports.CarriedSignal) *[]CarriedSignal {
+	out := make([]CarriedSignal, len(facts))
+	for i, sig := range facts {
+		src, f := sig.Source, sig.Fact
+		out[i] = CarriedSignal{
+			Kind: CarriedSignalKind(sig.Kind), Seen: sig.Seen,
+			Source: SignedSignalSource{Kind: src.Kind, Host: set(src.Host), List: set(src.List), Project: set(src.Project), Crossing: set(src.Crossing)},
+			Fact: CarriedFact{
+				Account: set(f.Account), Role: set(f.Role), Others: set(f.Others), Attested: f.Attested,
+				Repository: set(f.Repository), Like: set(f.Like), Created: set(f.Created), Script: set(f.Script),
+			},
+		}
+	}
+	return &out
+}
+
+// set points at v, or is nil for its zero value, which the record omits.
+func set[T comparable](v T) *T {
+	var zero T
+	if v == zero {
+		return nil
+	}
+	return &v
 }

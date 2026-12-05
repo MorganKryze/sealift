@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Audit } from "@/import/api/queries"
+import { dayWords } from "@/lib/signals"
 
-import { auditCsv, carriedLabel, carriedWords, csvCell } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedWords, csvCell, seenStamps, shortFact, type Carried, type CarriedSignal } from "./audit-csv"
 
 // Los Angeles sits west of UTC, so a time early in a UTC day falls on the day before.
 vi.hoisted(() => {
@@ -31,6 +32,7 @@ function row(over: Partial<Row> = {}): Row {
     review: {
       state: "kept",
       figures: { updated: 17, cvesBefore: [1, 10, 11, 3, 2], cvesAfter: [0, 1, 1, 0, 1], carried: 1, jumps: 2 },
+      signalsChecked: true,
       carried: [
         { kind: "cve", subject: "xlsx@0.18.5", ids: ["CVE-2023-30533"], reason: REASON },
         { kind: "jump", subject: "React 19", moves: 2, reason: "The new router needs React 19." },
@@ -159,7 +161,7 @@ describe("auditCsv", () => {
 
   it("quotes a reason with a comma, a quote and a line break", () => {
     expect(csvCell('Fixed upstream, "soon"\nsee #12')).toBe('"Fixed upstream, ""soon""\nsee #12"')
-    const text = csv([row({ review: { state: "kept", carried: [{ kind: "jump", subject: "zod", moves: 1, reason: 'Schemas, "ours"\nonly' }] } })]).text
+    const text = csv([row({ review: { state: "kept", signalsChecked: true, carried: [{ kind: "jump", subject: "zod", moves: 1, reason: 'Schemas, "ours"\nonly' }] } })]).text
     expect(parse(text)[1][18].value).toBe('1 major jump in zod: Schemas, "ours"\nonly')
   })
 
@@ -236,5 +238,111 @@ describe("a dependency not in the archive", () => {
     const rows = parse(csv([r]).text)
     expect(rows[1].at(-1)?.value).toBe(`xlsx@0.20.3 not in the archive: ${LEFT_OUT}`)
     expect(rows[2].at(-1)?.value).toBe("1 dependency not in the archive")
+  })
+})
+
+describe("signals and pins", () => {
+  const SIGNAL = "Attested from the same repository and workflow as 1.12.1."
+  const PIN = "Held at the version the earlier account published."
+  const npm = { kind: "registry", host: "registry.npmjs.org" }
+  const FACTS: Carried["facts"] & object = [
+    { kind: "provenance-gone", seen: "2026-12-01", source: npm, fact: { attested: false } },
+    { kind: "new-publisher", seen: "2026-12-01", source: npm, fact: { account: "fui-release" } },
+  ]
+  const signal = (subject: string, signals?: number, facts?: Carried["facts"]) => ({ kind: "signal" as const, subject, ...(signals ? { signals } : {}), ...(facts ? { facts } : {}), reason: SIGNAL })
+  const pin = (from?: string) => ({ kind: "pin" as const, subject: "colord@2.9.3", ...(from ? { from } : {}), reason: PIN })
+
+  it("words each kind's fact in short", () => {
+    const at = (kind: CarriedSignal["kind"], fact: CarriedSignal["fact"]): CarriedSignal => ({ kind, seen: "2026-12-01", source: npm, fact })
+    expect(shortFact(at("new-publisher", { account: "fui-release" }))).toBe("by fui-release")
+    expect(shortFact(at("new-publisher", { account: "zi-release", role: "Owner" }))).toBe("Owner zi-release added")
+    expect(shortFact(at("new-publisher", { account: "zi-release", role: "Owner", others: 2 }))).toBe("Owner zi-release and 2 other roles added")
+    expect(shortFact(at("provenance-gone", { attested: false }))).toBe("no attestation")
+    expect(shortFact(at("provenance-gone", {}))).toBe("no attestation")
+    expect(shortFact(at("provenance-gone", { attested: true, repository: "github.com/fork/chokidar" }))).toBe("built from github.com/fork/chokidar")
+    expect(shortFact(at("provenance-gone", { attested: true }))).toBe("built from another repository")
+    expect(shortFact(at("look-alike", { like: "chokidar-cli" }))).toBe("like chokidar-cli")
+    expect(shortFact(at("new-package", { created: "2026-11-25T08:00:00Z" }))).toBe(`created ${dayWords("2026-11-25T08:00:00Z")}`)
+    expect(shortFact(at("new-package", {}))).toBe("")
+    expect(shortFact(at("install-script", { script: "postinstall" }))).toBe("postinstall added")
+    expect(seenStamps([at("look-alike", {}), { ...at("new-package", {}), source: { kind: "popular", list: "2026-11-30 sha256:aa" } }, at("install-script", {})], "npm")).toEqual([
+      `seen ${dayWords("2026-12-01")} · npm registry`,
+      `seen ${dayWords("2026-12-01")} · npm downloads, ${dayWords("2026-11-30")}`,
+    ])
+  })
+
+  it("words signals in the row and writes their reasons in the CSV", () => {
+    const r = row()
+    r.review.carried = [signal("@floating-ui/dom@1.7.4", 2, FACTS), signal("axios@1.12.2", 1), pin("2.9.4")]
+    expect(carriedWords(r)).toBe("3 signals, 1 pin")
+    expect(carriedLabel(signal("axios@1.12.2", 1))).toBe("1 signal")
+    expect(carriedLabel(signal("axios@1.12.2", 2))).toBe("2 signals")
+    expect(carriedLabel(signal("axios@1.12.2"))).toBe("1 signal")
+    expect(carriedLabel(pin("2.9.4"))).toBe("pin · the resolve would have taken 2.9.4")
+    expect(carriedLabel(pin())).toBe("pin")
+    const rows = parse(csv([r]).text)
+    expect(rows[1].at(-1)?.value).toBe(
+      [
+        `2 signals in @floating-ui/dom@1.7.4 (Provenance gone, no attestation, seen 2026-12-01 · npm registry; New publisher, by fui-release, seen 2026-12-01 · npm registry): ${SIGNAL}`,
+        `1 signal in axios@1.12.2 (facts not recorded): ${SIGNAL}`,
+        `colord@2.9.3 pinned instead of 2.9.4: ${PIN}`,
+      ].join("\n"),
+    )
+    expect(rows[2].at(-1)?.value).toBe("3 signals, 1 pin")
+  })
+
+  it("names a yanked release as such and no other kind as yanked", () => {
+    const yanked = { kind: "yanked" as const, subject: "colord@2.9.2", reason: "kept" }
+    expect(carriedLabel(yanked)).toBe("yanked release")
+    for (const item of [signal("a@1.0.0", 1), pin("1.0.0"), pin()]) expect(carriedLabel(item)).not.toMatch(/yanked/i)
+    const r = row()
+    r.review.carried = [yanked, signal("a@1.0.0", 1), pin("1.0.0")]
+    const cell = parse(csv([r]).text)[1].at(-1)?.value ?? ""
+    expect(cell.split("\n").filter((line) => /yanked/i.test(line))).toEqual(["Yanked release colord@2.9.2: kept"])
+  })
+
+  it("writes Signals not checked for an import sealed before signals, and counts it in the total", () => {
+    const older = row()
+    older.review.signalsChecked = undefined
+    const rows = parse(csv([older, row({ id: "20261125T150000Z-e0000002" })]).text)
+    expect(rows[1].at(-1)?.value.split("\n").at(-1)).toBe("Signals not checked")
+    expect(rows[2].at(-1)?.value).not.toContain("Signals not checked")
+    expect(rows[3].at(-1)?.value).toBe("2 known CVEs, 4 major jumps\n1 import not checked")
+  })
+
+  it("writes Signals not checked only for a record that kept a review or its figures", () => {
+    const records: Row[] = [
+      row({ outcome: "refused", packages: { inNexus: 0, total: 0 }, review: { state: "not-read" } }),
+      row({ review: { state: "not-recorded" } }),
+      row({ review: { state: "not-carried" } }),
+      row({ outcome: "running", review: { state: "waiting" } }),
+    ]
+    const rows = parse(csv(records).text)
+    expect(rows.slice(1, 5).map((r) => r.at(-1)?.value)).toEqual(["Not read", "Not recorded", "Not recorded", "Not recorded"])
+  })
+
+  it("counts an import whose signals were not checked only when the month counts it", () => {
+    const failed = row({ outcome: "incomplete", packages: { inNexus: 1283, total: 1284 } })
+    failed.review.signalsChecked = undefined
+    const rows = parse(csv([failed, row({ id: "20261125T150000Z-e0000002" })]).text)
+    expect(rows[1].at(-1)?.value.split("\n").at(-1)).toBe("Signals not checked")
+    expect(rows[3].at(-1)?.value).toBe("1 known CVE, 2 major jumps")
+  })
+
+  it("words a pip row's signals with PyPI and writes every date as YYYY-MM-DD", () => {
+    const r = row({ ecosystem: "pip" })
+    r.review.carried = [
+      signal("reqeusts@2.32.0", 2, [
+        { kind: "look-alike", seen: "2026-11-27", source: { kind: "popular", list: "2026-11-20 sha256:aa" }, fact: { like: "requests" } },
+        { kind: "new-package", seen: "2026-11-27", source: { kind: "registry", host: "pypi.org" }, fact: { created: "2026-11-26T03:00:00Z" } },
+      ]),
+      signal("left-pad@1.3.0", 1, [{ kind: "look-alike", seen: "2026-11-27", source: { kind: "project", project: "web-portal", crossing: "2026-11-20" }, fact: { like: "leftpad" } }]),
+    ]
+    expect(parse(csv([r]).text)[1].at(-1)?.value).toBe(
+      [
+        `2 signals in reqeusts@2.32.0 (Look-alike name, like requests, seen 2026-11-27 · PyPI downloads, 2026-11-20; New package, created 2026-11-26, seen 2026-11-27 · PyPI): ${SIGNAL}`,
+        `1 signal in left-pad@1.3.0 (Look-alike name, like leftpad, seen 2026-11-27 · web-portal, 2026-11-20): ${SIGNAL}`,
+      ].join("\n"),
+    )
   })
 })

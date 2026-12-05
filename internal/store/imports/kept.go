@@ -30,6 +30,8 @@ const (
 	carriedYanked  = "yanked"
 	carriedPeer    = "peer"
 	carriedMissing = "missing"
+	carriedSignal  = "signal"
+	carriedPin     = "pin"
 )
 
 // Kept is what an import kept of the signed review, at the first attempt
@@ -40,19 +42,55 @@ type Kept struct {
 	Problem string    `json:"problem,omitempty"` // names the field, repeats no value
 	Dropped []string  `json:"dropped,omitempty"`
 	Carried []Carried `json:"carried"`
+	// SignalsChecked is false for a review sealed before signals, and for
+	// every record written before sealift kept it.
+	SignalsChecked bool `json:"signalsChecked,omitempty"`
 }
 
 // Carried is one thing the review carries with a reason: a dependency the
-// archive does not carry, the CVEs of one dependency and version, a jump,
-// a yanked release, or a peer conflict an add carries, whose Peer names
-// the peer.
+// archive does not carry, a signalled package with its count of signals
+// and each signal in short, a pin with the version the resolve would have
+// taken, the CVEs of one dependency and version, a jump, a yanked release,
+// or a peer conflict an add carries, whose Peer names the peer.
 type Carried struct {
-	Kind    string       `json:"kind"` // missing, cve, jump, yanked or peer
-	Subject string       `json:"subject"`
-	IDs     []string     `json:"ids,omitempty"`
-	Moves   int          `json:"moves,omitempty"`
-	Reason  string       `json:"reason"`
-	Peer    *CarriedPeer `json:"peer,omitempty"`
+	Kind    string   `json:"kind"` // missing, signal, pin, cve, jump, yanked or peer
+	Subject string   `json:"subject"`
+	IDs     []string `json:"ids,omitempty"`
+	Moves   int      `json:"moves,omitempty"`
+	Signals int      `json:"signals,omitempty"`
+	// Facts is nil on a signal item written before sealift kept them.
+	Facts  []CarriedSignal `json:"facts,omitempty"`
+	From   string          `json:"from,omitempty"`
+	Reason string          `json:"reason"`
+	Peer   *CarriedPeer    `json:"peer,omitempty"`
+}
+
+// CarriedSignal is one signal of a carried signalled package, as an audit
+// row opens it: its kind, the UTC day it was seen, where its facts were
+// read and its fact in short, each within the signed review's bounds.
+type CarriedSignal struct {
+	Kind   string               `json:"kind"`
+	Seen   string               `json:"seen"`
+	Source archive.ReviewSource `json:"source"`
+	Fact   CarriedFact          `json:"fact"`
+}
+
+// CarriedFact is a signal's fact in short, as signed; each kind sets its
+// own fields. A new publisher sets the account that published the version,
+// or on PyPI the first account with a new role, its role and how many
+// other new roles there are; a provenance gone, whether the version is
+// attested and the repository that built it; a look-alike, the name it
+// looks like; a new package, when it was created; an install script, the
+// script it adds.
+type CarriedFact struct {
+	Account    string `json:"account,omitempty"`
+	Role       string `json:"role,omitempty"`
+	Others     int    `json:"others,omitempty"`
+	Attested   *bool  `json:"attested,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Like       string `json:"like,omitempty"`
+	Created    string `json:"created,omitempty"`
+	Script     string `json:"script,omitempty"`
 }
 
 // CarriedPeer is the peer of a carried peer conflict: its name, the range
@@ -87,6 +125,7 @@ func (s *Store) Keep(user, id string, n int, review *archive.Review, problem str
 	kept := &Kept{Review: review != nil, Problem: problem, Carried: carriedOf(review)}
 	if review != nil {
 		kept.Dropped = review.Dropped
+		kept.SignalsChecked = review.SignalsChecked != nil
 	}
 	_, err := s.update(user, id, func(imp *Import) (string, error) {
 		if _, err := running(imp, n); err != nil {
@@ -156,18 +195,35 @@ func (s *Store) KeptReview(user, id string) (*archive.Review, error) {
 }
 
 // carriedOf lists what r carries with a reason: each dependency the
-// archive does not carry, then, in the review's order, the CVEs of each
-// dependency and version under one reason, each jump with the number of
-// packages it moves, each yanked release, each peer conflict.
+// archive does not carry, then, in the review's order, each signalled
+// package with its signals in short, each pin with the version the resolve
+// would have taken, the CVEs of each dependency and version under one
+// reason, each jump with the number of packages it moves, each yanked
+// release, each peer conflict.
 func carriedOf(r *archive.Review) []Carried {
 	out := []Carried{}
 	if r == nil {
 		return out
 	}
-	// A dependency the archive lacks comes first: an audit row keeps its
-	// first items only, and a build fails on this one before any other.
+	// A dependency the archive lacks comes first: an audit row keeps each
+	// kind's first items, and a build fails on this one before any other.
 	for _, m := range r.Missing {
 		out = append(out, Carried{Kind: carriedMissing, Subject: m.Dependency + "@" + m.Version, Reason: m.Reason})
+	}
+	// Signals and pins come before the CVEs: they are what a CVE database
+	// does not see.
+	for _, sp := range r.Signals {
+		if len(sp.Signals) == 0 {
+			continue // facts not read ask no reason
+		}
+		facts := make([]CarriedSignal, len(sp.Signals))
+		for i, sig := range sp.Signals {
+			facts[i] = CarriedSignal{Kind: sig.Kind, Seen: sig.Seen, Source: sig.Source, Fact: shortFact(sig)}
+		}
+		out = append(out, Carried{Kind: carriedSignal, Subject: sp.Name + "@" + sp.Version, Signals: len(sp.Signals), Facts: facts, Reason: sp.Reason})
+	}
+	for _, p := range r.Pins {
+		out = append(out, Carried{Kind: carriedPin, Subject: p.Name + "@" + p.To, From: p.From, Reason: p.Reason})
 	}
 	type cveKey struct{ subject, reason string }
 	at := map[cveKey]int{}
@@ -204,4 +260,25 @@ func carriedOf(r *archive.Review) []Carried {
 		})
 	}
 	return out
+}
+
+// shortFact keeps of a signal's facts the ones an audit row shows.
+func shortFact(s archive.ReviewSignal) CarriedFact {
+	f := s.Facts
+	switch s.Kind {
+	case "new-publisher":
+		if len(f.Roles) > 0 {
+			return CarriedFact{Account: f.Roles[0].User, Role: f.Roles[0].Role, Others: len(f.Roles) - 1}
+		}
+		return CarriedFact{Account: f.Publisher}
+	case "provenance-gone":
+		return CarriedFact{Attested: f.Attested, Repository: f.Repository}
+	case "look-alike":
+		return CarriedFact{Like: f.Like}
+	case "new-package":
+		return CarriedFact{Created: f.Created}
+	case "install-script":
+		return CarriedFact{Script: f.Script}
+	}
+	return CarriedFact{}
 }

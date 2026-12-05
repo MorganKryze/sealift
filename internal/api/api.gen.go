@@ -137,6 +137,27 @@ func (e LookupPublisherState) Valid() bool {
 	}
 }
 
+// Defines values for LookupRefusalFiles.
+const (
+	LookupRefusalFilesNoFiles        LookupRefusalFiles = "no-files"
+	LookupRefusalFilesOtherPlatforms LookupRefusalFiles = "other-platforms"
+	LookupRefusalFilesSourceOnly     LookupRefusalFiles = "source-only"
+)
+
+// Valid indicates whether the value is a known member of the LookupRefusalFiles enum.
+func (e LookupRefusalFiles) Valid() bool {
+	switch e {
+	case LookupRefusalFilesNoFiles:
+		return true
+	case LookupRefusalFilesOtherPlatforms:
+		return true
+	case LookupRefusalFilesSourceOnly:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LookupRefusalKind.
 const (
 	LookupRefusalKindMalicious LookupRefusalKind = "malicious"
@@ -885,7 +906,10 @@ type LookupRefusal struct {
 
 	// Entries The list's entries naming the version, withdrawn ones left out, sorted by id, at most 3. Present only for malicious.
 	Entries *[]MaliciousEntry `json:"entries,omitempty"`
-	Kind    LookupRefusalKind `json:"kind"`
+
+	// Files What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+	Files *LookupRefusalFiles `json:"files,omitempty"`
+	Kind  LookupRefusalKind   `json:"kind"`
 
 	// Platform The target's platform. Present only for no-wheel.
 	Platform *string `json:"platform,omitempty"`
@@ -893,6 +917,9 @@ type LookupRefusal struct {
 	// Python The target's Python version. Present only for no-wheel.
 	Python *string `json:"python,omitempty"`
 }
+
+// LookupRefusalFiles What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+type LookupRefusalFiles string
 
 // LookupRefusalKind defines model for LookupRefusal.Kind.
 type LookupRefusalKind string

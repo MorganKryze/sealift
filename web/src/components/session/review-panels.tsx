@@ -1,13 +1,19 @@
-import { ArrowRight, ArrowUpRight, Check, Circle, CircleAlert, Diamond, FileText, FileUp, Info, PackageX, Triangle, Wrench } from "lucide-react"
+import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Circle, CircleAlert, Diamond, EyeOff, FileText, FileUp, Info, Package, PackageX, Triangle, TriangleAlert, Wrench } from "lucide-react"
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 
-import type { DependencyResult } from "@/api/projects"
+import type { DependencyResult, ReasonNeed } from "@/api/projects"
+import type { components } from "@/api/schema"
+import { Fingerprint } from "@/components/fingerprint/fingerprint"
+import type { Signalled } from "@/components/session/signals-band"
+import { factWords } from "@/components/signals/signal-facts"
 import { Button } from "@/components/ui/button"
 import { Panel } from "@/components/ui/panel"
 import { Term } from "@/components/ui/term"
+import { needKey } from "@/lib/addReview"
 import { pinnedPlaces, pipName, pipVector, withoutFix, type PipFinding, type PipPackage } from "@/lib/pipReview"
 import { MAX_REASON_CHARACTERS, reasonProblem } from "@/lib/requiredReasons"
 import { cveFix, cvesOf, distinctCves, type Cve, type Family } from "@/lib/reviewGroups"
+import { kindWords } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
 const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const
@@ -134,43 +140,65 @@ function lineOf(version: string): string {
   return match[1] === "0" ? `0.${match[2]}` : match[1]
 }
 
-/** Two choices or fewer, one or two words each, as radios with arrow keys. */
-function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void }) {
+/**
+ * Three choices or fewer, one or two words each, as radios with arrow keys. A choice with a cause is shown
+ * disabled with that cause as its description, and arrow keys pass over it.
+ */
+function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string; cause?: string }[]; onChange: (value: T) => void }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([])
+  const id = useId()
   const move = (event: KeyboardEvent, index: number) => {
     const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0
     if (step === 0) return
     event.preventDefault()
-    const next = (index + step + options.length) % options.length
+    let next = index
+    do next = (next + step + options.length) % options.length
+    while (options[next].cause && next !== index)
     onChange(options[next].value)
     refs.current[next]?.focus()
   }
+  const causes = options.flatMap((option, index) => (option.cause ? [{ index, cause: option.cause }] : []))
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-rule-2 bg-hover p-0.5">
-      {options.map((option, index) => {
-        const on = option.value === value
-        return (
-          <button
-            key={option.value}
-            ref={(element) => {
-              refs.current[index] = element
-            }}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            tabIndex={on ? 0 : -1}
-            onKeyDown={(event) => move(event, index)}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "inline-flex h-9 items-center gap-1.5 rounded-md px-3.5 text-sm transition-[background-color,color] duration-150",
-              on ? "bg-seg-on font-semibold text-ink shadow-[0_1px_2px_rgba(var(--shadow),0.12)]" : "text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink",
-            )}
-          >
-            {on ? <Check aria-hidden="true" className="size-4" /> : null}
-            {option.label}
-          </button>
-        )
-      })}
+    <div className="flex flex-col items-start gap-2">
+      <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-rule-2 bg-hover p-0.5">
+        {options.map((option, index) => {
+          const on = option.value === value
+          return (
+            <button
+              key={option.value}
+              ref={(element) => {
+                refs.current[index] = element
+              }}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-disabled={option.cause ? true : undefined}
+              aria-describedby={option.cause ? `${id}-${index}` : undefined}
+              tabIndex={on ? 0 : -1}
+              onKeyDown={(event) => move(event, index)}
+              onClick={() => {
+                if (!option.cause) onChange(option.value)
+              }}
+              className={cn(
+                "inline-flex h-9 items-center gap-1.5 rounded-md px-3.5 text-sm transition-[background-color,color] duration-150",
+                on
+                  ? "bg-seg-on font-semibold text-ink shadow-[0_1px_2px_rgba(var(--shadow),0.12)]"
+                  : option.cause
+                    ? "cursor-not-allowed text-muted"
+                    : "text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink",
+              )}
+            >
+              {on ? <Check aria-hidden="true" className="size-4" /> : null}
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+      {causes.map(({ index, cause }) => (
+        <p key={index} id={`${id}-${index}`} className="text-[13px] text-muted [overflow-wrap:anywhere]">
+          {cause}
+        </p>
+      ))}
     </div>
   )
 }
@@ -484,6 +512,205 @@ export function AddDecidePanel({ name, version, via, cves, advisories, newest, p
         <p className="mt-4 text-[13px] text-ink-2">{leaves === name ? `The add will not carry ${name} or what only it brings.` : `The add will not carry ${leaves}, ${name} or what only ${leaves} brings.`}</p>
       )}
       <RecordAction cause={cause} onRecord={() => onRecord(choice === "carry" ? { carry: true, reason: text.trim() } : { carry: false })} />
+    </Panel>
+  )
+}
+
+export type PinOffer = components["schemas"]["PinOffer"]
+
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" })
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
+const mono = "font-mono text-[12.5px] [font-variant-ligatures:none] [overflow-wrap:anywhere]"
+
+/** The package a signal need names, for a need of one package; undefined for a group, which Decide covers as one. */
+export function signalledOf(key: string, needs: ReasonNeed[], signalled: Signalled[]): Signalled | undefined {
+  const need = needs.find((n) => n.kind === "signal" && needKey(n) === key)
+  if (!need || need.group || need.dependencies.length !== 1) return undefined
+  return signalled.find((s) => `${s.name}@${s.version}` === need.dependencies[0])
+}
+
+/** The evidence of a signalled package: its publisher and the earlier ones, its provenance and last attestation, its other facts. */
+function SignalEvidence({ item, cves }: { item: Signalled; cves?: Cve[] }) {
+  const publisher = item.signals.find((s) => s.kind === "new-publisher")
+  const provenance = item.signals.find((s) => s.kind === "provenance-gone")
+  const others = item.signals.filter((s) => s.kind !== "new-publisher" && s.kind !== "provenance-gone")
+  const runs = [...(publisher?.facts.earlier ?? [])].reverse()
+  const before = provenance?.facts.before
+  const cell = "border-t border-rule first:border-t-0"
+  return (
+    <div className="mt-4 rounded-xl border border-rule">
+      {publisher ? (
+        <Fact label={`Publisher of ${item.version}`} className={cell}>
+          {publisher.facts.roles?.length ? (
+            <span className="[overflow-wrap:anywhere]">{factWords(publisher)}</span>
+          ) : (
+            <>
+              <span className={mono}>{publisher.facts.publisher ?? "Not available"}</span>
+              <span>, first version by this account</span>
+            </>
+          )}
+        </Fact>
+      ) : null}
+      {runs.length > 0 ? (
+        <Fact label={new Set(runs.map((run) => run.publisher)).size === 1 ? "Earlier publisher" : "Earlier publishers"} className={cell}>
+          <ul className="flex flex-col gap-0.5">
+            {runs.map((run, i) => (
+              <li key={`${run.from} ${i}`}>
+                <span className={mono}>{run.publisher}</span>
+                {`, ${run.count > 1 ? `${run.from} to ${run.to}` : run.from}${run.firstDate ? `, since ${MONTH.format(new Date(run.firstDate))}` : ""}`}
+              </li>
+            ))}
+          </ul>
+        </Fact>
+      ) : null}
+      {provenance ? (
+        <Fact label="Provenance" className={cell}>
+          {provenance.facts.attested ? `Built from ${provenance.facts.repository ?? "another repository"}` : `None on ${item.version}`}
+        </Fact>
+      ) : null}
+      {others.map((signal) => (
+        <Fact key={signal.kind} label={kindWords(signal.kind)} className={cell}>
+          <span className="[overflow-wrap:anywhere]">{factWords(signal)}</span>
+        </Fact>
+      ))}
+      {cves ? (
+        <Fact label={`Known CVEs on ${item.version}`} className={cell}>
+          <SeverityCounts vector={vectorOfCves(cves)} />
+        </Fact>
+      ) : null}
+      {!item.direct && item.path?.length ? (
+        <Fact label="Pulled in by" className={cell}>
+          <span className={mono}>{item.path.join(" › ")}</span>
+        </Fact>
+      ) : null}
+      {item.notRead?.length ? (
+        <Fact label="Not read" className={cell}>
+          <span className="[overflow-wrap:anywhere]">{item.notRead.join(", ")}</span>
+        </Fact>
+      ) : null}
+      {before ? (
+        <Fact label={`Attestation of ${before.version}`} className={cell}>
+          {before.repository ? <p className="[overflow-wrap:anywhere]">{[before.repository, before.workflow].filter(Boolean).join(", ")}</p> : null}
+          {before.statement ? (
+            <div className="mt-1.5">
+              <Fingerprint value={before.statement} label="Statement sha256" />
+            </div>
+          ) : null}
+        </Fact>
+      ) : null}
+    </div>
+  )
+}
+
+/** What Pin holds and what the held version's CVEs leave open above it. */
+function PinWords({ name, offer }: { name: string; offer: PinOffer }) {
+  const version = offer.version ?? ""
+  const ids = offer.cves ?? []
+  return (
+    <div className="mt-3 flex flex-col gap-2 text-[13px] text-ink-2">
+      <p className="[overflow-wrap:anywhere]">
+        <span className={mono}>{version}</span>
+        {` is the newest version by an earlier publisher that every range asking for ${name} accepts. Record queues a new analysis that holds it there.`}
+      </p>
+      <div>
+        <p className="text-xs font-semibold text-muted">{offer.held ? `Known CVEs of ${offer.held} fixed above ${version}` : "Known CVEs"}</p>
+        {!offer.held ? (
+          <p>Known once analysed</p>
+        ) : ids.length === 0 ? (
+          <p className="figure">0</p>
+        ) : (
+          <ul className="flex flex-wrap gap-x-3">
+            {ids.map((id) => (
+              <li key={id}>
+                <CveId id={id} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+interface SignalDecidePanelProps {
+  item: Signalled
+  /** The version the project holds, which Keep keeps; a direct dependency of an update only. */
+  held?: string
+  /** What Pin offers, for a hidden dependency of an update. */
+  offer?: PinOffer
+  flow: "update" | "add" | "pip"
+  /** The version's known CVEs, when the analysis lists them. */
+  cves?: Cve[]
+  reason: string
+  /** Back to Check, for an add's package. */
+  onBack?: () => void
+  /** True while a recorded choice waits on the server. */
+  busy?: boolean
+  /** What the server answered a recorded choice it refused. */
+  notice?: ReactNode
+  onRecord: (choice: "carry" | "keep" | "pin", reason: string) => void
+  onClose: () => void
+}
+
+/**
+ * The decision on a signalled package, with its evidence. One reason covers all its signals. An update offers
+ * Carry or Keep on a direct dependency and Carry or Pin on a hidden one; an add offers Carry or Back to Check;
+ * pip offers Carry.
+ */
+export function SignalDecidePanel({ item, held, offer, flow, cves, reason, onBack, busy, notice, onRecord, onClose }: SignalDecidePanelProps) {
+  const [choice, setChoice] = useState<"carry" | "keep" | "pin">("carry")
+  const [text, setText] = useState(reason)
+  const options: { value: "carry" | "keep" | "pin"; label: string; cause?: string }[] = [{ value: "carry", label: `Carry ${item.version}` }]
+  if (flow === "update" && item.direct && held && held !== item.version) options.push({ value: "keep", label: `Keep ${held}` })
+  if (flow === "update" && !item.direct) {
+    options.push(offer?.version ? { value: "pin", label: `Pin ${offer.version}` } : { value: "pin", label: "Pin", cause: offer?.cause ?? "No version to pin: analyse again." })
+  }
+  const cause = busy ? "Queueing the analysis." : choice === "keep" ? undefined : reasonCause(text)
+  const count = item.signals.length
+
+  return (
+    <Panel open onClose={onClose} tone="warn" heading="Decision" icon={CircleAlert}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <p className="text-[22px] font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">{item.name}</p>
+        {held && held !== item.version ? (
+          <VersionChange before={held} after={item.version} marked={false} className="text-[15px]" />
+        ) : (
+          <span className="font-mono text-base text-muted [font-variant-ligatures:none] [overflow-wrap:anywhere]">{item.version}</span>
+        )}
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-warn-line bg-warn-tint px-2.5 text-[13px] font-semibold text-warn">
+          <TriangleAlert aria-hidden="true" className="size-3.5" />
+          {plural(count, "signal", "signals")}
+        </span>
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-rule-2 px-2.5 text-[13px] text-ink-2">
+          {item.direct ? <Package aria-hidden="true" className="size-3.5" /> : <EyeOff aria-hidden="true" className="size-3.5" />}
+          {item.direct ? "Direct dependency" : "Hidden dependency"}
+        </span>
+      </div>
+
+      <SignalEvidence item={item} cves={cves} />
+
+      {options.length > 1 ? (
+        <div className="mt-5">
+          <Segmented label={`What to do with ${item.name}`} value={choice} onChange={setChoice} options={options} />
+        </div>
+      ) : null}
+      {choice === "pin" && offer?.version ? <PinWords name={item.name} offer={offer} /> : null}
+      {choice === "keep" ? (
+        <p className="mt-4 text-[13px] text-ink-2">{`The archive keeps ${item.name} ${held}.`}</p>
+      ) : (
+        <ReasonField value={text} onChange={setText} help={help} />
+      )}
+      <RecordAction cause={cause} onRecord={() => onRecord(choice, choice === "keep" ? "" : text.trim())}>
+        {flow === "add" && onBack ? (
+          <Button type="button" variant="outline" size="page" onClick={onBack}>
+            <ArrowLeft aria-hidden="true" />
+            Back to Check
+          </Button>
+        ) : null}
+      </RecordAction>
+      {notice ? <div className="mt-3">{notice}</div> : null}
     </Panel>
   )
 }

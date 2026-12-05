@@ -76,6 +76,16 @@ The publisher of a release can yank it from the index, most often for a bug. pip
 
 By default, a yanked release crosses with a reason written for it. The signed manifest carries the index's reason and yours, and `summary.md` lists the release. Under `review.yanked: refuse` ([Settings](settings.md#review-rules)), the band reads 1 yanked release, refused by this instance, and its row reads Refused by this instance's policy, with no reason to write. The text before **Seal** names the release, such as This instance refuses every yanked release: requests cannot cross. Pin another version, then press **Replace files**.
 
+## Supply-chain signals
+
+Check refuses an added pip release that publishes no wheel for the target: the project's, or the default pip target for Add only. Its row sits in the red Refused block and says what the release publishes instead. A release with no wheel reads `Only a source distribution for Python 3.11 on linux x86_64.` A release whose every wheel is for another platform or Python version, such as pywin32 with its Windows wheels, reads `No wheel for Python 3.11 on linux x86_64, only wheels for other platforms.` When the index holds `<name>-binary` at the same version with a wheel for that target, the row offers **Use psycopg2-binary**, which looks that package up in place of the refused one. Otherwise it offers **Remove**. Check also refuses a version OSV lists as malicious. [Adding packages](adding.md#refused) shows both rows.
+
+The analysis reads signals for every package of the set, with a wheel, that the last sealed crossing did not hold at that version. Review lists them in its Signals band, and **Decide** on a pip package offers **Carry** with a reason only. [How sealift chooses](how-sealift-chooses.md#supply-chain-signals) lists the five kinds and their sources.
+
+PyPI keeps no uploader per file, so a pip New publisher reads the roles on the project from the index's JSON API, at `<index>/pypi/<name>/json`. The analysis compares them with the roles the analysis of the project's last sealed crossing recorded, and names each account that crossing did not record, such as `New role for attrs-release (Maintainer); the last crossing recorded hynek.` The roles are those of the day of the read: an account that gained a role and lost it between two crossings leaves no trace. A project with no sealed crossing raises no New publisher, and its first analysis records the roles for the next one. A crossing sealed before sealift recorded roles leaves nothing to compare with, and the package lists `roles: no earlier record` among the facts not read.
+
+An index that serves no roles, such as a Nexus proxy of PyPI, which has no JSON API, leaves New publisher off for that deployment. Each package then lists `roles` among the facts not read, and the roles the last sealed crossing recorded carry forward to the next one.
+
 ## Analyse and export through the API
 
 The calls below go to a sealift that listens on `localhost:8080`. sealift installs the default pip target's uv at start, so create the project once `/healthz` answers 200: its first analysis starts at once. A target that names another uv version installs it during the analysis, under the same checks.

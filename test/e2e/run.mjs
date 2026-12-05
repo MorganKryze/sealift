@@ -185,6 +185,18 @@ async function main() {
   console.log(`selecting two versions of ${multiVersion.name}: ${multiVersion.versions.join(", ")}`);
 
   const reasons = reasonsFor(analysis.result, selection, true);
+  // Signals come from the live registry, so the check names the packages
+  // that need one today; each gets the reason a reviewer would sign.
+  const check = await json(`${api}/projects/${projectId}/analyses/${analysisId}/review-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ selection, includeProject: true, reasons }),
+  });
+  for (const need of check.needs ?? []) {
+    if (need.kind === "signal" && !need.covered) {
+      reasons.push({ kind: "signal", dependencies: need.dependencies, text: "The end-to-end fixture carries this package to test the review." });
+    }
+  }
   console.log(`sending ${reasons.length} reason(s): ${reasons.map((r) => `${r.kind} ${r.dependencies.join(", ")}`).join("; ") || "none needed"}`);
 
   const exportJob = await json(`${api}/projects/${projectId}/analyses/${analysisId}/exports`, {
@@ -239,7 +251,7 @@ async function main() {
   if (!review || !Array.isArray(review.cves?.before)) {
     throw new Error("manifest.json carries no review");
   }
-  const signedReasons = [...review.jumps.map((j) => j.reason), ...review.left.map((c) => c.reason).filter(Boolean)];
+  const signedReasons = [...review.jumps.map((j) => j.reason), ...review.left.map((c) => c.reason).filter(Boolean), ...(review.signals ?? []).map((s) => s.reason).filter(Boolean)];
   for (const r of reasons) {
     if (!signedReasons.includes(r.text)) {
       throw new Error(`the signed review lacks the ${r.kind} reason sent for ${r.dependencies.join(", ")}`);

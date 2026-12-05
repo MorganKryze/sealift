@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { useBrand } from "@/components/frame/brand"
 import { cn } from "@/lib/utils"
 
-export type TermId = "cve" | "severity" | "major-jump" | "checks" | "sha512" | "yanked" | "wheel" | "target"
+export type TermId = "cve" | "severity" | "major-jump" | "checks" | "sha512" | "yanked" | "wheel" | "target" | "provenance" | "install-script" | "sdist" | "signals"
 
 // Matches the popover's w-72 class.
 const POPOVER_WIDTH = 288
@@ -44,12 +44,19 @@ export const PIP_TERM_DOCS: Record<"yanked" | "wheel" | "target", string> = {
   target: `${PYTHON_DOCS}#the-target`,
 }
 
-const DOCS_OF: Partial<Record<TermId, string>> = { ...TERM_DOCS, ...PIP_TERM_DOCS }
+/** The signal terms' section, on the same page as the CVE terms. */
+export const SIGNAL_TERM_DOCS: Record<"provenance" | "install-script" | "signals", string> = {
+  provenance: `${DOCS}#supply-chain-signals`,
+  "install-script": `${DOCS}#supply-chain-signals`,
+  signals: `${DOCS}#supply-chain-signals`,
+}
+
+const DOCS_OF: Partial<Record<TermId, string>> = { ...TERM_DOCS, ...PIP_TERM_DOCS, ...SIGNAL_TERM_DOCS, sdist: PIP_TERM_DOCS.wheel }
 
 const SHA512 = "Each package's own fingerprint, listed in the manifest."
 
 // The target's text names the deployment's air-gapped side, so it is written where the brand is read.
-const TERMS: Record<TermId, { name: string; text: string | { term: string; text: string }[] | ((offline: string) => string) }> = {
+export const TERMS: Record<TermId, { name: string; text: string | { term: string; text: string }[] | ((offline: string) => string) }> = {
   cve: {
     name: "What a CVE is",
     text: "A CVE is a publicly listed security flaw, named by an id such as CVE-2024-4068. Known CVEs counts the ones the scan found in these versions.",
@@ -82,6 +89,28 @@ const TERMS: Record<TermId, { name: string; text: string | { term: string; text:
   target: {
     name: "What the target is",
     text: (offline) => `The Python and system of your ${offline} machines. Each package crosses as the wheel they install.`,
+  },
+  provenance: {
+    name: "What provenance and an attestation are",
+    text: [
+      { term: "Provenance", text: "A statement, signed by the build service, of the repository and workflow that built a version." },
+      { term: "Attestation", text: "That statement, published beside the version. A version published from someone's own machine has none." },
+    ],
+  },
+  "install-script": {
+    name: "What an install script is",
+    text: (offline) => `A command npm runs when it installs the package, before any of your code. Once the package crosses, every ${offline} machine that installs it runs that command.`,
+  },
+  sdist: {
+    name: "What a source distribution and a wheel are",
+    text: [
+      { term: "Source distribution", text: "The package's source code. pip builds it during the install and runs its setup code to do so." },
+      { term: "Wheel", text: "A package built ahead for one Python version and platform, installed without running any of its code." },
+    ],
+  },
+  signals: {
+    name: "What signals are",
+    text: "Facts read where a package enters, with their date and source: New publisher, Provenance gone, Look-alike name, New package and Install script. Review asks a reason for each package that carries one.",
   },
 }
 

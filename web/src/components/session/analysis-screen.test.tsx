@@ -497,6 +497,18 @@ describe("a dependency the registry lacks", () => {
   })
 })
 
+describe("an npm analysis's signals step", () => {
+  it("names the signals step and the steps after it in words", () => {
+    events[ID] = ran(ended("validate", "prepare-tools", "resolve-project", "scan-project", "list-candidates", "resolve-candidates", "scan-candidates"))
+    renderScreen(analysisIn("running"))
+    expect(screen.getByRole("heading", { level: 1, name: "Reading the supply-chain signals" })).toBeInTheDocument()
+    cleanup()
+    events[ID] = ran(ended("validate", "prepare-tools", "resolve-project", "scan-project", "list-candidates", "resolve-candidates", "scan-candidates", "read-signals"))
+    renderScreen(analysisIn("running"))
+    expect(screen.getByRole("heading", { level: 1, name: "Ranking the versions" })).toBeInTheDocument()
+  })
+})
+
 describe("a pip analysis", () => {
   const pipTarget = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
   const pipProject = (analysis: Analysis) => ({ id: "ledger-service", name: "ledger-service", ecosystem: "pip", pipTarget, analyses: [analysis] }) as unknown as Project
@@ -518,8 +530,8 @@ describe("a pip analysis", () => {
   })
 
   it("names each pip step in words", () => {
-    const words = ["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs"]
-    const order = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"]
+    const words = ["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs", "Reading the supply-chain signals"]
+    const order = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan", "read-signals"]
     for (const [i, title] of words.entries()) {
       cleanup()
       events[ID] = ran(ended(...order.slice(0, i)))

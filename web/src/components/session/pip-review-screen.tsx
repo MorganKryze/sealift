@@ -13,15 +13,16 @@ import { useInstance } from "@/components/ephemeral"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { PipWheels } from "@/components/session/pip-wheels"
 import { ReadySummary } from "@/components/session/ready-summary"
-import { CveTable, MissingRows, ReasonBand, ReasonRow } from "@/components/session/reasons-block"
-import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, VersionChange, pipCve, severityOf } from "@/components/session/review-panels"
+import { CveTable, MissingRows, ReasonBand, ReasonRow, RefusedRows } from "@/components/session/reasons-block"
+import { SignalsSection, signalDecision } from "@/components/session/signals-band"
+import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, severityOf, signalledOf } from "@/components/session/review-panels"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
-import { needKey, reasonsFor } from "@/lib/addReview"
+import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import {
   pipCveTotals,
   pipGroups,
@@ -137,7 +138,7 @@ interface PipReviewScreenProps {
   onNavigateStep: (step: StepId) => void
 }
 
-type Opened = { kind: PipNeededReason["kind"] | "missing"; name: string }
+type Opened = { kind: PipNeededReason["kind"] | "missing" | "signal"; name: string }
 
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
@@ -166,7 +167,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   const missingNeeds = lastNeeds.filter((need) => need.kind === "missing")
   const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
-  const request: ExportRequest = { selection: {}, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons] }
+  // A signal's need comes from the check alone: the page counts none of its own.
+  const signalNeeds = lastNeeds.filter((need) => need.kind === "signal")
+  const signalReasons = reasonsFor(signalNeeds, reasons.reasons)
+  const request: ExportRequest = { selection: {}, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
   const sent = JSON.stringify(request)
   const settled = useSettled(sent, SETTLE_MS)
   const check = useQuery({
@@ -235,7 +239,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const groups = pipGroups(result)
   const totals = pipCveTotals(result)
   const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
-  const things = waiting.noWheel.length + refused.length + waiting.missing.length + missingWaiting.length
+  const signalWaiting = needGroups(signalNeeds).filter((g) => !g.covered).length
+  const refusals = answer?.refusals ?? []
+  const reasonsWaiting = waiting.missing.length + missingWaiting.length + signalWaiting
+  const things = waiting.noWheel.length + refused.length + reasonsWaiting + refusals.length
   const ready = things === 0
   const title = toolsWait ? "This instance is still preparing its tools" :
     !answer && (result.without?.length ?? 0) > 0 ? "Checking the review" : ready ? "Ready to seal" : things === 1 ? "One thing needs you" : `${plural(things, "thing", "things")} need you`
@@ -255,6 +262,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       ? `Opens once ${blockedCause.join(" and ")}.`
       : refused.length > 0
         ? `This instance refuses every yanked release: ${andList(shownOf(refused))} cannot cross.`
+        : refusals.length > 0
+        ? refusals.join(" ")
+        : signalWaiting > 0
+        ? `Opens once ${plural(reasonsWaiting, "package has", "packages have")} a reason.`
         : waitingNames.length > 0
         ? `Opens once ${andList(waitingNames)} ${waitingNames.length === 1 ? "has" : "have"} a reason.`
         : check.isError
@@ -329,12 +340,16 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       </div>
       {ready ? <ReadySummary after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
 
+      <RefusedRows refusals={refusals} />
+
       <AnalysisWarnings warnings={result.warnings} />
 
       <MissingRows needs={missingNeeds} without={result.without ?? []} reasons={missingReasons} onDecide={(name) => setOpened({ kind: "missing", name })} />
 
       {hasNoWheel ? <NoWheelBlock result={result} names={waiting.noWheel} onReplace={replace} offer={offer} /> : null}
       {leaveError ? <ProblemNotice status={leaveError.status} problem={leaveError.problem} className="mb-3" /> : null}
+
+      <SignalsSection needs={signalNeeds} signalled={result.signals ?? []} reasons={signalReasons} total={result.packages.length} onDecide={(key) => setOpened({ kind: "signal", name: key })} />
 
       <PipReasons
         result={result}
@@ -394,6 +409,42 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
           onClose={() => setOpened(null)}
         />
       ) : null}
+      {opened?.kind === "signal"
+        ? (() => {
+            const item = signalledOf(opened.name, signalNeeds, result.signals ?? [])
+            if (item) {
+              return (
+                <SignalDecidePanel
+                  item={item}
+                  flow="pip"
+                  reason={reasons.reasons[opened.name] ?? ""}
+                  onClose={() => setOpened(null)}
+                  onRecord={(_, text) => {
+                    reasons.setReason(opened.name, text)
+                    setOpened(null)
+                  }}
+                />
+              )
+            }
+            const decision = signalDecision(opened.name, signalNeeds, result.signals ?? [])
+            if (!decision) return null
+            return (
+              <AddDecidePanel
+                name={decision.name}
+                version={decision.version}
+                cves={[]}
+                publisher={decision.publisher}
+                fact={decision.fact}
+                reason={reasons.reasons[opened.name] ?? ""}
+                onClose={() => setOpened(null)}
+                onRecord={(choice) => {
+                  if (choice.carry) reasons.setReason(opened.name, choice.reason)
+                  setOpened(null)
+                }}
+              />
+            )
+          })()
+        : null}
       {opened?.kind === "missing"
         ? (() => {
             const left = result.without?.find((d) => d.name === opened.name)
@@ -417,7 +468,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
             )
           })()
         : null}
-      {opened && openedPkg && opened.kind !== "major-jump" && opened.kind !== "missing" ? (
+      {opened && openedPkg && opened.kind !== "major-jump" && opened.kind !== "missing" && opened.kind !== "signal" ? (
         <PipDecidePanel
           pkg={openedPkg}
           kind={opened.kind}

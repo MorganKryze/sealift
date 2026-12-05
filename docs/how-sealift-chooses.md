@@ -161,9 +161,24 @@ A supply-chain signal is a fact about a package entering the project that says w
 
 The analysis and the signed review list the packages with a signal by their number of signals, most first, then by their first kind in the table's order, then by publication date, newest first, then by name and version.
 
-A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. Keep, offered on a direct dependency, holds the version the project already has, as Leave out does, and asks no reason.
+A package with a signal asks a reason of kind `signal`, one per package whatever its count of signals. Packages of one npm scope that share the same new publisher and no other signal ask one reason for the group. One reason covers every signal of its package, and a group's reason covers each of its names.
 
 A package OSV lists as malicious, under a `MAL-` id, never crosses: the check refuses it, the analysis blocks it, and the export asks OSV again before it seals. The analysis asks OSV about every package a tree holds, the project's own tree included, so a version the project already held and OSV listed since blocks each candidate that keeps it, and the check refuses a selection that ships it and names the project's tree. The signed review carries each signalled package with its raw facts, the day they were read, their source and its reason, so the import side reads the same facts without asking any registry.
+
+### Decide on a signalled package
+
+**Decide** on a signalled package shows the facts the analysis read. It names the publisher of this version, the earlier publishers since when, and the provenance. The attestation of the version before shows its statement sha256 folded, with a copy button. The version's known CVEs show when the analysis lists them, and a hidden dependency shows the packages it is pulled in by. The choices depend on the package:
+
+| Package | Choices |
+| --- | --- |
+| A direct dependency of an update | **Carry** and the signalled version, such as **Carry 2.9.4**, with a reason, or **Keep** and the version the project already has, such as **Keep 2.9.3**, which holds that version as Leave out does and asks no reason |
+| A hidden dependency of an update | **Carry** and the signalled version with a reason, or **Pin** and the offered version, such as **Pin 2.1.3**, with a reason |
+| A package an add brings | **Carry** with a reason, or **Back to Check**, where the package that brings it can go |
+| A pip package | **Carry** with a reason |
+
+Keeping a hidden dependency's parent does not hold the hidden dependency itself: pnpm resolves it again. **Pin** offers the newest version, published by an account that published the earlier versions, that every range asking for the package in the selected tree accepts and the minimum release age allows. Under the choice, Decide lists the CVEs of the version the project held whose fix lies above that version, or says "Known once analysed" when the project held none. When no version fits, Pin is disabled and its cause shows under it.
+
+**Record** on Pin queues a new analysis of the same project that holds the package at that version in every resolve, and opens Analyse. The project's stored files do not change, so the importing team carries the pin into the project's own files. Retry and Start again keep the pin; Update and Replace drop it. The new Review lists each pinned hidden dependency with its reason as given, sends that reason with the seal, and the server checks it again. A pip package has no Pin: its publishers are roles on the project, not on a version.
 
 ## The minimum release age
 

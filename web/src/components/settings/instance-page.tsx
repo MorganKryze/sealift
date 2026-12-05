@@ -55,7 +55,7 @@ export function InstancePage({ instance }: { instance: Instance }) {
         </Section>
 
         <div className="flex min-w-0 flex-col gap-10">
-          <PolicySection policy={instance.policy} ephemeral={instance.ephemeral} idleMinutes={instance.idleMinutes} />
+          <PolicySection policy={instance.policy} signals={instance.signals} ephemeral={instance.ephemeral} idleMinutes={instance.idleMinutes} />
           <Section title="Appearance">
             <Facts rows={appearance} />
           </Section>

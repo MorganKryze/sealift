@@ -277,6 +277,24 @@ export const UI = {
       body: { ...READY_WITH_WARNING, ephemeral: true, idleMinutes: 30, brand: { ...READY_WITH_WARNING.brand, accent: "#1d4ed8" } },
       ready: "Dark shows the ink in its place.",
     },
+    {
+      path: "/instance",
+      api: "/api/instance",
+      name: "new-package thresholds and popular lists",
+      // One half of the new-package rule turned off, and the two lists the binary carries.
+      body: {
+        ...READY_WITH_WARNING,
+        policy: { ...READY_WITH_WARNING.policy, review: { ...READY_WITH_WARNING.policy.review, peerMismatch: "reason", newPackage: { days: 0, versions: 3 } } },
+        signals: {
+          lists: [
+            { ecosystem: "npm", date: "2026-11-30", sha256: "a".repeat(64) },
+            { ecosystem: "pip", date: "2026-11-28", period: "30 days", sha256: "b".repeat(64) },
+          ],
+          osv: "api.osv.dev",
+        },
+      },
+      ready: "Popular names",
+    },
   ],
   widths: [1024, 1280],
   themes: ["light", "dark"],
@@ -532,6 +550,20 @@ const termsWhole = () => {
   return found
 }
 
+// Runs in the page: each signal and each refusal says its state in words beside an icon, never by colour alone.
+const signalsInWords = () => {
+  const kinds = ["New publisher", "Provenance gone", "Look-alike name", "New package", "Install script"]
+  const found = []
+  for (const item of document.querySelectorAll("tr[data-tone] li")) {
+    if (!item.querySelector("svg") || !kinds.some((kind) => item.textContent.startsWith(kind))) found.push(`a signal without its kind in words: ${item.textContent.slice(0, 80)}`)
+  }
+  for (const region of document.querySelectorAll("section[aria-labelledby]")) {
+    const heading = document.getElementById(region.getAttribute("aria-labelledby"))
+    if (heading?.textContent.startsWith("Refused") && !heading.querySelector("svg")) found.push("the Refused block without its icon")
+  }
+  return found
+}
+
 async function inspect(page, { where, capture, url, width, theme, prepare, ready, extra }) {
   const failures = []
   await page.setViewportSize({ width, height: 800 })
@@ -606,7 +638,8 @@ async function reach(page, { file, act, click }) {
 }
 
 // A state may name its own widths (390 for a phone, 640 for 200 % zoom at 1280), a control the pointer
-// rests on and a control focused once its data arrived.
+// rests on, a control focused once its data arrived, inWords to check that each signal says its kind, and
+// measure, run in the page, which returns what it finds out of place in the layout jsdom cannot see.
 for (const state of UI.states) {
   const name = state.name ?? state.open.name
   for (const width of state.widths ?? UI.widths) {
@@ -628,6 +661,14 @@ for (const state of UI.states) {
             if (state.ready) await p.getByText(state.ready, { exact: true }).first().waitFor({ timeout: 15_000 })
             if (state.hover) await p.getByRole(state.hover.role, { name: state.hover.name, exact: true }).hover()
             if (state.focus) await p.getByRole(state.focus.role, { name: state.focus.name, exact: true }).focus()
+            if (state.inWords) {
+              const found = await p.evaluate(signalsInWords)
+              if (found.length > 0) throw new Error(found.join("\n"))
+            }
+            if (state.measure) {
+              const found = await p.evaluate(state.measure)
+              if (found.length > 0) throw new Error(found.join("\n"))
+            }
           },
         })
         expect(failures, failures.join("\n")).toEqual([])
@@ -733,7 +774,8 @@ for (const route of [...IMPORT.routes, ...REPORT.routes, ...AUDIT.routes]) {
             if (route.open) {
               await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true }).click()
               if (route.open.said) {
-                await p.getByText(route.open.said, { exact: true }).waitFor()
+                // One text, or a list when the opened part holds lines of several kinds, each of which must show.
+                for (const text of [route.open.said].flat()) await p.getByText(text, { exact: true }).waitFor()
               } else if (route.open.pressed) {
                 await p.getByRole(route.open.role, { name: route.open.name, exact: route.open.exact ?? true, pressed: true }).waitFor()
               } else if (route.open.opens) {

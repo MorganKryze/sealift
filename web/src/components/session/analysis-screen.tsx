@@ -35,6 +35,7 @@ const DOING: Record<string, string> = {
   "list-candidates": "Listing newer versions",
   "resolve-candidates": "Trying newer versions",
   "scan-candidates": "Scanning the newer versions",
+  "read-signals": "Reading the supply-chain signals",
   rank: "Ranking the versions",
   "check-combined": "Checking the proposal as one install",
 }
@@ -47,6 +48,7 @@ const PIP_DOING: Record<string, string> = {
   resolve: "Resolving the set",
   "choose-wheels": "Choosing a wheel per package",
   scan: "Scanning for known CVEs",
+  "read-signals": "Reading the supply-chain signals",
 }
 const PIP_ORDER = Object.keys(PIP_DOING)
 

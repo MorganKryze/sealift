@@ -325,3 +325,10 @@ func TestLookupPackageAnswersTheSignalsALookupRead(t *testing.T) {
 		t.Errorf("checkedAt = %q, want an RFC 3339 instant", answer.CheckedAt)
 	}
 }
+
+func TestLookupToAPIStatesWhatARefusedPipReleaseHolds(t *testing.T) {
+	got := lookupToAPI(jobs.Lookup{State: jobs.LookupRefused, Refused: &jobs.Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64", Files: "other-platforms"}})
+	if got.Refused == nil || got.Refused.Files == nil || *got.Refused.Files != LookupRefusalFilesOtherPlatforms {
+		t.Errorf("refused = %+v, want files other-platforms", got.Refused)
+	}
+}

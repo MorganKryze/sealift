@@ -599,6 +599,11 @@ export interface components {
             platform?: string;
             /** @description The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one. */
             alternative?: string;
+            /**
+             * @description What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+             * @enum {string}
+             */
+            files?: "source-only" | "other-platforms" | "no-files";
         };
         /** @description A package at an exact version. */
         Pin: {
