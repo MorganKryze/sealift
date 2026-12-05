@@ -277,6 +277,24 @@ export const UI = {
       body: { ...READY_WITH_WARNING, ephemeral: true, idleMinutes: 30, brand: { ...READY_WITH_WARNING.brand, accent: "#1d4ed8" } },
       ready: "Dark shows the ink in its place.",
     },
+    {
+      path: "/instance",
+      api: "/api/instance",
+      name: "new-package thresholds and popular lists",
+      // One half of the new-package rule turned off, and the two lists the binary carries.
+      body: {
+        ...READY_WITH_WARNING,
+        policy: { ...READY_WITH_WARNING.policy, review: { ...READY_WITH_WARNING.policy.review, peerMismatch: "reason", newPackage: { days: 0, versions: 3 } } },
+        signals: {
+          lists: [
+            { ecosystem: "npm", date: "2026-11-30", sha256: "a".repeat(64) },
+            { ecosystem: "pip", date: "2026-11-28", period: "30 days", sha256: "b".repeat(64) },
+          ],
+          osv: "api.osv.dev",
+        },
+      },
+      ready: "Popular names",
+    },
   ],
   widths: [1024, 1280],
   themes: ["light", "dark"],

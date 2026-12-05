@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import type { Instance } from "@/api/settings"
 import { PolicySection } from "@/components/settings/policy-section"
+import { dayWords } from "@/lib/signals"
 
 const policy: Instance["policy"] = {
   target: { os: "linux", cpu: "x64", libc: "glibc", node: "22.17.1", pnpmVer: "10.34.5" },
@@ -50,6 +51,42 @@ describe("PolicySection", () => {
     const terms = [...document.querySelectorAll("dt")].map((dt) => dt.textContent)
     expect(terms.slice(terms.indexOf("Major jump"), terms.indexOf("Major jump") + 4)).toEqual(["Major jump", "CVE without fix", "Yanked release", "Peer conflict"])
     expect(valueOf("Peer conflict")).toBe("Refused")
+  })
+
+  it("shows the new-package thresholds", () => {
+    render(<PolicySection policy={{ ...policy, review: { ...policy.review, peerMismatch: "reason", newPackage: { days: 30, versions: 3 } } }} ephemeral={false} />)
+    const terms = [...document.querySelectorAll("dt")].map((dt) => dt.textContent)
+    expect(terms[terms.indexOf("Peer conflict") + 1]).toBe("New package")
+    expect(valueOf("New package")).toBe("First version under 30 days old, or fewer than 3 versions")
+    for (const figure of ["30 days", "3 versions"]) expect(screen.getByText(figure)).toHaveClass("figure")
+  })
+
+  it("shows off for a half set to 0", () => {
+    const shown = (days: number, versions: number) => {
+      const { unmount } = render(<PolicySection policy={{ ...policy, review: { ...policy.review, newPackage: { days, versions } } }} ephemeral={false} />)
+      const value = valueOf("New package")
+      unmount()
+      return value
+    }
+    expect(shown(0, 3)).toBe("Fewer than 3 versions; age off")
+    expect(shown(30, 0)).toBe("First version under 30 days old; version count off")
+    expect(shown(1, 1)).toBe("First version under 1 day old, or fewer than 1 version")
+    expect(shown(0, 0)).toBe("Off")
+  })
+
+  it("shows each popular list's date", () => {
+    const lists = [
+      { ecosystem: "npm" as const, date: "2026-11-30", sha256: "a".repeat(64) },
+      { ecosystem: "pip" as const, date: "2026-11-28", period: "30 days", sha256: "b".repeat(64) },
+    ]
+    render(<PolicySection policy={policy} signals={{ lists }} ephemeral={false} />)
+    expect(valueOf("Popular names")).toBe(`npm list of ${dayWords("2026-11-30")}PyPI list of ${dayWords("2026-11-28")}`)
+  })
+
+  it("leaves out the signal rows on an instance older than the signals", () => {
+    render(<PolicySection policy={policy} ephemeral={false} />)
+    expect(screen.queryByText("New package")).toBeNull()
+    expect(screen.queryByText("Popular names")).toBeNull()
   })
 
   it("names a target outside the platform list by its fields", () => {
