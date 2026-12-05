@@ -244,3 +244,92 @@ func TestKeepRequirementsKeepsAFileNamedLikeAnotherFilesTemporaryFile(t *testing
 		}
 	}
 }
+
+func TestRequirementsRefusesAnIndexPastItsBound(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.KeepRequirements("alice", imp.ID, []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A valid index padded past the bound, so only the bound refuses it.
+	index := `{"files":[{"name":"requirements.txt","size":17}]}` + strings.Repeat(" ", maxRequirementsIndex)
+	if err := os.WriteFile(filepath.Join(root, "alice", imp.ID, requirementsIndex), []byte(index), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _, err := s.Requirements("alice", imp.ID); err == nil {
+		t.Errorf("Requirements read an index past its bound: %+v", entries)
+	}
+	if f, err := s.Requirement("alice", imp.ID, "requirements.txt"); err == nil {
+		f.Close()
+		t.Error("Requirement served a file through an index past its bound")
+	}
+}
+
+func TestRequirementRefusesAnEntryThatIsNotARegularFile(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.KeepRequirements("alice", imp.ID, []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(root, "alice", imp.ID, requirementsDir, "requirements.txt")
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := s.Requirement("alice", imp.ID, "requirements.txt"); err == nil {
+		f.Close()
+		t.Error("Requirement served a directory as a kept file")
+	}
+}
+
+func TestKeepRequirementsWritesTheFilesBeforeTheIndexNamesThem(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	dir := filepath.Join(root, "alice", imp.ID)
+	// A file where the directory goes makes every file write fail.
+	if err := os.WriteFile(filepath.Join(dir, requirementsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepRequirements("alice", imp.ID, []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n")}, ""); err == nil {
+		t.Fatal("KeepRequirements kept a file it could not write")
+	}
+	if _, err := os.Stat(filepath.Join(dir, requirementsIndex)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the index names files that were never written: %v", err)
+	}
+}
+
+func TestKeepRequirementsLogsTheRuleThatKeptAListOut(t *testing.T) {
+	s, logs := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	bad := signedFile("requirements.txt", "requests==2.32.3\n")
+	bad.Text = "requests==2.32.4\n"
+	if err := s.KeepRequirements("alice", imp.ID, []archive.RequirementsFile{bad}, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := logs.String()
+	if !strings.Contains(got, "kept the signed requirements files out") || !strings.Contains(got, "requirements[0].sha256 is not the sha256 of its text") || !strings.Contains(got, imp.ID) {
+		t.Errorf("the log does not name the import and the rule:\n%s", got)
+	}
+	if strings.Contains(got, "requests==") {
+		t.Errorf("the log repeats a value of the list:\n%s", got)
+	}
+}
+
+func TestKeepRequirementsWritesNothingWhenThereIsNothingToKeep(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	if err := s.KeepRequirements("alice", imp.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{requirementsIndex, requirementsDir} {
+		if _, err := os.Lstat(filepath.Join(root, "alice", imp.ID, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a manifest with no list left %s: %v", name, err)
+		}
+	}
+}
