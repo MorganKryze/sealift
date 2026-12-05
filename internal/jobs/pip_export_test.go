@@ -2736,3 +2736,34 @@ func TestCheckExportRefusesAChosenSetWhoseOwnReadDroppedSignals(t *testing.T) {
 		t.Errorf("QueueExport err = %v, want the dropped signals refused", err)
 	}
 }
+
+func TestCheckExportAsksTheSignalsAndRefusesTheOSVEntriesOnlyAChosenSetHolds(t *testing.T) {
+	f := newSelectionFixture(t)
+	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	f.rewriteSet(t, key, func(set *PipSelectionSet) {
+		set.Signals = append(set.Signals, Signalled{Name: "zipp", Version: "3.19.2", Signals: []PackageSignal{{Kind: NewPackage, Seen: "2026-12-05"}}})
+		set.Malicious = append(set.Malicious, Malicious{Name: "zipp", Version: "3.19.2", ID: "MAL-2026-9", Modified: "2026-12-05T00:00:00Z"})
+	})
+	for _, p := range f.result.Packages {
+		if p.Name == "zipp" && p.Version == "3.19.2" {
+			t.Fatal("the pinned set holds zipp 3.19.2, want it only in the chosen set")
+		}
+	}
+	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(check.Needs, func(n ReasonNeed) bool {
+		return n.Kind == SignalReason && slices.Equal(n.Dependencies, []string{"zipp@3.19.2"})
+	}) {
+		t.Errorf("needs = %+v, want a signal reason asked for zipp@3.19.2", check.Needs)
+	}
+	listed := func(s string) bool { return strings.Contains(s, "zipp 3.19.2 as MAL-2026-9") }
+	if !slices.ContainsFunc(check.Refusals, listed) {
+		t.Errorf("refusals = %v, want zipp 3.19.2 refused as MAL-2026-9", check.Refusals)
+	}
+	if _, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, req); err == nil || !listed(err.Error()) {
+		t.Errorf("QueueExport err = %v, want zipp 3.19.2 refused as MAL-2026-9", err)
+	}
+}
