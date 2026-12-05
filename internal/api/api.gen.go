@@ -686,7 +686,7 @@ type Export struct {
 	State State `json:"state"`
 }
 
-// ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag.
+// ExportRequest A selection of versions per dependency, plus the project tree flag. A pip export takes a pip review's selection and the reasons its set needs, and ignores the flag.
 type ExportRequest struct {
 	// IncludeProject Add the current project tree to an npm export. An npm add's export answers 400 to it, and a pip export ignores it.
 	IncludeProject *bool `json:"includeProject,omitempty"`
@@ -694,7 +694,7 @@ type ExportRequest struct {
 	// Reasons The reasons the selection needs: one for each family or lone dependency it takes out of its line, and one for each dependency whose kept version carries a CVE that no version fixes. A pip export needs one reason per package for each major jump since the previous crossing, each CVE that no version fixes and each yanked release, and refuses a reason that is missing, repeated or covers nothing. The signed manifest carries them in its review. At most 10,000.
 	Reasons *[]Reason `json:"reasons,omitempty"`
 
-	// Selection Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip export carries the analysis's whole set, so its selection is empty. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415.
+	// Selection Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip selection names one version per ranked pin, as a pip review's selection does; an empty one ships the pins as written. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415.
 	Selection map[string][]string `json:"selection"`
 }
 
@@ -1280,7 +1280,7 @@ type PipSelection struct {
 	// Pins The pins the cause names, sorted; absent when none.
 	Pins *[]string `json:"pins,omitempty"`
 
-	// Selection The checked selection, by normalized name, the pins named at their pinned version left out.
+	// Selection The pins the set moves, by normalized name: the pins the request named off their pinned version, and the proposal's version of each pin it did not name.
 	Selection map[string]string `json:"selection"`
 
 	// Set A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
@@ -1293,7 +1293,7 @@ type PipSelection struct {
 
 // PipSelectionRequest A pip review's choices.
 type PipSelectionRequest struct {
-	// Selection One version per ranked pin that moves, by name: its pinned version or one of its open candidates. An empty selection is the pins as written.
+	// Selection One version per ranked pin, by name: its pinned version or one of its open candidates. A pin a non-empty selection does not name moves as the proposal moves it. An empty selection is the pins as written.
 	Selection map[string]string `json:"selection"`
 }
 

@@ -2528,7 +2528,7 @@ func shippedOf(pkgs []PipPackage) []string {
 
 func TestPipExportShipsThePinsAsWrittenForAnEmptySelection(t *testing.T) {
 	f := newSelectionFixture(t)
-	for _, sel := range []map[string][]string{nil, {"attrs": {"23.1.0"}}} {
+	for _, sel := range []map[string][]string{nil, {"attrs": {"23.1.0"}, "zipp": {"3.19.0"}}} {
 		e, err := f.chosenExport(t, sel)
 		if err != nil {
 			t.Fatalf("selection %v: %v", sel, err)
@@ -2552,13 +2552,13 @@ func TestPipExportShipsTheProposedSetForTheProposal(t *testing.T) {
 
 func TestPipExportShipsTheKeptSetForAChosenSelection(t *testing.T) {
 	f := newSelectionFixture(t)
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	set, err := f.svc.SelectionSet(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := len(f.uv.Calls())
-	e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	e, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2573,7 +2573,7 @@ func TestPipExportShipsTheKeptSetForAChosenSelection(t *testing.T) {
 func TestPipExportRefusesASelectionWhoseSetIsNotResolvedNamingIt(t *testing.T) {
 	f := newSelectionFixture(t)
 	calls := len(f.uv.Calls())
-	_, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	_, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 	if !errors.Is(err, ErrPipSetNotResolved) || !strings.Contains(err.Error(), "zipp 3.19.2") {
 		t.Errorf("err = %v, want ErrPipSetNotResolved naming zipp 3.19.2", err)
 	}
@@ -2590,11 +2590,11 @@ func TestPipExportRefusesASelectionWhoseSetIsNotResolvedNamingIt(t *testing.T) {
 
 func TestPipExportReadsNoIndexForTheSetItShipsAndSealsTheSameSha256Twice(t *testing.T) {
 	f := newSelectionFixture(t)
-	f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	calls := len(f.uv.Calls())
 	var sums []string
 	for range 2 {
-		e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+		e, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2656,8 +2656,8 @@ func TestPipExportReExportsAnAnalysisWrittenBeforeRankingToTheSameSha256(t *test
 func TestCheckExportAnswersTheSamePipNeedsAsTheExportAsks(t *testing.T) {
 	f := newSelectionFixture(t)
 	f.a.Trivy.(*sbomTrivy).rows = append(f.a.Trivy.(*sbomTrivy).rows, [5]string{"zipp", "3.19.2", "CVE-2099-0003", "HIGH", ""})
-	f.resolve(t, map[string]string{"zipp": "3.19.2"})
-	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
+	req := ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}}
 	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
 	if err != nil {
 		t.Fatal(err)
@@ -2680,10 +2680,10 @@ func TestCheckExportAnswersTheSamePipNeedsAsTheExportAsks(t *testing.T) {
 func TestCheckExportAnswersSetNotResolvedWhileTheChosenSetResolves(t *testing.T) {
 	f := newSelectionFixture(t)
 	f.svc.selectionSlot <- struct{}{}
-	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"}); err != nil {
+	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); err != nil {
 		t.Fatal(err)
 	}
-	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}})
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}})
 	<-f.svc.selectionSlot
 	f.wait(t)
 	if err != nil {
@@ -2716,14 +2716,14 @@ func TestCheckExportRefusesAChosenSetWhoseOwnReadDroppedSignals(t *testing.T) {
 	if c := f.result.SignalsChecked; c != nil && c.Count > 0 {
 		t.Fatalf("the analysis dropped %d signalled packages, want none", c.Count)
 	}
-	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	key := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}).Key
 	f.rewriteSet(t, key, func(set *PipSelectionSet) {
 		if set.ChosenChecked == nil {
 			t.Fatal("the kept set records no read of zipp 3.19.2, which only it holds")
 		}
 		set.ChosenChecked.Count = 7
 	})
-	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	req := ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}}
 	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
 	if err != nil {
 		t.Fatal(err)
@@ -2739,7 +2739,7 @@ func TestCheckExportRefusesAChosenSetWhoseOwnReadDroppedSignals(t *testing.T) {
 
 func TestCheckExportAsksTheSignalsAndRefusesTheOSVEntriesOnlyAChosenSetHolds(t *testing.T) {
 	f := newSelectionFixture(t)
-	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	key := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}).Key
 	f.rewriteSet(t, key, func(set *PipSelectionSet) {
 		set.Signals = append(set.Signals, Signalled{Name: "zipp", Version: "3.19.2", Signals: []PackageSignal{{Kind: NewPackage, Seen: "2026-12-05"}}})
 		set.Malicious = append(set.Malicious, Malicious{Name: "zipp", Version: "3.19.2", ID: "MAL-2026-9", Modified: "2026-12-05T00:00:00Z"})
@@ -2749,7 +2749,7 @@ func TestCheckExportAsksTheSignalsAndRefusesTheOSVEntriesOnlyAChosenSetHolds(t *
 			t.Fatal("the pinned set holds zipp 3.19.2, want it only in the chosen set")
 		}
 	}
-	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	req := ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}}
 	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
 	if err != nil {
 		t.Fatal(err)
@@ -2770,7 +2770,7 @@ func TestCheckExportAsksTheSignalsAndRefusesTheOSVEntriesOnlyAChosenSetHolds(t *
 
 func TestPipReviewCountsThePreviousCVEsOfAPinTheChosenSetDrops(t *testing.T) {
 	f := newSelectionFixture(t)
-	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	key := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}).Key
 	res := f.result
 	res.Previous = &PipPreviousCrossing{ProjectID: f.a.Project.ID, ProjectName: "earlier", ExportID: "e1", AnalysisID: "a0", SealedAt: released}
 	res.Packages = slices.Clone(res.Packages)
@@ -2796,7 +2796,7 @@ func TestPipReviewCountsThePreviousCVEsOfAPinTheChosenSetDrops(t *testing.T) {
 			}
 		}
 	})
-	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"zipp": {"3.19.2"}})
+	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2816,11 +2816,11 @@ func TestResolveSelectionCauseNamesNoIndexCredentials(t *testing.T) {
 		}
 		return errors.New("uv pip compile: zipp==3.19.2 not found at https://reader:s3cret@index.example/simple/zipp/")
 	})
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if got.State != store.SelectionFailed || strings.Contains(got.Cause, "s3cret") || strings.Contains(got.Cause, "reader") || !strings.Contains(got.Cause, "index.example") {
 		t.Errorf("record = %+v, want failed with a cause that names the index without its credentials", got)
 	}
-	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}})
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2831,7 +2831,7 @@ func TestResolveSelectionCauseNamesNoIndexCredentials(t *testing.T) {
 
 func TestPipReviewSignsTheChosenSetsOwnReadBesideTheAnalysiss(t *testing.T) {
 	f := newSelectionFixture(t)
-	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	key := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}).Key
 	f.rewriteSet(t, key, func(set *PipSelectionSet) {
 		if set.ChosenChecked == nil {
 			t.Fatal("the kept set records no read of zipp 3.19.2, which only it holds")
@@ -2840,7 +2840,7 @@ func TestPipReviewSignsTheChosenSetsOwnReadBesideTheAnalysiss(t *testing.T) {
 		set.ChosenChecked.OSV = "osv.example:8443"
 		set.ChosenChecked.Lists = []string{"2027-01-08 sha256:bb", "2027-01-08 sha256:aa"}
 	})
-	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"zipp": {"3.19.2"}})
+	r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2857,7 +2857,7 @@ func TestPipReviewSignsTheChosenSetsOwnReadBesideTheAnalysiss(t *testing.T) {
 
 func TestPipExportSealsAKeptSetsOwnReadWhereTheImportReadsIt(t *testing.T) {
 	f := newSelectionFixture(t)
-	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	key := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}).Key
 	var registry string
 	f.rewriteSet(t, key, func(set *PipSelectionSet) {
 		if set.ChosenChecked == nil {
@@ -2868,7 +2868,7 @@ func TestPipExportSealsAKeptSetsOwnReadWhereTheImportReadsIt(t *testing.T) {
 		set.ChosenChecked.Lists = []string{"2027-01-08 sha256:bb", "2027-01-08 sha256:aa"}
 		registry = set.ChosenChecked.Registry
 	})
-	e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	e, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2928,5 +2928,16 @@ func TestPipReviewSignsNoChosenReadUnlessAKeptSetReadPackages(t *testing.T) {
 		if !reflect.DeepEqual(review.SignalsChecked, analysis) {
 			t.Errorf("%s: signalsChecked = %+v, want the analysis's read %+v", tc.name, review.SignalsChecked, analysis)
 		}
+	}
+}
+
+func TestPipExportShipsTheProposedSetForASelectionNamingOnePinAtItsProposal(t *testing.T) {
+	f := newSelectionFixture(t)
+	e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shippedOf(e.Analysis.Result.Packages), shippedOf(f.result.Proposed.Packages); !slices.Equal(got, want) {
+		t.Errorf("one pin at its proposal ships %v, want the proposed set %v", got, want)
 	}
 }

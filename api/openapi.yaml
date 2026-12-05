@@ -2560,8 +2560,9 @@ components:
         selection:
           type: object
           description: >-
-            One version per ranked pin that moves, by name: its pinned
-            version or one of its open candidates. An empty selection is the
+            One version per ranked pin, by name: its pinned version or one
+            of its open candidates. A pin a non-empty selection does not
+            name moves as the proposal moves it. An empty selection is the
             pins as written.
           additionalProperties:
             type: string
@@ -2577,8 +2578,9 @@ components:
         selection:
           type: object
           description: >-
-            The checked selection, by normalized name, the pins named at
-            their pinned version left out.
+            The pins the set moves, by normalized name: the pins the
+            request named off their pinned version, and the proposal's
+            version of each pin it did not name.
           additionalProperties:
             type: string
         state:
@@ -3053,18 +3055,18 @@ components:
       type: object
       description: >
         A selection of versions per dependency, plus the project tree flag.
-        A pip export takes an empty selection and the reasons its set
-        needs, and ignores the flag.
+        A pip export takes a pip review's selection and the reasons its
+        set needs, and ignores the flag.
       properties:
         selection:
           type: object
           description: >
             Dependency name to the list of its versions to include. An
             empty or absent list selects nothing for that dependency. A pip
-            export carries the analysis's whole set, so its selection is
-            empty. At most 10,000 dependencies, each name at most 214
-            bytes; a request past either bound is refused with 400. Every
-            JSON request body is read within 16 MiB; a larger one is
+            selection names one version per ranked pin, as a pip review's
+            selection does; an empty one ships the pins as written. At most
+            10,000 dependencies, each name at most 214 bytes; a request past
+            either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is
             refused with 413, and a body of another type with 415.
           maxProperties: 10000
           propertyNames:

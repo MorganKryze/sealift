@@ -91,13 +91,18 @@ func SelectionKey(sel map[string]string) string {
 }
 
 // checkSelection checks sel against the analysis's ranked pins and returns
-// it by normalized name with the index's spelling of each version, the
-// pins named at their pinned version left out: they do not move.
+// the pins the chosen set moves, by normalized name with the index's
+// spelling of each version. An empty selection moves nothing: the pins as
+// written. A pin a non-empty one does not name moves as the proposal moves
+// it, the Review's starting point; a pin named at its pinned version stays.
 func checkSelection(result PipResult, sel map[string]string) (map[string]string, error) {
 	if len(sel) > len(result.Pins) {
 		return nil, refuseSelection("the selection names %d packages; this analysis ranks %d pins", len(sel), len(result.Pins))
 	}
 	out := map[string]string{}
+	if len(sel) > 0 {
+		out = proposalOf(result)
+	}
 	seen := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(sel)) {
 		version := sel[name]
@@ -118,6 +123,7 @@ func checkSelection(result PipResult, sel map[string]string) (map[string]string,
 			return nil, refuseSelection("%s %q is not an exact version", key, version)
 		}
 		if pip.SameVersion(version, pin.Version) {
+			delete(out, key)
 			continue
 		}
 		j := slices.IndexFunc(pin.Candidates, func(c PipCandidate) bool { return pip.SameVersion(c.Version, version) })

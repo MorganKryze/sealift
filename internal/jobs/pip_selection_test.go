@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,7 +156,7 @@ func TestResolveSelectionRefusesAnAnalysisThatRecordedNoReleaseCut(t *testing.T)
 			if err := f.st.WriteJSON(path, res); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+			_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 			var refused *ErrSelectionRefused
 			if want := "this analysis did not record its release cut; analyse again to choose versions"; !errors.As(err, &refused) || refused.Cause != want {
 				t.Errorf("err = %v, want the refusal %q", err, want)
@@ -192,7 +193,7 @@ func TestResolveSelectionWritesTheRecordWholeBeforeItsResolveStarts(t *testing.T
 		}
 		return nil
 	})
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if len(seen) == 0 || seen[0].State != store.SelectionRunning {
 		t.Errorf("records seen as uv started = %+v, want one running", seen)
 	}
@@ -203,8 +204,8 @@ func TestResolveSelectionWritesTheRecordWholeBeforeItsResolveStarts(t *testing.T
 
 func TestResolveSelectionResolvesTheSameSelectionOnce(t *testing.T) {
 	f := newSelectionFixture(t)
-	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
-	again, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	first := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
+	again, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if err != nil || !kept || again.Key != first.Key || again.State != store.SelectionResolved {
 		t.Errorf("asked again: %+v, kept %t, %v; want the kept resolved set", again, kept, err)
 	}
@@ -257,7 +258,7 @@ func TestResolveSelectionResolvesWithTheAnalysissIndexTargetAndCut(t *testing.T)
 	if err := f.st.UseSettings(set); err != nil {
 		t.Fatal(err)
 	}
-	f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	calls := chosenCalls(f.uv, "zipp==3.19.2")
 	if len(calls) != 1 {
 		t.Fatalf("%d resolves of the chosen set, want 1", len(calls))
@@ -297,7 +298,7 @@ func TestResolveSelectionKeepsTheAnalysisDirectoryUnchanged(t *testing.T) {
 		return out
 	}
 	before := snapshot()
-	f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	after := snapshot()
 	if len(before) != len(after) {
 		t.Errorf("the analysis held %d files, now %d", len(before), len(after))
@@ -317,7 +318,7 @@ func TestResolveSelectionKeepsTheCauseOfASetThatDoesNotResolveAndThePinsItNames(
 		}
 		return nil
 	})
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if got.State != store.SelectionFailed || !strings.Contains(got.Cause, "you require attrs==23.1.0") || !slices.Equal(got.Pins, []string{"attrs", "zipp"}) {
 		t.Errorf("record = %+v, want failed with uv's cause naming attrs and zipp", got)
 	}
@@ -334,7 +335,7 @@ func TestResolveSelectionRefusesThe51stSetWithItsCause(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if !errors.Is(err, ErrSelectionLimit) || !strings.Contains(err.Error(), "this analysis keeps 50 chosen sets; analyse again to choose more") {
 		t.Errorf("err = %v, want the limit with its cause", err)
 	}
@@ -342,7 +343,7 @@ func TestResolveSelectionRefusesThe51stSetWithItsCause(t *testing.T) {
 
 func TestResolveSelectionMakesNoRecordForTheProposalOrThePinsAsWritten(t *testing.T) {
 	f := newSelectionFixture(t)
-	for _, sel := range []map[string]string{{"attrs": "23.1.1", "zipp": "3.19.1"}, {}, {"zipp": "3.19.0"}} {
+	for _, sel := range []map[string]string{{"attrs": "23.1.1", "zipp": "3.19.1"}, {}, {"attrs": "23.1.0", "zipp": "3.19.0"}, {"zipp": "3.19.1"}} {
 		info, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, sel)
 		if err != nil || !kept || info.State != store.SelectionResolved {
 			t.Errorf("ResolveSelection(%v) = %+v, kept %t, %v; want it resolved with nothing to resolve", sel, info, kept, err)
@@ -357,7 +358,7 @@ func TestResolveSelectionReadsTheSignalsOfAPackageOnlyTheChosenSetHolds(t *testi
 	f := newSelectionFixture(t)
 	f.asked = nil
 	f.svc.now = func() time.Time { return signalsNow }
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil || set == nil {
 		t.Fatalf("Selection: %v, %v", set, err)
@@ -392,7 +393,7 @@ func TestResolveSelectionStopsAResolveAfterItsTimeLimitAndSaysSo(t *testing.T) {
 	f.uv.mu.Lock()
 	f.uv.block, f.uv.started = true, make(chan struct{})
 	f.uv.mu.Unlock()
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if got.State != store.SelectionFailed || !strings.Contains(got.Cause, "stopped after its time limit of 50ms") {
 		t.Errorf("record = %+v, want failed after the time limit, saying so", got)
 	}
@@ -424,7 +425,7 @@ func (f *selectionFixture) withAnalysisReads(t *testing.T) PipResult {
 func TestResolveSelectionCarriesTheAnalysissReadsForThePackagesItHeld(t *testing.T) {
 	f := newSelectionFixture(t)
 	res := f.withAnalysisReads(t)
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil || set == nil {
 		t.Fatalf("Selection: %v, %v", set, err)
@@ -480,7 +481,7 @@ func TestResolveSelectionKeepsTheAdvisoryOfACVEOnlyTheChosenSetHolds(t *testing.
 	if _, ok := f.result.Advisories["CVE-2099-0002"]; ok {
 		t.Fatal("the analysis holds the advisory of CVE-2099-0002, want it only in the chosen set")
 	}
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil || set == nil {
 		t.Fatalf("Selection: %v, %v", set, err)
@@ -508,7 +509,7 @@ func TestResolveSelectionHoldsOffAProjectDeleteAndACachePurgeUntilItEnds(t *test
 		return nil
 	})
 	id := f.a.Project.ID
-	if _, _, err := f.svc.ResolveSelection(id, f.analysis, map[string]string{"zipp": "3.19.2"}); err != nil {
+	if _, _, err := f.svc.ResolveSelection(id, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -542,12 +543,12 @@ func TestResolveSelectionHoldsOffAProjectDeleteAndACachePurgeUntilItEnds(t *test
 
 func TestResolveSelectionResolvesAgainASetTheSweepMarkedInterrupted(t *testing.T) {
 	f := newSelectionFixture(t)
-	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	first := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	first.State, first.Ended = store.SelectionInterrupted, nil
 	if err := f.st.WriteSelection(f.a.Project.ID, f.analysis, first); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.resolve(t, map[string]string{"zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
+	if got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
 		t.Errorf("resolved again: %+v, want the set resolved under its key", got)
 	}
 	if n := len(chosenCalls(f.uv, "zipp=="+first.Selection["zipp"])); n != 2 {
@@ -563,12 +564,12 @@ func TestResolveSelectionResolvesAgainASetThatFailedOnAnotherCauseThanAConflict(
 		}
 		return nil
 	})
-	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	first := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if first.State != store.SelectionFailed || first.Conflict || !strings.Contains(first.Cause, "connection reset") {
 		t.Fatalf("record = %+v, want failed on the index's cause, no conflict", first)
 	}
 	f.setErrOf(nil)
-	if got := f.resolve(t, map[string]string{"zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
+	if got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
 		t.Errorf("asked again: %+v, want the set resolved under its key", got)
 	}
 }
@@ -581,11 +582,11 @@ func TestResolveSelectionKeepsAConflictFailedWithItsCause(t *testing.T) {
 		}
 		return nil
 	})
-	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	first := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if first.State != store.SelectionFailed || !first.Conflict {
 		t.Fatalf("record = %+v, want failed on a conflict", first)
 	}
-	got, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	got, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if err != nil || !kept || got.State != store.SelectionFailed || !strings.Contains(got.Cause, "you require attrs==23.1.0") {
 		t.Errorf("asked again: %+v, kept %t, err %v; want the kept conflict with uv's cause", got, kept, err)
 	}
@@ -623,7 +624,7 @@ func TestResolveSelectionStartsItsTimeLimitWhenTheSetIsQueued(t *testing.T) {
 	f.svc.selectionLimit = 50 * time.Millisecond
 	f.svc.selectionSlot <- struct{}{}
 	defer func() { <-f.svc.selectionSlot }()
-	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if got.State != store.SelectionFailed || !strings.Contains(got.Cause, "time limit of 50ms") {
 		t.Errorf("record = %+v, want failed on its time limit while it waited for the pool", got)
 	}
@@ -633,7 +634,7 @@ func TestResolveSelectionEndsWithTheServiceAndReadsInterrupted(t *testing.T) {
 	f := newSelectionFixture(t)
 	f.svc.selectionSlot <- struct{}{}
 	defer func() { <-f.svc.selectionSlot }()
-	info, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	info, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,5 +674,25 @@ func TestResolveSelectionComparesWithTheAnalysissCrossingNotALaterExport(t *test
 	}
 	if previous != nil && previous.ExportID == exportID {
 		t.Errorf("the chosen set compares with export %s, sealed after its analysis; earlier = %v", exportID, earlier)
+	}
+}
+
+func TestResolveSelectionMovesEveryPinItDoesNotNameAsTheProposalDoes(t *testing.T) {
+	f := newSelectionFixture(t)
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	if want := map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"}; !maps.Equal(got.Selection, want) {
+		t.Errorf("selection = %v, want %v: attrs at its proposal", got.Selection, want)
+	}
+	calls := chosenCalls(f.uv, "zipp==3.19.2")
+	if len(calls) != 1 || !strings.Contains(string(calls[0].Requirements), "attrs==23.1.1") {
+		t.Errorf("resolves = %+v, want one with attrs at its proposal", calls)
+	}
+}
+
+func TestResolveSelectionKeepsAPinNamedAtItsPinnedVersion(t *testing.T) {
+	f := newSelectionFixture(t)
+	got := f.resolve(t, map[string]string{"attrs": "23.1.0"})
+	if want := map[string]string{"zipp": "3.19.1"}; !maps.Equal(got.Selection, want) {
+		t.Errorf("selection = %v, want %v: attrs kept, zipp at its proposal", got.Selection, want)
 	}
 }

@@ -1274,7 +1274,7 @@ export interface components {
         };
         /** @description A pip review's choices. */
         PipSelectionRequest: {
-            /** @description One version per ranked pin that moves, by name: its pinned version or one of its open candidates. An empty selection is the pins as written. */
+            /** @description One version per ranked pin, by name: its pinned version or one of its open candidates. A pin a non-empty selection does not name moves as the proposal moves it. An empty selection is the pins as written. */
             selection: {
                 [key: string]: string;
             };
@@ -1283,7 +1283,7 @@ export interface components {
         PipSelection: {
             /** @description The lowercase hex sha256 of the checked selection. */
             key: string;
-            /** @description The checked selection, by normalized name, the pins named at their pinned version left out. */
+            /** @description The pins the set moves, by normalized name: the pins the request named off their pinned version, and the proposal's version of each pin it did not name. */
             selection: {
                 [key: string]: string;
             };
@@ -1479,9 +1479,9 @@ export interface components {
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };
-        /** @description A selection of versions per dependency, plus the project tree flag. A pip export takes an empty selection and the reasons its set needs, and ignores the flag. */
+        /** @description A selection of versions per dependency, plus the project tree flag. A pip export takes a pip review's selection and the reasons its set needs, and ignores the flag. */
         ExportRequest: {
-            /** @description Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip export carries the analysis's whole set, so its selection is empty. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415. */
+            /** @description Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip selection names one version per ranked pin, as a pip review's selection does; an empty one ships the pins as written. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415. */
             selection: {
                 [key: string]: string[];
             };
