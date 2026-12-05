@@ -9,6 +9,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - A pip analysis proposes a version per pin, and its export ships the set a selection names: the pins as written for an empty selection, the proposed set, or a set the Review resolved for other choices, through the new `selections` routes. `review-check` answers `set-not-resolved` until that set is resolved. [API](docs/dev/api.md#chosen-pip-sets) describes it.
+- A pip export rewrites the project's requirements files to the versions it ships, comments kept, and signs them in the manifest. The export lists them as `requirements`, and `GET /api/projects/{projectId}/exports/{exportId}/requirements/{name}` downloads one file while `.../requirements.zip` downloads them all.
 - A pip CVE whose fix publishes no wheel for the target asks the reason a CVE with no fix asks, and the signed review lists it with its fixing version.
 - Supply-chain signals. The analysis reads five facts about each package that enters: a new publisher, a provenance attestation gone or naming another repository, a name that looks like a popular one, a new package, and a new install script. Each package with a signal asks a reason in Review. [How sealift chooses](docs/how-sealift-chooses.md#supply-chain-signals) lists them and their sources.
 - Check of an add shows signalled rows first, closed in amber, with each fact and its source.
