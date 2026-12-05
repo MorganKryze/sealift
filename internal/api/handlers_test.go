@@ -4024,3 +4024,32 @@ func TestRequirementsAnswers404ForANameTheExportDoesNotHold(t *testing.T) {
 		t.Errorf("zip of a missing export: status = %d, want 404", got.StatusCode)
 	}
 }
+
+func TestRequirementsZipAnswers404WhenTheSealChangedNoFile(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// A set whose moved pins no requirements file names indexes no file.
+	data, err := json.Marshal(store.RequirementsInfo{Files: []store.RequirementsChange{}, Unchanged: 2, InArchive: true})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if got.StatusCode != http.StatusNotFound {
+		t.Errorf("zip of an export that changed no file: status = %d (%d bytes), want 404", got.StatusCode, len(body))
+	}
+}
