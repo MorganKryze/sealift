@@ -96,6 +96,9 @@ jobs:
         with:
           version: "0.13.7"
           enable-cache: false
+      # The pip --require-hashes proof installs the sealed wheels into it.
+      - name: python 3.11
+        run: uv python install 3.11
       - name: integration tests
         run: go test -tags integration -race ./...
 

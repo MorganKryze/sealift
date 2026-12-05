@@ -28,6 +28,10 @@ func python311(t *testing.T) string {
 			return strings.TrimSpace(string(out))
 		}
 	}
+	// CI installs Python 3.11 on purpose, so a missing one there is a broken setup.
+	if os.Getenv("CI") != "" {
+		t.Fatal("no Python 3.11 on PATH or installed by uv, and CI is set")
+	}
 	t.Skip("no Python 3.11 on PATH or installed by uv; skipping the pip install test")
 	return ""
 }
