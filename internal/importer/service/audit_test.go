@@ -304,8 +304,9 @@ func TestAnswersSignalsNotCheckedForAnImportSealedBeforeSignals(t *testing.T) {
 
 func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
 	r := newReportRig(t)
-	no := false
+	no, yes := false, true
 	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	list := "npm 2026-11-30 sha256:" + strings.Repeat("a", 64)
 	carried := []imports.Carried{
 		{Kind: "signal", Subject: "colord@2.9.4", Signals: 2, Facts: []imports.CarriedSignal{
 			{Kind: "new-publisher", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Account: "colord-release"}},
@@ -315,6 +316,12 @@ func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
 			{Kind: "new-publisher", Seen: "2026-12-01", Source: archive.ReviewSource{Kind: "project", Project: "data-pipeline", Crossing: "2026-11-24"},
 				Fact: imports.CarriedFact{Account: "zi-release", Role: "Owner", Others: 1}},
 		}, Reason: "Zope Foundation release manager."},
+		{Kind: "signal", Subject: "chokidar@4.0.4", Signals: 4, Facts: []imports.CarriedSignal{
+			{Kind: "provenance-gone", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Attested: &yes, Repository: "github.com/fork/chokidar"}},
+			{Kind: "look-alike", Seen: "2026-12-01", Source: archive.ReviewSource{Kind: "popular", List: list}, Fact: imports.CarriedFact{Like: "chokidar-cli"}},
+			{Kind: "new-package", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Created: "2026-11-25T08:00:00Z"}},
+			{Kind: "install-script", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Script: "postinstall"}},
+		}, Reason: "Pulled in by the dev server only."},
 		{Kind: "signal", Subject: "axios@1.12.2", Signals: 1, Reason: "Written before the facts were kept."},
 		{Kind: "pin", Subject: "colord@2.9.3", From: "2.9.4", Reason: "Held at the version the earlier account published."},
 	}
@@ -348,6 +355,12 @@ func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
 			{Kind: CarriedSignalKindNewPublisher, Seen: "2026-12-01", Source: SignedSignalSource{Kind: "project", Project: ptr("data-pipeline"), Crossing: ptr("2026-11-24")},
 				Fact: CarriedFact{Account: ptr("zi-release"), Role: ptr("Owner"), Others: ptr(1)}},
 		}, Reason: "Zope Foundation release manager."},
+		{Kind: Signal, Subject: "chokidar@4.0.4", Signals: ptr(4), Facts: &[]CarriedSignal{
+			{Kind: CarriedSignalKindProvenanceGone, Seen: "2026-12-01", Source: npm, Fact: CarriedFact{Attested: ptr(true), Repository: ptr("github.com/fork/chokidar")}},
+			{Kind: CarriedSignalKindLookAlike, Seen: "2026-12-01", Source: SignedSignalSource{Kind: "popular", List: ptr(list)}, Fact: CarriedFact{Like: ptr("chokidar-cli")}},
+			{Kind: CarriedSignalKindNewPackage, Seen: "2026-12-01", Source: npm, Fact: CarriedFact{Created: ptr("2026-11-25T08:00:00Z")}},
+			{Kind: CarriedSignalKindInstallScript, Seen: "2026-12-01", Source: npm, Fact: CarriedFact{Script: ptr("postinstall")}},
+		}, Reason: "Pulled in by the dev server only."},
 		{Kind: Signal, Subject: "axios@1.12.2", Signals: ptr(1), Reason: "Written before the facts were kept."},
 		{Kind: Pin, Subject: "colord@2.9.3", From: ptr("2.9.4"), Reason: "Held at the version the earlier account published."},
 	}
