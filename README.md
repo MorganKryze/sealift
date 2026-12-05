@@ -35,7 +35,7 @@ On the connected side, from a project's `package.json`:
 - lets you review the proposal, change any version, or keep the current one, and asks a reason for a major jump or a CVE that no version fixes;
 - downloads every package the selection needs, checks each one against the registry's sha512, packs a reproducible archive, and signs its manifest with an Ed25519 key.
 
-A Python project crosses the same way in the web, from its requirements files: one wheel per package for the target, a review against its previous crossing, and a reason for each major jump, CVE with no fix and yanked release. [Python projects](docs/python.md) walks through one.
+A Python project crosses the same way in the web, from its requirements files: one wheel per package for the target, a review against its previous crossing, and a reason for each major jump, CVE with no fix and yanked release. Review proposes a version per pin, opens each pin's versions in place, and Sealed gives back the requirements files rewritten to the shipped versions. [Python projects](docs/python.md) walks through one.
 
 On the air-gapped side, the team receives:
 
