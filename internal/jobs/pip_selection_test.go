@@ -138,6 +138,27 @@ func TestResolveSelectionRefusesWhatTheAnalysisCannotResolve(t *testing.T) {
 	}
 }
 
+func TestResolveSelectionRefusesAnAnalysisThatRecordedNoReleaseCut(t *testing.T) {
+	f := newSelectionFixture(t)
+	res := f.result
+	res.ReleaseCut = nil
+	path := filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "analyses", f.analysis, "pip-result.json")
+	if err := f.st.WriteJSON(path, res); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	var refused *ErrSelectionRefused
+	if want := "this analysis did not record its release cut; analyse again to choose versions"; !errors.As(err, &refused) || refused.Cause != want {
+		t.Errorf("err = %v, want the refusal %q", err, want)
+	}
+	if n := len(chosenCalls(f.uv, "zipp==3.19.2")); n != 0 {
+		t.Errorf("uv resolved the chosen set %d times, want none", n)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "projects", f.a.Project.ID, "selections")); !os.IsNotExist(err) {
+		t.Errorf("a refused selection left a record: stat err = %v", err)
+	}
+}
+
 func thousandNames() map[string]string {
 	out := map[string]string{}
 	for i := range 1000 {
