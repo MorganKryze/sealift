@@ -293,7 +293,7 @@ export const states = [
   { path: PATH, name: "sealed, the worst case", before: sealed({ made: worst(), size: 2_480_343_613, name: LONG_NAME }), ready: "2.3 GB" },
   { path: PATH, name: "a sealed pip crossing 0.7.0 wrote", before: sealed({ made: legacy(billing()), review: null }), ready: "Sealed" },
   { path: PATH, name: "sealed, requirements files unchanged", before: sealed(), ready: "3 requirements files unchanged" },
-  { path: PATH, name: "sealed, requirements files that did not read", before: sealed({ unread: true }), ready: "unexpected end of JSON input" },
+  { path: PATH, name: "sealed, requirements files that did not read", before: sealed({ unread: true }), ready: /unexpected end of JSON input$/ },
   { path: PATH, name: "sealed with the rewritten requirements files", before: sealed({ requirements: REWRITTEN }), ready: "Update your requirements files" },
   { path: PATH, name: "sealed, a pin's hashes rewritten", before: sealed({ requirements: REWRITTEN }), click: [button("Line 7 as written")], ready: /--hash=sha256:[0-9a-f]{64} \\$/ },
   { path: PATH, name: "sealed, a pin's hashes dropped", before: sealed({ requirements: DROPPED }), ready: "Update your requirements files" },

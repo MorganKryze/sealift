@@ -83,7 +83,7 @@ export function RequirementsFiles({ projectId, exportId, info }: { projectId: st
           </p>
         </div>
         <Button asChild variant="outline" size="sm">
-          <a href={`${base}/requirements.zip`} download="requirements.zip" aria-label={`Download the ${files.length} changed requirements ${plural(files.length, "file", "files")}`}>
+          <a href={`${base}/requirements.zip`} download="requirements.zip">
             <Download aria-hidden="true" />
             Download {files.length} {plural(files.length, "file", "files")}
           </a>

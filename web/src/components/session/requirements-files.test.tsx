@@ -120,7 +120,7 @@ describe("RequirementsFiles", () => {
     renderFiles(info([file("requirements.txt", many(2))], { inArchive: false }))
     expect(block()).toHaveTextContent("These files are not in the archive: they pass its 32 files or 4 MiB, or break a rule the import checks. Carry them from here.")
     expect(within(block()).getByRole("link", { name: "Download requirements.txt" })).toBeInTheDocument()
-    expect(within(block()).getByRole("link", { name: "Download the 1 changed requirements file" })).toBeInTheDocument()
+    expect(within(block()).getByRole("link", { name: "Download 1 file" })).toBeInTheDocument()
   })
 
   it("reads the unchanged files on one line with nothing to download", () => {
@@ -142,7 +142,7 @@ describe("RequirementsFiles", () => {
     const one = within(block()).getByRole("link", { name: "Download requirements-dev.txt" })
     expect(one).toHaveAttribute("href", `${base}/requirements/requirements-dev.txt`)
     expect(one).toHaveAttribute("download", "requirements-dev.txt")
-    const all = within(block()).getByRole("link", { name: "Download the 2 changed requirements files" })
+    const all = within(block()).getByRole("link", { name: "Download 2 files" })
     expect(all).toHaveAttribute("href", `${base}/requirements.zip`)
     expect(all).toHaveTextContent(/^Download 2 files$/)
   })

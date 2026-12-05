@@ -497,7 +497,7 @@ describe("a pip crossing", () => {
     const block = screen.getByRole("region", { name: "Update your requirements files" })
     expect(follows(screen.getByRole("region", { name: /^Reports/ }), block)).toBe(true)
     fireEvent.click(within(block).getByRole("link", { name: "Download requirements.txt" }))
-    fireEvent.click(within(block).getByRole("link", { name: "Download the 1 changed requirements file" }))
+    fireEvent.click(within(block).getByRole("link", { name: "Download 1 file" }))
     expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("aria-disabled", "true")
     fireEvent.click(screen.getByRole("link", { name: "Download packages_pip.tar.gz" }))
     expect(screen.getByRole("link", { name: "Done" })).toHaveAttribute("href", "/")
