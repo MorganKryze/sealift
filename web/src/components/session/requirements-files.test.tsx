@@ -85,6 +85,17 @@ describe("RequirementsFiles", () => {
     expect(within(lines).getByText(new RegExp(HASH_A))).toHaveClass("[overflow-wrap:anywhere]")
   })
 
+  it("numbers a pin's lines in the new file after an earlier pin moved them", () => {
+    renderFiles(info([file("requirements.txt", [pin("Django", 3, "4.2.11", "4.2.16", { hashes: "rewritten" }), pin("requests", 10, "2.25.0", "2.32.3", { hashes: "rewritten" })])]))
+    const row = pinRows("requirements.txt")[1]
+    expect(row).toHaveTextContent(/^10requests/)
+    const written = screen.getByRole("button", { name: "Line 10 as written" })
+    fireEvent.click(written)
+    const lines = document.getElementById(written.getAttribute("aria-controls") ?? "") as HTMLElement
+    // Django's one line became three, so requests starts two lines further down.
+    expect([...lines.querySelectorAll("li")].map((li) => li.textContent)).toEqual([`12requests==2.32.3 \\`, `13    --hash=sha256:${HASH_A} \\`, `14    --hash=sha256:${HASH_B}`])
+  })
+
   it("shows 10 changed pins then Show all", () => {
     renderFiles(info([file("requirements.txt", many(12))]))
     expect(pinRows("requirements.txt")).toHaveLength(10)
@@ -114,6 +125,12 @@ describe("RequirementsFiles", () => {
     const kept = screen.getByRole("region", { name: "Changed pins in requirements.txt" })
     expect(kept).toHaveTextContent("On 1 pin, --hash leaves out a file the index listed with no sha256.")
     expect(kept).not.toHaveTextContent("--hash dropped")
+  })
+
+  it("marks a file whose hashes leave a file out as rewritten", () => {
+    renderFiles(info([file("requirements.txt", [pin("certifi", 12, "2024.2.2", "2024.8.30", { hashes: "partial" })])]))
+    expect(fileToggle("requirements.txt")).toHaveTextContent("--hash rewritten")
+    expect(screen.getByRole("region", { name: "Changed pins in requirements.txt" })).toHaveTextContent("On 1 pin, --hash leaves out a file the index listed with no sha256.")
   })
 
   it("says the files are not in the archive past its bound", () => {
