@@ -366,6 +366,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         refused={refused}
         reasons={reasons.reasons}
         explainSeverity={!ready}
+        explainWheel={!hasNoWheel}
         onOpen={(kind, name) => setOpened({ kind, name })}
       />
 
@@ -568,11 +569,13 @@ interface PipReasonsProps {
   reasons: Record<string, string>
   /** False on Ready, whose head explains the severities. */
   explainSeverity: boolean
+  /** Whether the wheel has no info button above, as the no-wheel block draws one. */
+  explainWheel: boolean
   onOpen: (kind: PipNeededReason["kind"], name: string) => void
 }
 
 /** The three bands of reasons, as npm draws its two: major jumps, CVEs with no fix, yanked releases. */
-function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen }: PipReasonsProps) {
+function PipReasons({ result, needed, refused, reasons, explainSeverity, explainWheel, onOpen }: PipReasonsProps) {
   const id = useId()
   if (needed.length === 0 && refused.length === 0) return null
   const byName = new Map(result.packages.map((pkg) => [pkg.name, pkg]))
@@ -624,6 +627,7 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                 {cves.length > 1 ? ` in ${plural(cves.length, "package", "packages")}` : ""}
                 {carried(cves)}
               </p>
+              {noWheelFix && explainWheel ? <Term id="wheel" /> : null}
             </ReasonBand>
             <ul className="flex flex-col gap-1.5 p-1.5">
               {cves.map(({ need, pkg }) => {

@@ -771,6 +771,12 @@ describe("a review on the proposed versions", () => {
     expect(row.textContent).toMatch(/fixed in 3\.9\.15, no wheel for the target/)
   })
 
+  it("explains the wheel beside the head of CVEs with no fix for the target", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    expect(within(reasons).getByRole("button", { name: "What a wheel is" })).toBeDefined()
+  })
+
   it("shows each group's count with 0", () => {
     renderReview(proposal)
     expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()
