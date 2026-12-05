@@ -4055,3 +4055,52 @@ func TestRequirementsZipAnswers404WhenTheSealChangedNoFile(t *testing.T) {
 		t.Errorf("zip of an export that changed no file: status = %d (%d bytes), want 404", got.StatusCode, len(body))
 	}
 }
+
+func TestRequirementsChangesReachTheExportAndTheProjectsList(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	dir := filepath.Join(h.Store.Root(), "projects", project.Id, "exports", "20260917T101502Z")
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	readAt := time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)
+	data, err := json.Marshal(store.RequirementsInfo{
+		Files: []store.RequirementsChange{{Name: "requirements.txt", SHA256: strings.Repeat("ab", 32), Pins: []store.RequirementsPin{
+			{Name: "attrs", Line: 1, From: "23.1.0", To: "24.2.0", Major: true, Hashes: "rewritten",
+				Before: []string{"attrs==23.1.0 \\", "    --hash=sha256:" + strings.Repeat("0", 64)},
+				After:  []string{"attrs==24.2.0 \\", "    --hash=sha256:" + strings.Repeat("1", 64)}},
+			{Name: "zipp", Line: 3, From: "3.19.0", To: "3.19.1", Before: []string{"zipp==3.19.0"}, After: []string{"zipp==3.19.1"}},
+		}}},
+		Unchanged: 1, ReadAt: readAt,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	major, rewritten := true, RequirementsPinHashes("rewritten")
+	want := &ExportRequirements{
+		Files: []RequirementsChange{{Name: "requirements.txt", Sha256: strings.Repeat("ab", 32), Pins: []RequirementsPin{
+			{Name: "attrs", Line: 1, From: "23.1.0", To: "24.2.0", Major: &major, Hashes: &rewritten,
+				Before: []string{"attrs==23.1.0 \\", "    --hash=sha256:" + strings.Repeat("0", 64)},
+				After:  []string{"attrs==24.2.0 \\", "    --hash=sha256:" + strings.Repeat("1", 64)}},
+			{Name: "zipp", Line: 3, From: "3.19.0", To: "3.19.1", Before: []string{"zipp==3.19.0"}, After: []string{"zipp==3.19.1"}},
+		}}},
+		Unchanged: 1, ReadAt: readAt,
+	}
+
+	var export Export
+	getEnded(t, fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z", srv.URL, project.Id), &export)
+	if !reflect.DeepEqual(export.Requirements, want) {
+		t.Errorf("GET export requirements = %+v, want %+v", export.Requirements, want)
+	}
+	var listed Project
+	getEnded(t, fmt.Sprintf("%s/api/projects/%s", srv.URL, project.Id), &listed)
+	if listed.Exports == nil || len(*listed.Exports) != 1 || !reflect.DeepEqual((*listed.Exports)[0].Requirements, want) {
+		t.Errorf("the project's exports = %+v, want one carrying %+v", listed.Exports, want)
+	}
+}
