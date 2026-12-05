@@ -246,10 +246,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const asProposed = isRanked && written ? pinGroups(written, chosen) : undefined
   const proposedRows = asProposed ? [...asProposed.updated, ...asProposed.kept, ...asProposed.unchanged] : []
   const rowNames = new Set(proposedRows.map((row) => row.name))
-  // A pin taken back to its pinned version is named: one a selection leaves out moves as the proposal does.
-  const keptBack = Object.fromEntries(Object.entries(chosen).filter(([name, version]) => written?.pins?.some((pin) => pin.name === name && pin.version === version)).map(([name, version]) => [name, [version]]))
-  // A pin the reasons block holds has no row, so it moves as the proposal does.
-  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(proposedRows, chosen), ...keptBack }
+  // A pin the reasons block holds has no row, so it moves as the proposal does unless the developer picked it.
+  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(proposedRows, chosen) }
   // Choices off the proposal make a set of their own, which the server resolves before Seal opens.
   const choice = Object.keys(chosen).length > 0 ? JSON.stringify(Object.fromEntries(Object.entries(selection).map(([name, [version]]) => [name, version]))) : ""
   const settledChoice = useSettled(choice, SETTLE_MS)

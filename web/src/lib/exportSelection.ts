@@ -22,8 +22,9 @@ export function exportSelection(dependencies: DependencyResult[], stored: Record
 
 /**
  * The selection a pip export sends: each pin the chosen version moves off the version its file pins, at
- * the developer's pick or else the row's. A pin that stays is not named, so an untouched proposal maps to
- * the proposed set and a selection that moves nothing to the pins as written.
+ * the developer's pick or else the row's, and every pick of the developer's. A pick taken back to its
+ * pinned version is named, since the server moves a pin the selection leaves out as the proposal does; a
+ * pin nobody picked that stays is not, so an untouched proposal maps to the proposed set.
  */
 export function pipSelection(rows: PinRow[], chosen: Record<string, string>): Record<string, string[]> {
   const selection: Record<string, string[]> = {}
@@ -31,5 +32,6 @@ export function pipSelection(rows: PinRow[], chosen: Record<string, string>): Re
     const version = chosen[row.name] ?? row.to
     if (version !== row.from) selection[row.name] = [version]
   }
+  for (const [name, version] of Object.entries(chosen)) selection[name] = [version]
   return selection
 }
