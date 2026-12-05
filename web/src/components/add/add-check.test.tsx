@@ -367,3 +367,181 @@ describe("Add, the Check step", () => {
     expect(screen.getByText("The newest use-sync-external-store 1.6.0 needs react 18.3.1.")).toBeInTheDocument()
   })
 })
+
+describe("Add, refusals and signals at Check", () => {
+  const registry = { kind: "registry", host: "registry.npmjs.org" }
+  const seen = "2026-12-01"
+  const checked = { checkedAt: "2026-12-01T09:42:00Z" }
+  const malicious: Lookup = {
+    ...found("vite-plugin-env-loader", { version: "1.0.4" }),
+    state: "refused",
+    tree: undefined,
+    refused: { kind: "malicious", entries: [{ name: "vite-plugin-env-loader", version: "1.0.4", id: "MAL-2026-1234", published: "2026-11-29T10:00:00Z", modified: "2026-11-30T10:00:00Z", summary: "Every version sends .env files to a remote host when installed." }] },
+  }
+  const provenance = (version: string) => ({
+    kind: "provenance-gone" as const,
+    seen,
+    source: registry,
+    facts: { attested: false, before: { version, published: "2026-10-01T08:00:00Z", repository: "github.com/acme/fast-equals-deep", workflow: ".github/workflows/release.yml", ref: "refs/tags/v3.2.0", logIndex: 148203311 } },
+  })
+  const newPublisher = { kind: "new-publisher" as const, seen, source: registry, facts: { publisher: "mkoval-dev", earlier: [{ from: "1.0.0", to: "3.2.0", count: 37, firstDate: "2024-01-01", lastDate: "2026-10-01", publisher: "GitHub Actions" }], earlierCount: 1 } }
+  const newPackage = { kind: "new-package" as const, seen, source: registry, facts: { created: "2026-11-27T08:00:00Z", versions: 1 } }
+  const highCve = { total: 1, hidden: [], cves: [{ id: "CVE-2023-30533", severity: "HIGH", fixedIn: "" }, { id: "CVE-2024-22363", severity: "HIGH", fixedIn: "" }], cveDatabase: "2026-11-30T23:30:00Z", peers: [], missing: [] }
+  const PLAIN = Array.from({ length: 19 }, (_, i) => `plain-${String(i).padStart(2, "0")}`)
+  const signalled = (name: string): Lookup => {
+    if (name === "fast-equals-deep") return found(name, { ...checked, version: "3.2.1", publisher: { state: "named", name: "mkoval-dev" }, signals: [newPublisher, provenance("3.2.0")] })
+    if (name === "pino-pretty-colors") return found(name, { ...checked, version: "1.4.0", signals: [provenance("1.3.9")] })
+    if (name === "zustand-persist-sync") return found(name, { ...checked, version: "0.1.0", signals: [newPackage] })
+    if (name === "plain-07") return found(name, { ...checked, tree: highCve, signals: [] })
+    return found(name, { ...checked, signals: [] })
+  }
+  const table = () => screen.getByRole("table")
+
+  it("shows a refused package before the table, outside the count, with Remove only", async () => {
+    answer = (body) => (body.name === "vite-plugin-env-loader" ? malicious : found(body.name, { ...checked, signals: [] }))
+    withClient(<AddCheck />)
+    type("zod vite-plugin-env-loader")
+    const refused = await screen.findByRole("region", { name: /^Refused/ })
+    expect(within(refused).getByRole("heading")).toHaveTextContent("Refused 1 package listed as malicious")
+    expect(refused).toHaveTextContent("Every version sends .env files to a remote host when installed.")
+    expect(refused).toHaveTextContent("MAL-2026-1234 · OSV malicious packages, listed 29 Nov")
+    expect(within(refused).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Remove vite-plugin-env-loader"])
+    expect(refused.compareDocumentPosition(table()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(table()).queryByText("vite-plugin-env-loader")).toBeNull()
+    expect(screen.getByRole("columnheader", { name: /^1 package/ })).toBeInTheDocument()
+    fireEvent.click(within(refused).getByRole("button", { name: "Remove vite-plugin-env-loader" }))
+    expect(screen.queryByRole("region", { name: /^Refused/ })).toBeNull()
+    expect(screen.getByRole("button", { name: "Analyse" })).not.toHaveAttribute("aria-disabled")
+  })
+
+  it("says a release with wheels only for other platforms has no wheel for the target", async () => {
+    answer = (body) =>
+      body.name === "pywin32"
+        ? { ...found("pywin32", { ecosystem: "pip", version: "312" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11.2", platform: "linux x86_64", files: "other-platforms" } }
+        : found(body.name, { ecosystem: "pip", version: body.version ?? "1.0", ...checked, signals: [] })
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    type("pywin32")
+    const refused = await screen.findByRole("region", { name: /^Refused/ })
+    expect(refused).toHaveTextContent("No wheel for Python 3.11.2 on linux x86_64, only wheels for other platforms.")
+    expect(refused).not.toHaveTextContent("source distribution")
+  })
+
+  it("offers Use the binary package as the primary", async () => {
+    answer = (body) =>
+      body.name === "psycopg2"
+        ? { ...found("psycopg2", { ecosystem: "pip", version: "2.9.10" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11", platform: "linux x86_64", alternative: "psycopg2-binary", files: "source-only" } }
+        : found(body.name, { ecosystem: "pip", version: body.version ?? "2.9.10", ...checked, signals: [] })
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    type("psycopg2")
+    const refused = await screen.findByRole("region", { name: /^Refused/ })
+    expect(within(refused).getByRole("heading")).toHaveTextContent("1 package with no wheel for the target")
+    expect(refused).toHaveTextContent("Only a source distribution for Python 3.11 on linux x86_64.")
+    expect(within(refused).getByRole("button", { name: "What a source distribution and a wheel are" })).toBeInTheDocument()
+    const buttons = within(refused).getAllByRole("button").filter((b) => !b.getAttribute("aria-expanded"))
+    expect(buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Remove psycopg2", "Use psycopg2-binary"])
+    expect(buttons[1]).toHaveClass("bg-ink")
+    expect(buttons[0]).not.toHaveClass("bg-ink")
+    fireEvent.click(buttons[1])
+    await waitFor(() => expect(lookups().at(-1)).toEqual({ ecosystem: "pip", name: "psycopg2-binary", version: "2.9.10" }))
+    await waitFor(() => expect(screen.queryByRole("region", { name: /^Refused/ })).toBeNull())
+    expect(within(table()).getByText("psycopg2-binary")).toBeInTheDocument()
+  })
+
+  it("keeps Analyse disabled with what to remove first", async () => {
+    answer = (body) => (body.name === "vite-plugin-env-loader" ? malicious : found(body.name, { ...checked, signals: [] }))
+    withClient(<AddCheck />)
+    type("zod vite-plugin-env-loader")
+    await screen.findByRole("region", { name: /^Refused/ })
+    const analyse = screen.getByRole("button", { name: "Analyse" })
+    expect(analyse).toHaveAttribute("aria-disabled", "true")
+    expect(document.getElementById(analyse.getAttribute("aria-describedby") ?? "")).toHaveTextContent("1 refused package to remove first")
+  })
+
+  it("puts signalled rows first in counted suites", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type([...PLAIN, "zustand-persist-sync", "pino-pretty-colors", "fast-equals-deep"].join(" "))
+    await within(table()).findByText("fast-equals-deep")
+    await waitFor(() => expect(screen.getByText((_, el) => el?.tagName === "TH" && el.textContent === "1 package with 2 signals or more")).toBeInTheDocument())
+    const order = [...table().querySelectorAll("tbody tr")].map((tr) => tr.textContent ?? "")
+    const at = (text: string) => order.findIndex((line) => line.startsWith(text))
+    expect(at("1 package with 2 signals or more")).toBeLessThan(at("fast-equals-deep"))
+    expect(at("fast-equals-deep")).toBeLessThan(at("2 packages with 1 signal"))
+    expect(at("2 packages with 1 signal")).toBeLessThan(at("pino-pretty-colors"))
+    expect(at("pino-pretty-colors")).toBeLessThan(at("zustand-persist-sync"))
+    expect(within(rowOf("fast-equals-deep")).getByText("mkoval-dev")).toBeInTheDocument()
+    const facts = within(table()).getAllByRole("list")[0]
+    expect(within(facts).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      expect.stringMatching(/^New publisher.*First version by this account/),
+      expect.stringMatching(/^Provenance gone.*No attestation; 3\.2\.0 before it carried one\./),
+    ])
+    expect(screen.getAllByText("2 signals")[0].closest("tr")).toHaveTextContent(/^2 signals/)
+  })
+
+  it("folds the packages with no signal with their CVE counts", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type([...PLAIN, "zustand-persist-sync", "pino-pretty-colors", "fast-equals-deep"].join(" "))
+    const fold = await screen.findByRole("button", { name: "19 packages with no signal, 2 high CVEs" })
+    expect(fold).toHaveAttribute("aria-expanded", "false")
+    expect(within(table()).queryByText("plain-07")).toBeNull()
+    const cells = [...(fold.closest("tr")?.querySelectorAll("td") ?? [])].map((td) => td.textContent)
+    expect(cells.slice(1, 5).map((text) => text?.replace(/\D/g, ""))).toEqual(["0", "2", "0", "0"])
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute("aria-expanded", "true")
+    expect(within(rowOf("plain-07")).getByText("colinhacks")).toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: /^22 packages/ })).toBeInTheDocument()
+  })
+
+  it("says how many packages ask a reason in Review", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type("zod fast-equals-deep zustand-persist-sync")
+    expect(await screen.findByText("2 packages ask a reason in Review")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Remove zustand-persist-sync" }))
+    expect(screen.getByText("1 package asks a reason in Review")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Remove fast-equals-deep" }))
+    expect(screen.queryByText(/asks? a reason in Review/)).toBeNull()
+  })
+
+  it("says when and against what the packages were checked", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type("zod fast-equals-deep")
+    expect(await screen.findByText("Checked today at 10:42 against npm, OSV and the CVE database of 1 Dec")).toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: /^2 packages.*2 signals/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Remove fast-equals-deep" }))
+    expect(screen.getByRole("columnheader", { name: /^1 package.*0 signals/ })).toBeInTheDocument()
+  })
+
+  it("says Not available for the signals of a package not checked", async () => {
+    answer = (body) => (body.name === "zod" ? found("zod") : signalled(body.name))
+    withClient(<AddCheck />)
+    type("zod zustand-persist-sync")
+    expect(await screen.findByText("Signals not available for 1 package")).toBeInTheDocument()
+  })
+
+  it("opens the last attestation in place", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type("fast-equals-deep")
+    const open = await screen.findByRole("button", { name: "Last attestation" })
+    expect(open).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(open)
+    expect(open).toHaveAttribute("aria-expanded", "true")
+    expect(within(table()).getByText("148203311")).toBeInTheDocument()
+    expect(within(table()).getByText("refs/tags/v3.2.0")).toBeInTheDocument()
+  })
+
+  it("opens the term at its first appearance only", async () => {
+    answer = (body) => signalled(body.name)
+    withClient(<AddCheck />)
+    type("fast-equals-deep pino-pretty-colors")
+    await within(table()).findByText("pino-pretty-colors")
+    await waitFor(() => expect(screen.getAllByText("Provenance gone")).toHaveLength(2))
+    expect(screen.getAllByRole("button", { name: "What provenance and an attestation are" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "What signals are" })).toHaveLength(1)
+  })
+})

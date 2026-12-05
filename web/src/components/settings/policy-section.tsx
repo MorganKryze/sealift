@@ -3,9 +3,12 @@ import { type ReactNode, useId } from "react"
 
 import type { Instance } from "@/api/settings"
 import { PLATFORMS } from "@/lib/platforms"
+import { dayWords } from "@/lib/signals"
 
 interface PolicySectionProps {
   policy: Instance["policy"]
+  /** What the signals are read against; absent from an instance older than the signals. */
+  signals?: Instance["signals"]
   ephemeral: boolean
   /** The idle delay of ephemeral mode, in minutes. */
   idleMinutes?: number
@@ -25,11 +28,29 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** A figure the user reads for, in weight 600. */
 const Figure = ({ children }: { children: ReactNode }) => <span className="figure">{children}</span>
 
+/** When an entering package counts as new, each half that 0 turns off said as off. */
+function newPackage({ days, versions }: NonNullable<Instance["policy"]["review"]["newPackage"]>): ReactNode {
+  const age = (
+    <>
+      First version under <Figure>{plural(days, "day", "days")}</Figure> old
+    </>
+  )
+  const count = (
+    <>
+      fewer than <Figure>{plural(versions, "version", "versions")}</Figure>
+    </>
+  )
+  if (days > 0 && versions > 0) return <>{age}, or {count}</>
+  if (days > 0) return <>{age}; version count off</>
+  if (versions > 0) return <>Fewer than <Figure>{plural(versions, "version", "versions")}</Figure>; age off</>
+  return "Off"
+}
+
 /**
  * The defaults and limits the deployment sets, shown read-only: the policy file changes them, not
  * this page. The pnpm and uv versions sit with the readiness items, so the targets leave them out.
  */
-export function PolicySection({ policy, ephemeral, idleMinutes }: PolicySectionProps) {
+export function PolicySection({ policy, signals, ephemeral, idleMinutes }: PolicySectionProps) {
   const { target, pipTarget } = policy
   const rows: [string, ReactNode][] = [
     [
@@ -63,6 +84,16 @@ export function PolicySection({ policy, ephemeral, idleMinutes }: PolicySectionP
     ["Yanked release", rule(policy.review.yanked)],
     // An instance older than adds has no peer rule to show.
     ...(policy.review.peerMismatch ? [["Peer conflict", rule(policy.review.peerMismatch)] as [string, ReactNode]] : []),
+    // An instance older than the signals has neither thresholds nor lists to show.
+    ...(policy.review.newPackage ? [["New package", newPackage(policy.review.newPackage)] as [string, ReactNode]] : []),
+    ...(signals?.lists.length
+      ? [
+          [
+            "Popular names",
+            signals.lists.map((list) => <span key={list.ecosystem} className="block">{`${list.ecosystem === "pip" ? "PyPI" : "npm"} list of ${dayWords(list.date)}`}</span>),
+          ] as [string, ReactNode],
+        ]
+      : []),
     [
       "Projects",
       ephemeral ? (

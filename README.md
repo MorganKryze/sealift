@@ -83,7 +83,11 @@ Open <http://localhost:8080>. The page shows Preparing this instance until the f
 - The signature shows that a manifest came from the holder of sealift's private key. It does not show who asked for the export, how old it is, or anything about the reports. A regenerated key, or a lost volume, means carrying a new public key to the import side.
 - Families come from peer dependencies and `@types` packages only. Two dependencies that must move together without declaring it each ask a reason of their own.
 - The export packs each selected version as the analysis resolved it, alone: it does not resolve a family's jumps together, so a conflict between them shows at the install on the air-gapped side.
-- A malicious package with no published CVE passes the scan.
+- A malicious package passes when it has no published CVE and OSV's malicious-packages list does not name it. The supply-chain signals help a reviewer notice one; they prove nothing about it.
+- A look-alike is a name close in spelling to a popular package. A name that only looks like one, such as one with a Cyrillic letter, raises no signal.
+- sealift reads whether a version carries a provenance attestation and which repository it names. It does not verify the Sigstore signature.
+- PyPI keeps no uploader per file. A pip New publisher compares the project's roles on the day of each analysis, so a role gained and lost between two crossings leaves no trace.
+- The popular-names lists ship in the binary, dated by its version. A package that became popular after that date is not on them.
 - sealift has no login: keep it on `127.0.0.1` or behind an authenticating proxy.
 
 ## License

@@ -520,6 +520,109 @@ export interface components {
             peers?: components["schemas"]["ReviewPeer"][];
             /** @description The dependencies the archive does not carry, each with the host that did not hold it and the reason given for leaving it out. Absent from a review that leaves none out, and from every archive sealed before sealift recorded it. */
             missing?: components["schemas"]["SignedMissing"][];
+            signalsChecked?: components["schemas"]["SignedSignalsChecked"];
+            /** @description The shipped packages with a supply-chain signal, worst first as the review signed them, each with its reason. A package whose facts were not read holds notRead, no signal and no reason. Absent from a review with none, and from every archive sealed before sealift read signals. */
+            signals?: components["schemas"]["SignedSignalled"][];
+            /** @description The hidden dependencies held to another version than the resolve would take, each with its reason. Absent from a review with none, and from every archive sealed before sealift read signals. */
+            pins?: components["schemas"]["SignedPin"][];
+        };
+        /** @description When and against what the signals were read: the UTC day, the registry or index host, OSV's host and each popular list's version. Absent from every archive sealed before sealift read signals, whose packages were not checked. */
+        SignedSignalsChecked: {
+            day: string;
+            registry: string;
+            osv: string;
+            lists?: string[];
+        };
+        /** @description A shipped package with its signals, as the review signed it. */
+        SignedSignalled: {
+            name: string;
+            version: string;
+            /** @description The names from a direct dependency to the package's parent. Absent for a direct dependency. */
+            path?: string[];
+            signals: components["schemas"]["SignedSignal"][];
+            /** @description The facts that were not read, which raised no signal. */
+            notRead?: string[];
+            reason: string;
+        };
+        /** @description One signal, with the UTC day it was seen, its source and its raw facts. */
+        SignedSignal: {
+            /** @enum {string} */
+            kind: "new-publisher" | "provenance-gone" | "look-alike" | "new-package" | "install-script";
+            seen: string;
+            source: components["schemas"]["SignedSignalSource"];
+            facts: components["schemas"]["SignedSignalFacts"];
+        };
+        /** @description Where a signal's facts were read, registry, popular or project. */
+        SignedSignalSource: {
+            kind: string;
+            host?: string;
+            /** @description The popular list's version, its date and the sha256 of its file. */
+            list?: string;
+            project?: string;
+            crossing?: string;
+        };
+        /** @description A signal's raw facts: each kind sets its own fields, the others are absent. Dates are UTC days or RFC 3339 instants in UTC. */
+        SignedSignalFacts: {
+            publisher?: string;
+            published?: string;
+            earlier?: components["schemas"]["SignedRun"][];
+            earlierCount?: number;
+            attested?: boolean;
+            repository?: string;
+            before?: components["schemas"]["SignedAttested"];
+            like?: string;
+            rule?: string;
+            edits?: number;
+            rank?: number;
+            /** Format: int64 */
+            downloads?: number;
+            period?: string;
+            created?: string;
+            versions?: number;
+            script?: string;
+            command?: string;
+            previous?: string;
+            notRead?: string[];
+            roles?: components["schemas"]["SignedRole"][];
+            recorded?: components["schemas"]["SignedRole"][];
+        };
+        /** @description Consecutive earlier versions by one publisher. */
+        SignedRun: {
+            from: string;
+            to: string;
+            count: number;
+            firstDate: string;
+            lastDate: string;
+            publisher: string;
+            repository?: string;
+            workflow?: string;
+        };
+        /** @description What the attestation of the version before said. */
+        SignedAttested: {
+            version: string;
+            published?: string;
+            repository?: string;
+            workflow?: string;
+            ref?: string;
+            builtBy?: string;
+            statement?: string;
+            /** Format: int64 */
+            logIndex?: number;
+        };
+        /** @description An account and its role on a pip project. */
+        SignedRole: {
+            role: string;
+            user: string;
+        };
+        /** @description A hidden dependency held to another version, with the version the resolve would have taken. */
+        SignedPin: {
+            name: string;
+            /** @description The version the resolve would have taken. */
+            from: string;
+            /** @description The version pinned. */
+            to: string;
+            path?: string[];
+            reason: string;
         };
         /** @description A dependency moved within its line, with the CVEs the move fixes and those it leaves, by severity */
         ReviewUpdate: {
@@ -637,25 +740,58 @@ export interface components {
             figures?: components["schemas"]["CrossingReview"];
             /** @description What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier. */
             carried?: components["schemas"]["CarriedItem"][];
-            /** @description How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none. */
+            /** @description How many carried items the audit leaves out of carried to bound its answer. Past the bound, the audit keeps the items of each kind in turn, so no kind leaves the others out of view. The import's report lists them all. Absent when none. */
             carriedMore?: number;
+            /** @description true when the kept review says the archive's packages were checked for signals. Absent unless the state is kept, from a review sealed before sealift read signals, and from every record written before sealift kept the flag. */
+            signalsChecked?: boolean;
         };
-        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry */
+        /** @description The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin */
         CarriedItem: {
             /**
-             * @description missing is absent from every record written before sealift recorded it.
+             * @description missing is absent from every record written before sealift recorded it; signal and pin from every record written before sealift kept signals.
              * @enum {string}
              */
-            kind: "cve" | "jump" | "yanked" | "peer" | "missing";
-            /** @description name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency */
+            kind: "cve" | "jump" | "yanked" | "peer" | "missing" | "signal" | "pin";
+            /** @description name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency */
             subject: string;
             /** @description The CVE ids, on a cve item only */
             ids?: string[];
             /** @description The packages a jump moves, on a jump item only */
             moves?: number;
+            /** @description How many signals the package carries, on a signal item only. Absent from every record written before sealift kept signals. */
+            signals?: number;
+            /** @description Each signal of the package in short, in the signed review's order, on a signal item only. Absent from every record written before sealift kept them: such an item holds its count alone. */
+            facts?: components["schemas"]["CarriedSignal"][];
+            /** @description The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals. */
+            from?: string;
             /** @description The peer, on a peer item only. Absent from every record written by sealift 0.8.0 or earlier. */
             peer?: components["schemas"]["CarriedPeer"];
             reason: string;
+        };
+        /** @description One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short. */
+        CarriedSignal: {
+            /** @enum {string} */
+            kind: "new-publisher" | "provenance-gone" | "look-alike" | "new-package" | "install-script";
+            seen: string;
+            source: components["schemas"]["SignedSignalSource"];
+            fact: components["schemas"]["CarriedFact"];
+        };
+        /** @description A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script. */
+        CarriedFact: {
+            account?: string;
+            /** @description The account's new role on PyPI */
+            role?: string;
+            /** @description How many other new roles the signal holds on PyPI */
+            others?: number;
+            attested?: boolean;
+            /** @description The repository that built an attested version */
+            repository?: string;
+            /** @description The known name a look-alike resembles */
+            like?: string;
+            /** @description When the package was created, an RFC 3339 instant in UTC */
+            created?: string;
+            /** @description The install script the version adds */
+            script?: string;
         };
         /** @description The peer of a carried peer conflict, its range and the version the project holds */
         CarriedPeer: {

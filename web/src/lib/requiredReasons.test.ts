@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { AnalysisResult, Candidate, DependencyResult } from "@/api/projects"
-import { missingReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons, type NeededReason } from "@/lib/requiredReasons"
+import { missingReasons, pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons, type NeededReason } from "@/lib/requiredReasons"
 
 function candidate(version: string, overrides: Partial<Candidate> = {}): Candidate {
   return { version, vector: [0, 0, 0, 0, 0], cves: [], signals: [], key: true, resolved: true, leavesLine: false, ...overrides }
@@ -192,5 +192,19 @@ describe("reasonsToSend", () => {
     expect(reasonsToSend(needed, { [reasonKey(needed[0])]: " the compiler needs 19 " })).toEqual([
       { kind: "major-jump", dependencies: ["react", "react-dom"], text: "the compiler needs 19" },
     ])
+  })
+})
+
+describe("pinReasons", () => {
+  it("prefills a pin's reason from the analysis", () => {
+    const pinned = { ...result([]), pins: [
+      { name: "tar-fs", from: "2.1.4", to: "2.1.3", path: ["puppeteer"], reason: " Held until tarfs-maint is confirmed " },
+      { name: "colord", from: "2.9.4", to: "2.9.3", reason: "Releases moved to an org account" },
+    ] }
+    expect(pinReasons(pinned)).toEqual([
+      { kind: "pin", dependencies: ["tar-fs"], text: "Held until tarfs-maint is confirmed" },
+      { kind: "pin", dependencies: ["colord"], text: "Releases moved to an org account" },
+    ])
+    expect(pinReasons(result([]))).toEqual([])
   })
 })

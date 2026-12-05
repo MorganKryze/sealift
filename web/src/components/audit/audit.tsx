@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, type LucideIcon } from "lucide-react"
-import { useId, useState, type ReactNode } from "react"
+import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CirclePause, CircleX, Download, LoaderCircle, Stamp, TriangleAlert, type LucideIcon } from "lucide-react"
+import { Fragment, useId, useState, type ReactNode } from "react"
 
 import { useBrand } from "@/components/frame/brand"
 import { SeverityMark } from "@/components/report/report-lists"
@@ -8,9 +8,10 @@ import { Change, Move } from "@/components/report/report-states"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { monthRange, type Audit } from "@/import/api/queries"
+import { kindWords } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 
-import { auditCsv, carriedLabel, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, SEVERITIES, type AuditRow, type Carried } from "./audit-csv"
+import { auditCsv, carriedLabel, carriedPieces, carriedWords, counted, crossingName, monthName, monthTotals, noFigures, plural, resultOf, seenStamps, SEVERITIES, shortFact, signalsNotChecked, type AuditRow, type Carried, type Words } from "./audit-csv"
 
 export { carriedWords, counted, monthRange }
 
@@ -120,26 +121,75 @@ function Result({ row }: { row: AuditRow }) {
   )
 }
 
+/** A signalled package's signals: each kind with its fact in short, then where and when they were seen; a record that kept no facts says so. */
+function SignalLines({ item, ecosystem }: { item: Carried; ecosystem: AuditRow["ecosystem"] }) {
+  const warn = "inline-flex items-center gap-1.5 font-medium text-warn"
+  if (!item.facts) {
+    return (
+      <span className="mt-0.5 grid gap-0.5 text-[13px]">
+        <span className={warn}>
+          <TriangleAlert aria-hidden="true" className="size-3.5 flex-none" />
+          {carriedLabel(item)}
+        </span>
+        <span className="text-muted">Facts not recorded; the report lists them.</span>
+      </span>
+    )
+  }
+  return (
+    <span className="mt-0.5 grid gap-0.5 text-[13px]">
+      {item.facts.map((signal, i) => (
+        <span key={`${signal.kind} ${i}`} className="flex flex-wrap items-baseline gap-x-2">
+          <span className={cn(warn, "self-center")}>
+            <TriangleAlert aria-hidden="true" className="size-3.5 flex-none" />
+            {kindWords(signal.kind)}
+          </span>
+          {shortFact(signal) ? (
+            <>
+              {" "}
+              <span className="min-w-0 text-ink-2 wrap-break-word">{shortFact(signal)}</span>
+            </>
+          ) : null}
+        </span>
+      ))}
+      {seenStamps(item.facts, ecosystem).map((stamp) => (
+        <span key={stamp} className="inline-flex items-center gap-1.5 text-muted">
+          <Stamp aria-hidden="true" className="size-3.5 flex-none" />
+          <span className="min-w-0 wrap-break-word">{stamp}</span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** Carried words with each signal count in amber. */
+function CarriedText({ words }: { words: Words }) {
+  return words.map((w, i) => (w.signal ? <span key={i} className="font-semibold text-warn">{w.text}</span> : <Fragment key={i}>{w.text}</Fragment>))
+}
+
 /** One carried item: what crossed with it on the left, its reason in full on the right, and no author. */
-function Item({ item }: { item: Carried }) {
+function Item({ item, ecosystem }: { item: Carried; ecosystem: AuditRow["ecosystem"] }) {
   return (
     <li className="grid gap-x-6 gap-y-1 border-t border-rule px-4 py-3 first:border-t-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       <div className="min-w-0">
         <span className="font-mono text-[13px] font-semibold text-ink wrap-break-word">{item.subject}</span>
-        <span className="mt-0.5 flex flex-wrap gap-x-2 text-[13px] text-muted">
-          {item.kind === "cve" ? (
-            <>
-              {carriedLabel(item)}
-              {(item.ids ?? []).map((id) => (
-                <span key={id} className="font-mono text-xs text-ink-2">
-                  {id}
-                </span>
-              ))}
-            </>
-          ) : (
-            <span className="min-w-0 wrap-break-word">{carriedLabel(item)}</span>
-          )}
-        </span>
+        {item.kind === "signal" ? (
+          <SignalLines item={item} ecosystem={ecosystem} />
+        ) : (
+          <span className="mt-0.5 flex flex-wrap gap-x-2 text-[13px] text-muted">
+            {item.kind === "cve" ? (
+              <>
+                {carriedLabel(item)}
+                {(item.ids ?? []).map((id) => (
+                  <span key={id} className="font-mono text-xs text-ink-2">
+                    {id}
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span className="min-w-0 wrap-break-word">{carriedLabel(item)}</span>
+            )}
+          </span>
+        )}
       </div>
       <p className="min-w-0 text-sm whitespace-pre-line text-ink wrap-break-word">{item.reason}</p>
     </li>
@@ -197,12 +247,17 @@ function Row({ row, rows, severities, open, onToggle }: { row: AuditRow; rows: A
                   onClick={onToggle}
                   className="-mx-1.5 inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 text-left text-[13px] text-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent max-sm:min-h-11"
                 >
-                  {carriedWords(row)}
+                  <span>
+                    <CarriedText words={carriedPieces(row)} />
+                  </span>
                   <ChevronDown aria-hidden="true" className={cn("size-3.5 flex-none text-muted transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-180")} />
                 </button>
               ) : (
-                <span className="text-[13px] text-ink-2">{carriedWords(row)}</span>
+                <span className="text-[13px] text-ink-2">
+                  <CarriedText words={carriedPieces(row)} />
+                </span>
               )}
+              {signalsNotChecked(row) ? <span className="block text-[13px] text-muted">Signals not checked</span> : null}
             </td>
           </>
         ) : (
@@ -220,7 +275,7 @@ function Row({ row, rows, severities, open, onToggle }: { row: AuditRow; rows: A
           <td colSpan={severities.length + 4} className="px-0 pt-1 pb-3 max-sm:block">
             <ul id={id} className="rounded-lg border border-rule-2 bg-bg">
               {items.map((item, i) => (
-                <Item key={i} item={item} />
+                <Item key={i} item={item} ecosystem={row.ecosystem} />
               ))}
               {row.review.carriedMore ? <li className="border-t border-rule px-4 py-3 text-[13px] text-muted">{`and ${COUNT.format(row.review.carriedMore)} more, listed on the report`}</li> : null}
             </ul>
@@ -370,7 +425,12 @@ export function AuditPage({ month, audit, readAt = 0, problem }: { month: string
                   </td>
                 )
               })}
-              <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] font-semibold text-ink max-sm:col-span-4 max-sm:block max-sm:border-0 max-sm:p-0 max-sm:py-1">{t.carried}</td>
+              <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] font-semibold text-ink max-sm:col-span-4 max-sm:block max-sm:border-0 max-sm:p-0 max-sm:py-1">
+                <span className="block">
+                  <CarriedText words={t.carried} />
+                </span>
+                {t.unchecked > 0 ? <span className="mt-1 block font-normal text-muted">{`${plural(t.unchecked, "import")} not checked`}</span> : null}
+              </td>
               <td className="border-t-2 border-l border-ink border-l-rule px-2 py-3 align-top text-[13px] text-ink max-sm:col-span-2 max-sm:block max-sm:border-0 max-sm:p-0">
                 <b className="font-semibold tabular-nums">{COUNT.format(t.people)}</b>
                 {t.people === 1 ? " person" : " people"}

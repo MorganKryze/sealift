@@ -150,3 +150,11 @@ export function missingReasons(needed: NeededReason[], reasons: Record<string, s
 export function reasonsToSend(needed: NeededReason[], reasons: Record<string, string>): Reason[] {
   return needed.map((n) => ({ kind: n.kind, dependencies: n.dependencies, text: (reasons[reasonKey(n)] ?? "").trim() }))
 }
+
+/**
+ * The reason of each pin the analysis holds, as the pin recorded it: the new Review sends it as given, and the
+ * server checks it again.
+ */
+export function pinReasons(result: AnalysisResult): Reason[] {
+  return (result.pins ?? []).map((pin) => ({ kind: "pin", dependencies: [pin.name], text: pin.reason.trim() }))
+}

@@ -137,7 +137,7 @@ The file stays on the volume, so 0.7.0 still reads it after a rollback. 0.7.0 th
 | Section | Shows |
 | --- | --- |
 | Ready | Each item the start prepares, with its state: Trivy, CVE database, Signing key, pnpm and uv. A count above the list reads `5 items ready`. When the database refresh failed and an older database serves, it reads `4 items ready` and `1 warning` |
-| Policy | `Set at deploy`, then one row per rule: Release age, npm target, pip target, Parallelism, Proposals, Major jump, CVE without fix, and Projects, which says whether the instance keeps its projects or erases them once idle (Ephemeral mode) |
+| Policy | `Set at deploy`, then one row per rule: Release age, npm target, pip target, Parallelism, Proposals, Major jump, CVE without fix, Yanked release, Peer conflict, New package, Popular names, and Projects, which says whether the instance keeps its projects or erases them once idle (Ephemeral mode). New package reads both thresholds, such as `First version under 30 days old, or fewer than 3 versions`, and a half set to `0` as off, such as `Fewer than 3 versions; age off`. Popular names gives the date of each list in the binary, such as `npm list of 30 Nov` |
 | Appearance | Theme, with System, Light and Dark, saved in this browser only, so each person using sealift keeps their own. Accent, when the policy sets one, with its contrast ratio in each theme |
 
 ![Instance: five items ready with the signing key's fingerprint and How to regenerate, the policy set at deploy, and the theme](assets/instance.png)

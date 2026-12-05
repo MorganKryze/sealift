@@ -6,6 +6,21 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Supply-chain signals. The analysis reads five facts about each package that enters: a new publisher, a provenance attestation gone or naming another repository, a name that looks like a popular one, a new package, and a new install script. Each package with a signal asks a reason in Review. [How sealift chooses](docs/how-sealift-chooses.md#supply-chain-signals) lists them and their sources.
+- Check of an add shows signalled rows first, closed in amber, with each fact and its source.
+- Review shows a Signals band in its Reasons block, such as `3 signals in 2 packages`. **Decide** on a signalled package shows the facts and offers **Carry** with a reason, **Keep** for a direct dependency, or **Pin** the offered version for a hidden dependency of an update.
+- Check refuses a version that OSV's malicious-packages list names, and a pip release with no wheel for the target. A refused pip row offers **Use** `<name>-binary` when the index holds it with a wheel. [Python projects](docs/python.md#supply-chain-signals) describes the pip side.
+- The signed manifest carries each signalled package with its facts, the day they were read, their source and its reason.
+- The import report shows a Signals column and a Signals block. The audit counts the signals on each row, in amber, and its CSV writes each signal's dates as YYYY-MM-DD. [Importing](docs/importing.md#an-imports-report) describes them.
+- `review.newPackage.days` (default 30) and `review.newPackage.versions` (default 3) in the policy file set when a package counts as new. Instance shows both and the date of each popular-names list. [Settings](docs/settings.md#review-rules) describes them.
+- `SEALIFT_OSV_URL` points sealift at an OSV mirror. [Deployment](docs/deployment.md) describes it.
+
+### Security
+
+- sealift asks OSV at Check, during the analysis and again before it seals. A version OSV lists as malicious never crosses, and an unanswered list stops the step with its cause.
+
 ## [0.11.0] - 2026-12-03
 
 ### Added

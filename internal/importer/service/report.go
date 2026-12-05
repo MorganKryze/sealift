@@ -491,6 +491,13 @@ func signedOf(r *archive.Review) *SignedReview {
 	if out.Yanked == nil {
 		out.Yanked = []ReviewYanked{}
 	}
+	if out.Signals != nil {
+		for i := range *out.Signals {
+			if s := &(*out.Signals)[i]; s.Signals == nil {
+				s.Signals = []SignedSignal{}
+			}
+		}
+	}
 	return &out
 }
 

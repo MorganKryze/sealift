@@ -485,3 +485,256 @@ func TestCountsALeftOutDependencyAmongTheCarriedItemsInsideTheRowsBound(t *testi
 		t.Errorf("row's first item %+v, want the left-out dependency", got[0])
 	}
 }
+
+// signalsReview is signedReview with the signals check, two signalled
+// packages, one package whose attestation was not read and a pin.
+func signalsReview() *archive.Review {
+	r := signedReview()
+	attested := false
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	publisher := func(account string) archive.ReviewSignal {
+		return archive.ReviewSignal{Kind: "new-publisher", Seen: "2026-12-02", Source: registry, Facts: archive.ReviewFacts{
+			Publisher: account, Published: "2026-11-29T09:00:00Z", EarlierCount: 1,
+			Earlier: []archive.ReviewRun{{From: "2.0.0", To: "2.9.3", Count: 39, FirstDate: "2021-04-01", LastDate: "2025-03-14", Publisher: "omgovich"}},
+		}}
+	}
+	r.SignalsChecked = &archive.ReviewSignalsChecked{Day: "2026-12-02", Registry: "registry.npmjs.org", OSV: "api.osv.dev", Lists: []string{"npm 2026-11-30 sha256:" + strings.Repeat("a", 64)}}
+	r.Signals = []archive.ReviewSignalled{
+		{Name: "colord", Version: "2.9.4", Signals: []archive.ReviewSignal{
+			publisher("colord-release"),
+			{Kind: "provenance-gone", Seen: "2026-12-02", Source: registry, Facts: archive.ReviewFacts{Attested: &attested, Before: &archive.ReviewAttested{Version: "2.9.3", Repository: "github.com/omgovich/colord"}}},
+		}, Reason: "The maintainers moved to a release account."},
+		{Name: "tar-fs", Version: "2.1.4", Path: []string{"puppeteer", "@puppeteer/browsers"}, Signals: []archive.ReviewSignal{publisher("tarfs-maint")}, Reason: "The new account signs the same tag."},
+		{Name: "left-pad", Version: "1.3.0", Signals: []archive.ReviewSignal{}, NotRead: []string{"attestation of 1.3.0"}},
+	}
+	r.Pins = []archive.ReviewPin{{Name: "ws", From: "8.18.3", To: "8.18.2", Path: []string{"puppeteer"}, Reason: "Held to the earlier publisher's last version."}}
+	return r
+}
+
+func TestKeepsAReviewsSignalsAndPinsOncePerImport(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, signalsReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	n := nextAttempt(t, s, imp)
+	other := signalsReview()
+	other.Signals[0].Reason = "Another reason."
+	other.Pins = nil
+	if err := s.Keep("alice", imp.ID, n, other, ""); err != nil {
+		t.Fatal(err)
+	}
+	review, err := s.KeptReview("alice", imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := signalsReview()
+	if review == nil || !reflect.DeepEqual(review.Signals, want.Signals) || !reflect.DeepEqual(review.Pins, want.Pins) || !reflect.DeepEqual(review.SignalsChecked, want.SignalsChecked) {
+		t.Errorf("kept review %+v, want the first attempt's signals, pins and check", review)
+	}
+	kept := readKept(t, s, imp)
+	if !kept.SignalsChecked {
+		t.Error("a review that carries the signals check is kept as sealed before signals")
+	}
+	var signals, pins []Carried
+	for _, c := range kept.Carried {
+		switch c.Kind {
+		case "signal":
+			signals = append(signals, c)
+		case "pin":
+			pins = append(pins, c)
+		}
+	}
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	no := false
+	wantSignals := []Carried{
+		{Kind: "signal", Subject: "colord@2.9.4", Signals: 2, Facts: []CarriedSignal{
+			{Kind: "new-publisher", Seen: "2026-12-02", Source: registry, Fact: CarriedFact{Account: "colord-release"}},
+			{Kind: "provenance-gone", Seen: "2026-12-02", Source: registry, Fact: CarriedFact{Attested: &no}},
+		}, Reason: "The maintainers moved to a release account."},
+		{Kind: "signal", Subject: "tar-fs@2.1.4", Signals: 1, Facts: []CarriedSignal{
+			{Kind: "new-publisher", Seen: "2026-12-02", Source: registry, Fact: CarriedFact{Account: "tarfs-maint"}},
+		}, Reason: "The new account signs the same tag."},
+	}
+	wantPins := []Carried{{Kind: "pin", Subject: "ws@8.18.2", From: "8.18.3", Reason: "Held to the earlier publisher's last version."}}
+	if !reflect.DeepEqual(signals, wantSignals) || !reflect.DeepEqual(pins, wantPins) {
+		t.Errorf("carried signals %+v and pins %+v, want %+v and %+v", signals, pins, wantSignals, wantPins)
+	}
+}
+
+func TestKeepsAReviewCheckedWithNoSignalAndNoPinAsChecked(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := runningImport(t, s)
+	r := signalsReview()
+	r.Signals, r.Pins = nil, nil
+	if err := s.Keep("alice", imp.ID, 1, r, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept := readKept(t, s, imp)
+	if !kept.SignalsChecked {
+		t.Error("a review checked with nothing found is kept as sealed before signals")
+	}
+	for _, c := range kept.Carried {
+		if c.Kind == "signal" || c.Kind == "pin" {
+			t.Errorf("carried %+v from a review with no signal and no pin", c)
+		}
+	}
+}
+
+func TestCountsEachSignalledPackageAmongTheCarriedItemsInsideTheRowsBound(t *testing.T) {
+	r := signalsReview()
+	r.Left = nil
+	for i := range 60 {
+		r.Left = append(r.Left, archive.ReviewCVE{Dependency: fmt.Sprintf("dep-%02d", i), Version: "1.0.0", ID: "CVE-2026-0001", Severity: "HIGH", Reason: strings.Repeat("r", 300)})
+	}
+	carried := carriedOf(r)
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	noon := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	plantCarrying(t, root, "alice", idAt(noon, 0), carried)
+
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 {
+		t.Fatalf("Range = %d rows, %v", len(imps), err)
+	}
+	row := imps[0]
+	got := row.Kept.Carried
+	if len(got) == 0 || len(got) > maxAuditCarried || carriedBytes(got) > maxAuditRowBytes {
+		t.Fatalf("row carries %d items of %d bytes, past its bound", len(got), carriedBytes(got))
+	}
+	// 60 CVEs, two jumps, a yanked release, two signalled packages and a pin.
+	if len(got)+row.CarriedMore != len(carried) || len(carried) != 60+3+2+1 {
+		t.Errorf("row carries %d and %d more, want the %d items in all", len(got), row.CarriedMore, len(carried))
+	}
+	var signals, pins int
+	for _, c := range got {
+		switch c.Kind {
+		case "signal":
+			signals++
+		case "pin":
+			pins++
+		}
+	}
+	if signals != 2 || pins != 1 {
+		t.Errorf("row keeps %d signals and %d pins, want both signalled packages and the pin inside its bound", signals, pins)
+	}
+	if size := carriedBytes([]Carried{{Kind: "pin", Subject: "ws@8.18.2", From: strings.Repeat("9", 64)}}); size < 64+len("pin")+len("ws@8.18.2")+64 {
+		t.Errorf("a pin's size %d leaves out the version it replaced", size)
+	}
+}
+
+func TestReadsAKeptReviewWrittenBy0110AsSealedBeforeSignals(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	id := idAt(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC), 0)
+	// 0.11.0 wrote no signalsChecked in the record and no lists in the review.
+	plantCarrying(t, root, "alice", id, carriedOf(signedReview()))
+	review, err := json.Marshal(signedReview())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantBytes(t, root, "alice", id, reviewFile, review)
+	dir := filepath.Join(root, "alice", id)
+	before := readTree(t, dir)
+
+	got, err := s.Get("alice", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kept == nil || !got.Kept.Review || got.Kept.SignalsChecked {
+		t.Errorf("kept %+v, want a kept review sealed before signals", got.Kept)
+	}
+	kept, err := s.KeptReview("alice", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept == nil || kept.SignalsChecked != nil || kept.Signals != nil || kept.Pins != nil {
+		t.Errorf("kept review %+v, want no signals check and no lists", kept)
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Error("reading a 0.11.0 import changed its stored files")
+	}
+	// An archive sealed by 0.11.0 and imported now keeps no check either.
+	imp := runningImport(t, s)
+	if err := s.Keep("alice", imp.ID, 1, signedReview(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if k := readKept(t, s, imp); k == nil || !k.Review || k.SignalsChecked {
+		t.Errorf("kept %+v, want a review sealed before signals", k)
+	}
+}
+
+// readTree is each file under dir with its bytes.
+func readTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		out[path] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestKeepsEachSignalsKindSeenDaySourceAndShortFact(t *testing.T) {
+	yes := true
+	project := archive.ReviewSource{Kind: "project", Project: "data-pipeline", Crossing: "2026-11-24"}
+	list := archive.ReviewSource{Kind: "popular", List: "npm 2026-11-30 sha256:" + strings.Repeat("a", 64)}
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
+	r := signedReview()
+	r.Signals = []archive.ReviewSignalled{
+		{Name: "zope.interface", Version: "7.2", Signals: []archive.ReviewSignal{
+			{Kind: "new-publisher", Seen: "2026-12-01", Source: project, Facts: archive.ReviewFacts{
+				Roles:    []archive.ReviewRole{{Role: "Owner", User: "zi-release"}, {Role: "Maintainer", User: "zi-bot"}, {Role: "Maintainer", User: "zi-ci"}},
+				Recorded: []archive.ReviewRole{{Role: "Owner", User: "zope-foundation"}},
+			}},
+		}, Reason: "Zope Foundation release manager."},
+		{Name: "chokidar", Version: "4.0.4", Signals: []archive.ReviewSignal{
+			{Kind: "provenance-gone", Seen: "2026-12-01", Source: registry, Facts: archive.ReviewFacts{Attested: &yes, Repository: "github.com/fork/chokidar", Before: &archive.ReviewAttested{Version: "4.0.3"}}},
+			{Kind: "look-alike", Seen: "2026-12-01", Source: list, Facts: archive.ReviewFacts{Like: "chokidar-cli", Edits: 2, Rank: 900}},
+			{Kind: "new-package", Seen: "2026-12-01", Source: registry, Facts: archive.ReviewFacts{Created: "2026-11-25T08:00:00Z", Versions: 2}},
+			{Kind: "install-script", Seen: "2026-12-01", Source: registry, Facts: archive.ReviewFacts{Script: "postinstall", Command: "node setup.js", Previous: "4.0.3"}},
+		}, Reason: "Pulled in by the dev server only."},
+	}
+	var got [][]CarriedSignal
+	for _, c := range carriedOf(r) {
+		if c.Kind == carriedSignal {
+			if c.Signals != len(c.Facts) {
+				t.Errorf("%s counts %d signals and keeps %d", c.Subject, c.Signals, len(c.Facts))
+			}
+			got = append(got, c.Facts)
+		}
+	}
+	want := [][]CarriedSignal{
+		{{Kind: "new-publisher", Seen: "2026-12-01", Source: project, Fact: CarriedFact{Account: "zi-release", Role: "Owner", Others: 2}}},
+		{
+			{Kind: "provenance-gone", Seen: "2026-12-01", Source: registry, Fact: CarriedFact{Attested: &yes, Repository: "github.com/fork/chokidar"}},
+			{Kind: "look-alike", Seen: "2026-12-01", Source: list, Fact: CarriedFact{Like: "chokidar-cli"}},
+			{Kind: "new-package", Seen: "2026-12-01", Source: registry, Fact: CarriedFact{Created: "2026-11-25T08:00:00Z"}},
+			{Kind: "install-script", Seen: "2026-12-01", Source: registry, Fact: CarriedFact{Script: "postinstall"}},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("carried signals %+v, want %+v", got, want)
+	}
+}
+
+func TestReadsACarriedSignalWrittenBeforeItsFactsWithNone(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	id := idAt(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC), 0)
+	plantCarrying(t, root, "alice", id, []Carried{{Kind: carriedSignal, Subject: "colord@2.9.4", Signals: 2, Reason: "kept"}})
+	imps, _, _, err := s.Range(november, december, MaxAuditImports)
+	if err != nil || len(imps) != 1 || len(imps[0].Kept.Carried) != 1 {
+		t.Fatalf("Range = %+v, %v", imps, err)
+	}
+	if c := imps[0].Kept.Carried[0]; c.Signals != 2 || c.Facts != nil {
+		t.Errorf("an older signal item reads %+v, want its count and no facts", c)
+	}
+}

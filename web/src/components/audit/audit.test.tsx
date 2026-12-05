@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Audit } from "@/import/api/queries"
 import { OFFLINE_PLACES, offlineCrumbs } from "@/import/lib/places"
 import { routeTree } from "@/import/routeTree.gen"
+import { dayWords } from "@/lib/signals"
 
 import { carriedWords, counted, currentMonth, monthRange } from "./audit"
 
@@ -35,7 +36,7 @@ const crossing = (project: string, packages: number) => ({ project, sealedAt: "2
 const WEB = row({
   id: "20261126T094100Z-e0000001", createdAt: "2026-11-26T09:41:00Z", crossing: crossing("web-portal", 1284), packages: { inNexus: 1284, total: 1284 },
   review: {
-    state: "kept", figures: { updated: 17, cvesBefore: [1, 10, 11, 3, 0], cvesAfter: [0, 1, 1, 0, 0], carried: 1, jumps: 2 },
+    state: "kept", figures: { updated: 17, cvesBefore: [1, 10, 11, 3, 0], cvesAfter: [0, 1, 1, 0, 0], carried: 1, jumps: 2 }, signalsChecked: true,
     carried: [
       { kind: "cve", subject: "xlsx@0.18.5", ids: ["CVE-2023-30533"], reason: REASON_CVE },
       { kind: "jump", subject: "React 19", moves: 2, reason: REASON_JUMP },
@@ -44,11 +45,11 @@ const WEB = row({
 })
 const SEARCH = row({
   importer: "ines.haddad", createdAt: "2026-11-25T18:00:00Z", crossing: crossing("search-indexer", 412), packages: { inNexus: 412, total: 412 },
-  review: { state: "kept", figures: { updated: 4, cvesBefore: [0, 3, 5, 2, 0], cvesAfter: [0, 1, 2, 1, 0], carried: 0, jumps: 0 }, carried: [] },
+  review: { state: "kept", figures: { updated: 4, cvesBefore: [0, 3, 5, 2, 0], cvesAfter: [0, 1, 2, 1, 0], carried: 0, jumps: 0 }, carried: [], signalsChecked: true },
 })
 const FAILED = row({
   importer: "karim.benali", createdAt: "2026-11-25T12:00:00Z", outcome: "incomplete", crossing: crossing("admin-console", 860), packages: { inNexus: 857, total: 860 },
-  review: { state: "kept", figures: { updated: 2, cvesBefore: [0, 1, 4, 0, 0], cvesAfter: [0, 0, 0, 0, 0], carried: 0, jumps: 2 }, carried: [{ kind: "jump", subject: "vite", moves: 2, reason: "Builds on Node 22" }] },
+  review: { state: "kept", figures: { updated: 2, cvesBefore: [0, 1, 4, 0, 0], cvesAfter: [0, 0, 0, 0, 0], carried: 0, jumps: 2 }, carried: [{ kind: "jump", subject: "vite", moves: 2, reason: "Builds on Node 22" }], signalsChecked: true },
 })
 const REFUSED = row({ importer: "karim.benali", createdAt: "2026-11-24T12:00:00Z", outcome: "refused", file: "pdf-renderer-2026-11-24.tar.gz", packages: { inNexus: 0, total: 0 }, review: { state: "not-read" } })
 const OLD = row({ importer: "m.lefevre-ext", createdAt: "2026-11-23T12:00:00Z", file: "docs-site.tar.gz", packages: { inNexus: 318, total: 318 }, review: { state: "not-carried" } })
@@ -59,6 +60,20 @@ const FIGURES = row({
 const RUNNING = row({ importer: "m.lefevre-ext", createdAt: "2026-11-27T12:00:00Z", outcome: "running", crossing: crossing("docs-site", 318), packages: { inNexus: 100, total: 318 }, review: { state: "waiting" } })
 
 const NOVEMBER = [WEB, SEARCH, FAILED, REFUSED, OLD, FIGURES, RUNNING]
+
+const REASON_SIGNAL = "The project moved its releases to a new npm account on 27 Nov, said in its repository's release notes."
+const REASON_PIN = "Held at the version the earlier account published."
+const SIGNALLED: Row["review"]["carried"] & object = [
+  {
+    kind: "signal", subject: "@floating-ui/dom@1.7.4", signals: 2, reason: REASON_SIGNAL,
+    facts: [
+      { kind: "provenance-gone", seen: "2026-12-01", source: { kind: "registry", host: "registry.npmjs.org" }, fact: { attested: false } },
+      { kind: "new-publisher", seen: "2026-12-01", source: { kind: "registry", host: "registry.npmjs.org" }, fact: { account: "fui-release" } },
+    ],
+  },
+  { kind: "signal", subject: "axios@1.12.2", signals: 1, reason: "Attested from the same repository and workflow as 1.12.1." },
+  { kind: "pin", subject: "colord@2.9.3", from: "2.9.4", reason: REASON_PIN },
+]
 
 const audit = (imports: Row[], over: Partial<Audit> = {}): Audit => ({ from: "", to: "", imports, more: 0, damaged: 0, total: imports.length, oldest: "2026-09-03T10:00:00Z", ...over })
 
@@ -252,6 +267,62 @@ describe("the audit", () => {
     expect(rowOf("kiosk-ui")).toHaveTextContent("2 major jumps, carried CVEs not recorded")
     expect(rowOf("kiosk-ui")).toHaveTextContent(/4\s*to\s*2/)
     expect(carriedWords(SEARCH)).toBe("0")
+  })
+
+  it("counts signals among Carried with a reason", async () => {
+    const signalled = { ...WEB, review: { ...WEB.review, carried: [...(WEB.review.carried ?? []), ...SIGNALLED] } }
+    expect(carriedWords(signalled)).toBe("1 known CVE, 2 major jumps, 3 signals, 1 pin")
+    expect(carriedWords({ ...SEARCH, review: { ...SEARCH.review, carried: SIGNALLED.slice(0, 1) } })).toBe("2 signals")
+    answer = () => json(audit([signalled, SEARCH]))
+    await open("/audit?month=2026-11")
+    expect(await screen.findByRole("button", { name: "1 known CVE, 2 major jumps, 3 signals, 1 pin" })).toBeInTheDocument()
+    expect(table().querySelector("tfoot")).toHaveTextContent("1 known CVE, 2 major jumps, 3 signals, 1 pin")
+    expect(within(rowOf("web-portal")).getByText("3 signals")).toHaveClass("text-warn")
+    expect(within(table().querySelector("tfoot") as HTMLElement).getByText("3 signals")).toHaveClass("text-warn")
+    expect(within(rowOf("web-portal")).getByText(/1 known CVE/)).not.toHaveClass("text-warn")
+  })
+
+  it("opens each signal with its kind, fact, seen stamp and reason, and each pin with the version the resolve would have taken", async () => {
+    answer = () => json(audit([{ ...WEB, review: { ...WEB.review, carried: SIGNALLED } }]))
+    await open("/audit?month=2026-11")
+    fireEvent.click(await screen.findByRole("button", { name: "3 signals, 1 pin" }))
+    const items = within(rowOf("web-portal").nextElementSibling as HTMLElement).getAllByRole("listitem")
+    expect(items[0]).toHaveTextContent("@floating-ui/dom@1.7.4")
+    expect(items[0]).toHaveTextContent("Provenance gone no attestation")
+    expect(items[0]).toHaveTextContent("New publisher by fui-release")
+    expect(within(items[0]).getByText("Provenance gone")).toHaveClass("text-warn")
+    expect(within(items[0]).getAllByText(`seen ${dayWords("2026-12-01")} · npm registry`)).toHaveLength(1)
+    expect(items[0]).toHaveTextContent(REASON_SIGNAL)
+    expect(items[0]).not.toHaveTextContent("Facts not recorded")
+    expect(items[1]).toHaveTextContent("1 signal")
+    expect(items[1]).toHaveTextContent("Facts not recorded; the report lists them.")
+    expect(items[2]).toHaveTextContent("colord@2.9.3")
+    expect(items[2]).toHaveTextContent("pin · the resolve would have taken 2.9.4")
+    expect(items[2]).toHaveTextContent(REASON_PIN)
+    for (const item of items) expect(item).not.toHaveTextContent(/yanked/i)
+  })
+
+  it("shows Signals not checked for an older import", async () => {
+    const older = { ...WEB, review: { ...WEB.review, signalsChecked: undefined } }
+    answer = () => json(audit([older, SEARCH, FIGURES]))
+    await open("/audit?month=2026-11")
+    const cell = (await screen.findByRole("button", { name: "1 known CVE, 2 major jumps" })).closest("td") as HTMLElement
+    expect(within(cell).getByText("Signals not checked")).toBeInTheDocument()
+    expect(within(rowOf("search-indexer")).queryByText("Signals not checked")).toBeNull()
+    expect(within(rowOf("kiosk-ui")).getByText("Signals not checked")).toBeInTheDocument()
+    const foot = table().querySelector("tfoot") as HTMLElement
+    expect(within(foot).getByText("2 imports not checked")).toHaveClass("block", "text-muted")
+    expect(within(foot).getByText(/1 known CVE/)).not.toHaveTextContent("not checked")
+  })
+
+  it("opens a pip row's signals with PyPI as their source", async () => {
+    const facts = [{ kind: "look-alike" as const, seen: "2026-11-27", source: { kind: "popular" as const, list: "2026-11-20 sha256:aa" }, fact: { like: "requests" } }]
+    const pip = { ...WEB, ecosystem: "pip" as const, review: { ...WEB.review, carried: [{ kind: "signal" as const, subject: "reqeusts@2.32.0", signals: 1, facts, reason: REASON_SIGNAL }] } }
+    answer = () => json(audit([pip]))
+    await open("/audit?month=2026-11")
+    fireEvent.click(await screen.findByRole("button", { name: "1 signal" }))
+    const item = within(rowOf("web-portal").nextElementSibling as HTMLElement).getByRole("listitem")
+    expect(within(item).getByText(`seen ${dayWords("2026-11-27")} · PyPI downloads, ${dayWords("2026-11-20")}`)).toBeInTheDocument()
   })
 
   it("counts the carried items the audit left out of a row", () => {

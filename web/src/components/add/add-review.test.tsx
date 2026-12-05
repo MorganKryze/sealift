@@ -583,3 +583,20 @@ describe("AddReview's tools notice", () => {
     await waitFor(() => expect(title).toHaveFocus())
   })
 })
+
+describe("signals on an add", () => {
+  it("shows the Signals band for an add's packages", async () => {
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const signal = { kind: "new-package" as const, seen: "2026-12-02", source: { kind: "registry", host: "registry.npmjs.org" }, facts: { versions: 1, created: "2026-11-28" } }
+    review.result.signals = [{ name: "date-fns", version: "4.1.0", direct: true, published: "2026-11-28T09:00:00Z", signals: [signal] }]
+    const server: Server = (req) => ({ needs: has(req, "date-fns") ? [{ kind: "signal", dependencies: ["date-fns@4.1.0"], version: "4.1.0", covered: false }] : [] })
+    show(review, server)
+    const band = await screen.findByRole("group", { name: /^1 signal in 1 of \d+ packages/ })
+    expect(within(band).getByText("New package")).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Releases that need a reason" })).not.toBeInTheDocument()
+    await decide("date-fns", "Our own team published it")
+    const sent = await sealWhenReady()
+    expect(sent.reasons).toContainEqual({ kind: "signal", dependencies: ["date-fns@4.1.0"], text: "Our own team published it" })
+  })
+})

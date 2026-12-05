@@ -53,6 +53,8 @@ const (
 	Jump    CarriedItemKind = "jump"
 	Missing CarriedItemKind = "missing"
 	Peer    CarriedItemKind = "peer"
+	Pin     CarriedItemKind = "pin"
+	Signal  CarriedItemKind = "signal"
 	Yanked  CarriedItemKind = "yanked"
 )
 
@@ -67,7 +69,38 @@ func (e CarriedItemKind) Valid() bool {
 		return true
 	case Peer:
 		return true
+	case Pin:
+		return true
+	case Signal:
+		return true
 	case Yanked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CarriedSignalKind.
+const (
+	CarriedSignalKindInstallScript  CarriedSignalKind = "install-script"
+	CarriedSignalKindLookAlike      CarriedSignalKind = "look-alike"
+	CarriedSignalKindNewPackage     CarriedSignalKind = "new-package"
+	CarriedSignalKindNewPublisher   CarriedSignalKind = "new-publisher"
+	CarriedSignalKindProvenanceGone CarriedSignalKind = "provenance-gone"
+)
+
+// Valid indicates whether the value is a known member of the CarriedSignalKind enum.
+func (e CarriedSignalKind) Valid() bool {
+	switch e {
+	case CarriedSignalKindInstallScript:
+		return true
+	case CarriedSignalKindLookAlike:
+		return true
+	case CarriedSignalKindNewPackage:
+		return true
+	case CarriedSignalKindNewPublisher:
+		return true
+	case CarriedSignalKindProvenanceGone:
 		return true
 	default:
 		return false
@@ -230,6 +263,33 @@ func (e ReviewState) Valid() bool {
 	}
 }
 
+// Defines values for SignedSignalKind.
+const (
+	SignedSignalKindInstallScript  SignedSignalKind = "install-script"
+	SignedSignalKindLookAlike      SignedSignalKind = "look-alike"
+	SignedSignalKindNewPackage     SignedSignalKind = "new-package"
+	SignedSignalKindNewPublisher   SignedSignalKind = "new-publisher"
+	SignedSignalKindProvenanceGone SignedSignalKind = "provenance-gone"
+)
+
+// Valid indicates whether the value is a known member of the SignedSignalKind enum.
+func (e SignedSignalKind) Valid() bool {
+	switch e {
+	case SignedSignalKindInstallScript:
+		return true
+	case SignedSignalKindLookAlike:
+		return true
+	case SignedSignalKindNewPackage:
+		return true
+	case SignedSignalKindNewPublisher:
+		return true
+	case SignedSignalKindProvenanceGone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Archive defines model for Archive.
 type Archive struct {
 	// Crossing The crossing an archive comes from, read from its manifest once the signature verifies with the trusted key, and never before.
@@ -351,11 +411,14 @@ type AuditReview struct {
 	// Carried What the review carries with a reason. Absent unless the state is kept, so from every record written by sealift 0.8.0 or earlier.
 	Carried *[]CarriedItem `json:"carried,omitempty"`
 
-	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. The import's report lists them all. Absent when none.
+	// CarriedMore How many carried items the audit leaves out of carried to bound its answer. Past the bound, the audit keeps the items of each kind in turn, so no kind leaves the others out of view. The import's report lists them all. Absent when none.
 	CarriedMore *int `json:"carriedMore,omitempty"`
 
 	// Figures The review's figures. Absent unless the state is kept or figures.
 	Figures *CrossingReview `json:"figures,omitempty"`
+
+	// SignalsChecked true when the kept review says the archive's packages were checked for signals. Absent unless the state is kept, from a review sealed before sealift read signals, and from every record written before sealift kept the flag.
+	SignalsChecked *bool `json:"signalsChecked,omitempty"`
 
 	// State kept when the import keeps the signed review; kept-out when it kept it out for breaking a review rule; not-carried when the archive carries none; not-recorded when the import did not record it, as sealift 0.7.0 or earlier did; figures when the record holds the review's figures and not its lists, as sealift 0.8.0 recorded them; not-read on a refused import; waiting before the signature verifies.
 	State ReviewState `json:"state"`
@@ -386,12 +449,42 @@ type AuditRow struct {
 	Review   AuditReview     `json:"review"`
 }
 
-// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, or a dependency the archive does not carry
+// CarriedFact A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script.
+type CarriedFact struct {
+	Account  *string `json:"account,omitempty"`
+	Attested *bool   `json:"attested,omitempty"`
+
+	// Created When the package was created, an RFC 3339 instant in UTC
+	Created *string `json:"created,omitempty"`
+
+	// Like The known name a look-alike resembles
+	Like *string `json:"like,omitempty"`
+
+	// Others How many other new roles the signal holds on PyPI
+	Others *int `json:"others,omitempty"`
+
+	// Repository The repository that built an attested version
+	Repository *string `json:"repository,omitempty"`
+
+	// Role The account's new role on PyPI
+	Role *string `json:"role,omitempty"`
+
+	// Script The install script the version adds
+	Script *string `json:"script,omitempty"`
+}
+
+// CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin
 type CarriedItem struct {
+	// Facts Each signal of the package in short, in the signed review's order, on a signal item only. Absent from every record written before sealift kept them: such an item holds its count alone.
+	Facts *[]CarriedSignal `json:"facts,omitempty"`
+
+	// From The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals.
+	From *string `json:"from,omitempty"`
+
 	// Ids The CVE ids, on a cve item only
 	Ids *[]string `json:"ids,omitempty"`
 
-	// Kind missing is absent from every record written before sealift recorded it.
+	// Kind missing is absent from every record written before sealift recorded it; signal and pin from every record written before sealift kept signals.
 	Kind CarriedItemKind `json:"kind"`
 
 	// Moves The packages a jump moves, on a jump item only
@@ -401,11 +494,14 @@ type CarriedItem struct {
 	Peer   *CarriedPeer `json:"peer,omitempty"`
 	Reason string       `json:"reason"`
 
-	// Subject name@version for a CVE, a yanked release, a peer conflict or a dependency not carried; a jump's family, else its one dependency
+	// Signals How many signals the package carries, on a signal item only. Absent from every record written before sealift kept signals.
+	Signals *int `json:"signals,omitempty"`
+
+	// Subject name@version for a CVE, a yanked release, a peer conflict, a dependency not carried or a signalled package; name@pinned-version for a pin; a jump's family, else its one dependency
 	Subject string `json:"subject"`
 }
 
-// CarriedItemKind missing is absent from every record written before sealift recorded it.
+// CarriedItemKind missing is absent from every record written before sealift recorded it; signal and pin from every record written before sealift kept signals.
 type CarriedItemKind string
 
 // CarriedPeer The peer of a carried peer conflict, its range and the version the project holds
@@ -414,6 +510,20 @@ type CarriedPeer struct {
 	ProjectVersion string `json:"projectVersion"`
 	Range          string `json:"range"`
 }
+
+// CarriedSignal One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short.
+type CarriedSignal struct {
+	// Fact A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script.
+	Fact CarriedFact       `json:"fact"`
+	Kind CarriedSignalKind `json:"kind"`
+	Seen string            `json:"seen"`
+
+	// Source Where a signal's facts were read, registry, popular or project.
+	Source SignedSignalSource `json:"source"`
+}
+
+// CarriedSignalKind defines model for CarriedSignal.Kind.
+type CarriedSignalKind string
 
 // CheckState passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
 type CheckState string
@@ -860,6 +970,18 @@ type ReviewYanked struct {
 	Version     string  `json:"version"`
 }
 
+// SignedAttested What the attestation of the version before said.
+type SignedAttested struct {
+	BuiltBy    *string `json:"builtBy,omitempty"`
+	LogIndex   *int64  `json:"logIndex,omitempty"`
+	Published  *string `json:"published,omitempty"`
+	Ref        *string `json:"ref,omitempty"`
+	Repository *string `json:"repository,omitempty"`
+	Statement  *string `json:"statement,omitempty"`
+	Version    string  `json:"version"`
+	Workflow   *string `json:"workflow,omitempty"`
+}
+
 // SignedMissing A dependency the archive does not carry: its version, the host of the registry or index that did not hold it, and the reason given for leaving it out
 type SignedMissing struct {
 	Dependency string `json:"dependency"`
@@ -870,6 +992,18 @@ type SignedMissing struct {
 
 	// Version An exact version, at most 256 bytes
 	Version string `json:"version"`
+}
+
+// SignedPin A hidden dependency held to another version, with the version the resolve would have taken.
+type SignedPin struct {
+	// From The version the resolve would have taken.
+	From   string    `json:"from"`
+	Name   string    `json:"name"`
+	Path   *[]string `json:"path,omitempty"`
+	Reason string    `json:"reason"`
+
+	// To The version pinned.
+	To string `json:"to"`
 }
 
 // SignedReview The lists of the signed review as the import kept it. Count vectors hold critical, high, medium, low and unknown, in that order.
@@ -884,10 +1018,111 @@ type SignedReview struct {
 	Missing *[]SignedMissing `json:"missing,omitempty"`
 
 	// Peers The peer conflicts an add carries, each with its reason. Absent from an update's review and from every archive sealed by sealift 0.8.0 or earlier.
-	Peers     *[]ReviewPeer  `json:"peers,omitempty"`
-	Unchanged int            `json:"unchanged"`
-	Updates   []ReviewUpdate `json:"updates"`
-	Yanked    []ReviewYanked `json:"yanked"`
+	Peers *[]ReviewPeer `json:"peers,omitempty"`
+
+	// Pins The hidden dependencies held to another version than the resolve would take, each with its reason. Absent from a review with none, and from every archive sealed before sealift read signals.
+	Pins *[]SignedPin `json:"pins,omitempty"`
+
+	// Signals The shipped packages with a supply-chain signal, worst first as the review signed them, each with its reason. A package whose facts were not read holds notRead, no signal and no reason. Absent from a review with none, and from every archive sealed before sealift read signals.
+	Signals *[]SignedSignalled `json:"signals,omitempty"`
+
+	// SignalsChecked When and against what the signals were read: the UTC day, the registry or index host, OSV's host and each popular list's version. Absent from every archive sealed before sealift read signals, whose packages were not checked.
+	SignalsChecked *SignedSignalsChecked `json:"signalsChecked,omitempty"`
+	Unchanged      int                   `json:"unchanged"`
+	Updates        []ReviewUpdate        `json:"updates"`
+	Yanked         []ReviewYanked        `json:"yanked"`
+}
+
+// SignedRole An account and its role on a pip project.
+type SignedRole struct {
+	Role string `json:"role"`
+	User string `json:"user"`
+}
+
+// SignedRun Consecutive earlier versions by one publisher.
+type SignedRun struct {
+	Count      int     `json:"count"`
+	FirstDate  string  `json:"firstDate"`
+	From       string  `json:"from"`
+	LastDate   string  `json:"lastDate"`
+	Publisher  string  `json:"publisher"`
+	Repository *string `json:"repository,omitempty"`
+	To         string  `json:"to"`
+	Workflow   *string `json:"workflow,omitempty"`
+}
+
+// SignedSignal One signal, with the UTC day it was seen, its source and its raw facts.
+type SignedSignal struct {
+	// Facts A signal's raw facts: each kind sets its own fields, the others are absent. Dates are UTC days or RFC 3339 instants in UTC.
+	Facts SignedSignalFacts `json:"facts"`
+	Kind  SignedSignalKind  `json:"kind"`
+	Seen  string            `json:"seen"`
+
+	// Source Where a signal's facts were read, registry, popular or project.
+	Source SignedSignalSource `json:"source"`
+}
+
+// SignedSignalKind defines model for SignedSignal.Kind.
+type SignedSignalKind string
+
+// SignedSignalFacts A signal's raw facts: each kind sets its own fields, the others are absent. Dates are UTC days or RFC 3339 instants in UTC.
+type SignedSignalFacts struct {
+	Attested *bool `json:"attested,omitempty"`
+
+	// Before What the attestation of the version before said.
+	Before       *SignedAttested `json:"before,omitempty"`
+	Command      *string         `json:"command,omitempty"`
+	Created      *string         `json:"created,omitempty"`
+	Downloads    *int64          `json:"downloads,omitempty"`
+	Earlier      *[]SignedRun    `json:"earlier,omitempty"`
+	EarlierCount *int            `json:"earlierCount,omitempty"`
+	Edits        *int            `json:"edits,omitempty"`
+	Like         *string         `json:"like,omitempty"`
+	NotRead      *[]string       `json:"notRead,omitempty"`
+	Period       *string         `json:"period,omitempty"`
+	Previous     *string         `json:"previous,omitempty"`
+	Published    *string         `json:"published,omitempty"`
+	Publisher    *string         `json:"publisher,omitempty"`
+	Rank         *int            `json:"rank,omitempty"`
+	Recorded     *[]SignedRole   `json:"recorded,omitempty"`
+	Repository   *string         `json:"repository,omitempty"`
+	Roles        *[]SignedRole   `json:"roles,omitempty"`
+	Rule         *string         `json:"rule,omitempty"`
+	Script       *string         `json:"script,omitempty"`
+	Versions     *int            `json:"versions,omitempty"`
+}
+
+// SignedSignalSource Where a signal's facts were read, registry, popular or project.
+type SignedSignalSource struct {
+	Crossing *string `json:"crossing,omitempty"`
+	Host     *string `json:"host,omitempty"`
+	Kind     string  `json:"kind"`
+
+	// List The popular list's version, its date and the sha256 of its file.
+	List    *string `json:"list,omitempty"`
+	Project *string `json:"project,omitempty"`
+}
+
+// SignedSignalled A shipped package with its signals, as the review signed it.
+type SignedSignalled struct {
+	Name string `json:"name"`
+
+	// NotRead The facts that were not read, which raised no signal.
+	NotRead *[]string `json:"notRead,omitempty"`
+
+	// Path The names from a direct dependency to the package's parent. Absent for a direct dependency.
+	Path    *[]string      `json:"path,omitempty"`
+	Reason  string         `json:"reason"`
+	Signals []SignedSignal `json:"signals"`
+	Version string         `json:"version"`
+}
+
+// SignedSignalsChecked When and against what the signals were read: the UTC day, the registry or index host, OSV's host and each popular list's version. Absent from every archive sealed before sealift read signals, whose packages were not checked.
+type SignedSignalsChecked struct {
+	Day      string    `json:"day"`
+	Lists    *[]string `json:"lists,omitempty"`
+	Osv      string    `json:"osv"`
+	Registry string    `json:"registry"`
 }
 
 // StartImport defines model for StartImport.
