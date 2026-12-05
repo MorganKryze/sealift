@@ -64,19 +64,30 @@ Review opens on a proposed version for each pin, chosen as [How sealift chooses]
 
 ### The versions in place
 
-The chevron on a pin's row opens its versions in place: Current, then the key versions with Proposed on the one sealift proposes, each with its known CVEs, its release age and the reason it cannot be chosen, such as No wheel for the target or Too recent. **Show all 41 newer versions** lists the rest. A version past the analysis's bound reads Not analysed and can still be chosen. Under Outside major 4, **Jump** moves the pin to the next major and asks its reason in the Jump band.
+The chevron on a pin's row opens its versions in place: Current, then the key versions with Proposed on the one sealift proposes, each with its known CVEs, its release age and the reason it cannot be chosen, such as No wheel for the target or Too recent. Current counts the CVEs of the pinned package alone, and a newer version those of every package it resolves with, as the list says under it. **Show all 41 newer versions** lists the rest. A version past the analysis's bound reads Not analysed and can still be chosen. Under Outside major 4, **Jump** moves the pin to the next major and asks its reason in the Jump band.
 
 ### The chosen set
 
-A choice that departs from the proposal changes the set uv must resolve. Review shows Checking the set with your choices while the server resolves it, against the same index, target and minimum release age as the analysis. **Seal** opens once the set resolves. When it does not, Review shows The set with your choices does not resolve, with uv's cause, and **Seal** stays closed. Sealing reads the resolved set and resolves nothing.
+A choice that departs from the proposal changes the set uv must resolve. Review shows Checking the set with your choices while the server resolves it, against the same index, target and minimum release age as the analysis. **Seal** opens once the set resolves. When it does not, Review shows The set with your choices does not resolve, with uv's cause, and **Seal** stays closed. Sealing reads the resolved set and resolves nothing. Review opened again from Sealed shows the picks the last archive sealed, and **Seal** on a changed choice makes a new archive.
 
-### The rewritten files
+### Sealed
 
 Sealed is the npm page with the wheels counted, such as `packages_pip.tar.gz · 14 wheels · 8.6 MB`, and the archive's fingerprint.
 
 ![Sealed: the three files to carry and the fingerprint](assets/pip-sealed.png)
 
-Under the files to carry, Update your requirements files gives back the project's files at the versions the archive ships, such as 3 pins changed in 2 files · as read at Analyse. Each file keeps its comments and lines, and each row opens the lines as written before and after. A pin written with `--hash` gets the sha256 the index lists for the new release, and its file shows a green rewritten chip. When the index lists no sha256 for that release, the file shows dropped, and that pin loses its hashes. **Download 2 files** gives them all as `requirements.zip`, and each row downloads its own file. The manifest signs the files, so the import keeps them. The integration run at commit fb4c494 installed rewritten files with `pip install --require-hashes` from the archive's wheels on Python 3.11, for the proposal and for a chosen set.
+### The rewritten files
+
+Under the files to carry, Update your requirements files gives back the project's files at the versions the archive ships, such as 3 pins changed in 2 files · as read at Analyse. Each file keeps its comments and lines, and each row opens the lines as written before and after. **Download 2 files** gives them all as `requirements.zip`, and each row downloads its own file. The integration run at commit fb4c494 installed rewritten files with `pip install --require-hashes` from the archive's wheels on Python 3.11, for the proposal and for a chosen set.
+
+A pin written with `--hash` gets the sha256 of each file the index lists for the new release, and its file shows a green rewritten chip. The hashes are narrowed or dropped in these cases:
+
+- A file of the release that is yanked, has no upload time or is newer than the minimum release age is left out of the pin's hashes. The file still shows rewritten, and pip refuses that file at install.
+- A file the index lists with no sha256 is left out the same way.
+- When the index lists no sha256 for the release, the pin loses its hashes and the file shows dropped.
+- When the release lists more than 300 files, the pin loses its hashes and the file shows dropped.
+
+The manifest signs the rewritten files, and the import keeps them for the import's user. Past 32 files or 4 MiB of text in total, the list is left out of the manifest. Sealed then says These files are not in the archive, and the files are served only from Sealed: carry them yourself. The import keeps none of them.
 
 A lab run of this crossing on PyPI's live index, at commit 30a417b, showed the following. Later commits were not run in the lab. requests 2.32.0 is yanked and psycopg2 2.9.10 publishes Windows wheels only, so the first Review showed psycopg2 in the red block. The archive's sha256 matched the fingerprint, and the import of sealift 0.7.0 published its 14 wheels.
 

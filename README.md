@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">npm dependency updates for air-gapped networks, scanned, ranked and packed for the kiosk.</p>
+<p align="center">npm and Python (pip) dependency updates for air-gapped networks, scanned, ranked and packed for the kiosk.</p>
 
 <p align="center">
   <a href="https://github.com/MorganKryze/sealift/actions/workflows/ci.yml"><img src="https://github.com/MorganKryze/sealift/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
