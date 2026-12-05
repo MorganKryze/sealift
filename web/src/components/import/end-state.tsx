@@ -506,14 +506,28 @@ function RequirementsFiles({ imp }: { imp: Import }) {
         <h2 id={id} className="font-semibold text-ink">
           Requirements files
         </h2>
-        {kept.files.length > 0 ? (
+        {kept.files.length > 0 && !kept.notRead ? (
           <>
             <span aria-hidden="true">·</span>
             <span className="text-muted">{`${plural(kept.files.length, "file")} signed in the archive's manifest`}</span>
           </>
         ) : null}
       </div>
-      {kept.files.length > 0 ? (
+      {kept.notRead ? (
+        <>
+          <p className="border-t border-rule px-4 py-3 text-sm text-ink-2 [overflow-wrap:anywhere]">{`Not read: ${kept.notRead}. The files stay beside the import. The packages imported as they would without them.`}</p>
+          {kept.files.length > 0 ? (
+            <ul className="border-t border-rule">
+              {kept.files.map((f) => (
+                <li key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rule px-4 py-2.5 text-sm first:border-t-0">
+                  <span className="mr-auto font-mono text-xs text-ink [overflow-wrap:anywhere]">{f.name}</span>
+                  <span className="text-muted tabular-nums">{formatBytes(f.size)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : kept.files.length > 0 ? (
         <ul className="border-t border-rule">
           {kept.files.map((f) => (
             <li key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rule px-4 py-2.5 text-sm first:border-t-0">

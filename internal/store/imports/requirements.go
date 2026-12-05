@@ -104,6 +104,34 @@ func (s *Store) Requirements(user, id string) ([]RequirementsEntry, string, erro
 	return kept.Files, kept.Problem, nil
 }
 
+// RequirementsOnDisk names the files kept in requirements/ with their
+// sizes, by name, read from the directory rather than the index, for an
+// import whose index does not read. A temporary name is left out.
+func (s *Store) RequirementsOnDisk(user, id string) ([]RequirementsEntry, error) {
+	if !ValidUser(user) || !ValidID(id) {
+		return nil, ErrNotFound
+	}
+	entries, err := os.ReadDir(filepath.Join(s.dir(user, id), requirementsDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("imports: %w", err)
+	}
+	var out []RequirementsEntry
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !archive.ValidRequirementsName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, RequirementsEntry{Name: e.Name(), Size: info.Size()})
+	}
+	return out, nil
+}
+
 // Requirement opens a requirements file the import keeps. A name the index
 // does not list is not found.
 func (s *Store) Requirement(user, id, name string) (*os.File, error) {

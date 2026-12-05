@@ -335,10 +335,12 @@ export interface components {
         };
         /** @description The requirements files the signed manifest carried, kept beside the import's record and answered on getImport only, to the import's user. Absent when the manifest carried none, and from an import written before this release. */
         ImportRequirements: {
-            /** @description The files kept, by name; empty when a rule kept the list out */
+            /** @description The files kept, by name; empty when a rule kept the list out. When notRead is set, the files found beside the record, which the import cannot serve. */
             files: components["schemas"]["ImportRequirementsFile"][];
             /** @description The rule the list broke, naming the field without repeating a value; absent when the files are kept. */
             problem?: string;
+            /** @description Set when the files were kept but their index does not read back. The files stay on disk; absent otherwise. */
+            notRead?: string;
         };
         ImportRequirementsFile: {
             name: string;

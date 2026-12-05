@@ -664,8 +664,11 @@ type ImportReport struct {
 
 // ImportRequirements The requirements files the signed manifest carried, kept beside the import's record and answered on getImport only, to the import's user. Absent when the manifest carried none, and from an import written before this release.
 type ImportRequirements struct {
-	// Files The files kept, by name; empty when a rule kept the list out
+	// Files The files kept, by name; empty when a rule kept the list out. When notRead is set, the files found beside the record, which the import cannot serve.
 	Files []ImportRequirementsFile `json:"files"`
+
+	// NotRead Set when the files were kept but their index does not read back. The files stay on disk; absent otherwise.
+	NotRead *string `json:"notRead,omitempty"`
 
 	// Problem The rule the list broke, naming the field without repeating a value; absent when the files are kept.
 	Problem *string `json:"problem,omitempty"`

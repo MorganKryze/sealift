@@ -699,7 +699,10 @@ components:
       properties:
         files:
           type: array
-          description: The files kept, by name; empty when a rule kept the list out
+          description: >
+            The files kept, by name; empty when a rule kept the list out.
+            When notRead is set, the files found beside the record, which
+            the import cannot serve.
           items:
             $ref: "#/components/schemas/ImportRequirementsFile"
         problem:
@@ -707,6 +710,11 @@ components:
           description: >
             The rule the list broke, naming the field without repeating a
             value; absent when the files are kept.
+        notRead:
+          type: string
+          description: >
+            Set when the files were kept but their index does not read
+            back. The files stay on disk; absent otherwise.
       required:
         - files
     ImportRequirementsFile:

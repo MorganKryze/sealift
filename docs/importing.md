@@ -159,7 +159,7 @@ The comment's last row, `Import report`, holds the address of the import's repor
 
 ### Requirements files
 
-A pip import whose manifest signs requirements files keeps them, and its page shows Requirements files beside the PR comment, such as 2 files signed in the archive's manifest. Each row names a file with its size and a **Download** link, which gives the file as plain text. Only the import's own user can download them. The service checks the files again before it keeps any. A list that breaks a rule keeps none, and the block reads `None kept:` with the rule, such as `None kept: requirements[1].sha256 is not the sha256 of its text.` When the service cannot read the list it kept, the block reads `None kept: requirements.json does not read.` The packages import as before in both cases.
+A pip import whose manifest signs requirements files keeps them, and its page shows Requirements files beside the PR comment, such as 2 files signed in the archive's manifest. Each row names a file with its size and a **Download** link, which gives the file as plain text. Only the import's own user can download them. The service checks the files again before it keeps any. A list that breaks a rule keeps none, and the block reads `None kept:` with the rule, such as `None kept: requirements[1].sha256 is not the sha256 of its text.` When the service kept the files but cannot read their list back, the block reads `Not read: requirements.json does not read.` and names the files still beside the import, with no **Download** link. The packages import as before in every case.
 
 ### Other ends
 

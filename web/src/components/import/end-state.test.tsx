@@ -703,6 +703,17 @@ describe("EndState, the requirements files the import kept", () => {
     expect(within(block).queryByRole("link")).toBeNull()
   })
 
+  it("says the kept files were not read, never that none were kept", async () => {
+    const imp = done()
+    imp.requirements = { files: [{ name: "requirements.txt", size: 18 }], notRead: "requirements.json does not read" }
+    renderEnd(imp)
+    const block = await screen.findByRole("region", { name: "Requirements files" })
+    expect(block).toHaveTextContent("Not read: requirements.json does not read. The files stay beside the import. The packages imported as they would without them.")
+    expect(block).not.toHaveTextContent("None kept")
+    expect(within(block).getByText("requirements.txt")).toBeDefined()
+    expect(within(block).queryByRole("link")).toBeNull()
+  })
+
   it("shows no block when the archive carried no file", async () => {
     renderEnd(done())
     await screen.findByText(/^Add this comment/)

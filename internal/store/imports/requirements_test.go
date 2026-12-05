@@ -333,3 +333,28 @@ func TestKeepRequirementsWritesNothingWhenThereIsNothingToKeep(t *testing.T) {
 		}
 	}
 }
+
+func TestRequirementsOnDiskNamesTheKeptFilesWithoutTheIndex(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	files := []archive.RequirementsFile{signedFile("requirements.txt", "a==1\n"), signedFile("constraints.txt", "b==2\n")}
+	if err := s.KeepRequirements("alice", imp.ID, files, ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "alice", imp.ID, requirementsDir)
+	if err := os.WriteFile(filepath.Join(dir, ".x.tmp"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alice", imp.ID, requirementsIndex), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RequirementsOnDisk("alice", imp.ID)
+	want := []RequirementsEntry{{Name: "constraints.txt", Size: 5}, {Name: "requirements.txt", Size: 5}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("on disk %+v, err %v; want %+v", got, err, want)
+	}
+	if got, err := s.RequirementsOnDisk("bob", imp.ID); err == nil || len(got) != 0 {
+		t.Errorf("another user's listing %+v, err %v; want not found", got, err)
+	}
+}

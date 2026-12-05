@@ -195,8 +195,8 @@ func (h *Handlers) ListImports(ctx context.Context, _ ListImportsRequestObject) 
 	return ListImports200JSONResponse(out), nil
 }
 
-// requirementsUnread is the problem an import's page shows when the index
-// of its kept requirements files does not read.
+// requirementsUnread is what an import's page shows when the index of its
+// kept requirements files does not read.
 const requirementsUnread = "requirements.json does not read"
 
 // GetImport reads one of the user's imports. Another user's id is a missing one.
@@ -214,19 +214,27 @@ func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (G
 		return nil, err
 	}
 	// Only this answer, to the import's own user, names the kept files.
-	// The page marks the files unread when their index does not read.
+	// When their index does not read, the page says so and names the
+	// files still on disk, which it cannot serve.
 	files, problem, err := h.store.Requirements(imp.User, imp.ID)
+	notRead := ""
 	if err != nil {
 		h.log.Warn("could not read the kept requirements files", "user", imp.User, "id", imp.ID, "error", cleanText(err.Error()))
-		files, problem = nil, requirementsUnread
+		files, problem, notRead = nil, "", requirementsUnread
+		if onDisk, err := h.store.RequirementsOnDisk(imp.User, imp.ID); err == nil {
+			files = onDisk
+		}
 	}
-	if len(files) > 0 || problem != "" {
+	if len(files) > 0 || problem != "" || notRead != "" {
 		kept := &ImportRequirements{Files: make([]ImportRequirementsFile, len(files))}
 		for i, f := range files {
 			kept.Files[i] = ImportRequirementsFile{Name: f.Name, Size: f.Size}
 		}
 		if problem != "" {
 			kept.Problem = &problem
+		}
+		if notRead != "" {
+			kept.NotRead = &notRead
 		}
 		out.Requirements = kept
 	}
