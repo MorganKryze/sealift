@@ -160,8 +160,11 @@ type Service struct {
 	// set waits for no analysis or export. selectionLimit, the time bound
 	// of one resolve, and selectionDone, called once its record is
 	// written again, are set by tests.
-	selections     sync.Mutex
-	selectionSlot  chan struct{}
+	selections    sync.Mutex
+	selectionSlot chan struct{}
+	// resolving counts, by project, the chosen sets resolving or waiting
+	// for the pool, which HasJob reports as jobs. Guarded by mu.
+	resolving      map[string]int
 	selectionLimit time.Duration
 	selectionDone  func(store.SelectionInfo)
 }
@@ -184,6 +187,7 @@ func NewService(st *store.Store, q *Queue, tm *tools.Manager, pnpm runner.Pnpm, 
 		byProjectID:   make(map[string]*trackedJob),
 		projectLocks:  make(map[string]*projectLock),
 		selectionSlot: make(chan struct{}, 1),
+		resolving:     map[string]int{},
 	}
 	q.SetFinalizer(s.finalize)
 	return s

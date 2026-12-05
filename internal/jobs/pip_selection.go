@@ -156,6 +156,12 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	if uv == nil || index == nil {
 		return store.SelectionInfo{}, false, ErrPipNotSetUp
 	}
+	// Held as a job is queued, so a delete or a cache purge either ends
+	// before the set is counted or finds it resolving.
+	unlock := s.lockProject(projectID)
+	defer unlock()
+	s.queueing.RLock()
+	defer s.queueing.RUnlock()
 	project, err := s.store.Project(projectID)
 	if err != nil {
 		return store.SelectionInfo{}, false, err
@@ -210,6 +216,9 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 		return store.SelectionInfo{}, false, err
 	}
 	run := selectionRun{project: project, analysis: info, result: result, rec: rec, uv: uv, index: index, osv: osvClient}
+	s.mu.Lock()
+	s.resolving[projectID]++
+	s.mu.Unlock()
 	go s.runSelection(run)
 	return rec, false, nil
 }
@@ -254,6 +263,12 @@ func (s *Service) runSelection(run selectionRun) {
 	if werr := s.store.WriteSelection(run.project.ID, run.analysis.ID, rec); werr != nil {
 		slog.Warn("jobs: could not record the end of a chosen set's resolve", "key", rec.Key, "error", werr)
 	}
+	// Nothing writes under the project past this point.
+	s.mu.Lock()
+	if s.resolving[run.project.ID]--; s.resolving[run.project.ID] == 0 {
+		delete(s.resolving, run.project.ID)
+	}
+	s.mu.Unlock()
 	if s.selectionDone != nil {
 		s.selectionDone(rec)
 	}

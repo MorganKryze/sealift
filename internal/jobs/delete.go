@@ -56,11 +56,15 @@ func (s *Service) DeleteProject(projectID string) error {
 }
 
 // HasJob reports whether Service tracks a queued or running job of
-// projectID. byProjectID holds only the latest one, which a cancel can
-// untrack while an earlier job still runs, so this walks every job.
+// projectID, a chosen set's resolve included. byProjectID holds only the
+// latest one, which a cancel can untrack while an earlier job still runs,
+// so this walks every job.
 func (s *Service) HasJob(projectID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.resolving[projectID] > 0 {
+		return true
+	}
 	for key := range s.byJobKey {
 		if key.projectID == projectID {
 			return true

@@ -494,3 +494,47 @@ func TestResolveSelectionKeepsTheAdvisoryOfACVEOnlyTheChosenSetHolds(t *testing.
 		t.Errorf("advisories = %+v, want none for zipp 3.19.0, which the set does not hold", set.Advisories)
 	}
 }
+
+func TestResolveSelectionHoldsOffAProjectDeleteAndACachePurgeUntilItEnds(t *testing.T) {
+	f := newSelectionFixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.setErrOf(func(in runner.CompileInput) error {
+		if _, _, alone := aloneOf(in); !alone {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return nil
+	})
+	id := f.a.Project.ID
+	if _, _, err := f.svc.ResolveSelection(id, f.analysis, map[string]string{"zipp": "3.19.2"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the chosen set's resolve never started")
+	}
+	if !f.svc.HasJob(id) {
+		t.Error("HasJob = false while a chosen set resolves, want true")
+	}
+	if err := f.svc.DeleteProject(id); !errors.Is(err, store.ErrBusy) {
+		t.Errorf("DeleteProject while a chosen set resolves: %v, want ErrBusy", err)
+	}
+	if purged, err := f.svc.PurgeIfIdle(); purged || err != nil {
+		t.Errorf("PurgeIfIdle while a chosen set resolves = %t, %v; want nothing purged", purged, err)
+	}
+	close(release)
+	if got := f.wait(t); got.State != store.SelectionResolved {
+		t.Errorf("record = %+v, want resolved", got)
+	}
+	if f.svc.HasJob(id) {
+		t.Error("HasJob = true once the chosen set's record is written, want false")
+	}
+	if err := f.svc.DeleteProject(id); err != nil {
+		t.Fatalf("DeleteProject once the resolve ended: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "projects", id)); !os.IsNotExist(err) {
+		t.Errorf("the project's directory after its delete: stat err = %v, want none", err)
+	}
+}
