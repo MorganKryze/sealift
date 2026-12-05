@@ -4005,7 +4005,9 @@ func TestRequirementsAnswers404ForANameTheExportDoesNotHold(t *testing.T) {
 		t.Fatalf("CreateProject status = %d", resp.StatusCode)
 	}
 	plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
-	for _, name := range []string{"constraints.txt", "..requirements.txt", "%2E%2E%2Fmanifest.json"} {
+	// requirements.json sits one level up, so a name that climbs out of
+	// requirements/ reaches a file that exists.
+	for _, name := range []string{"constraints.txt", "..requirements.txt", "%2E%2E%2Fmanifest.json", "%2E%2E%2Frequirements.json", "..%2Frequirements.json"} {
 		got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements/%s", srv.URL, project.Id, name))
 		if err != nil {
 			t.Fatalf("GET: %v", err)
