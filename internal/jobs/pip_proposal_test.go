@@ -262,7 +262,14 @@ func TestPipProposal(t *testing.T) {
 // releases fix, uv answering every set with the versions it is asked for.
 func twoPinRun(t *testing.T, newer []piptest.Dist, rows [][5]string, errOf func(runner.CompileInput) error) (*PipAnalysis, *store.Store, *fakeUv) {
 	t.Helper()
-	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", "attrs==23.1.0\nzipp==3.19.0\n"))
+	return twoPinRunOf(t, "attrs==23.1.0\nzipp==3.19.0\n", newer, rows, errOf)
+}
+
+// twoPinRunOf is twoPinRun with the requirements file as text, which pins
+// attrs at 23.1.0 and zipp at 3.19.0.
+func twoPinRunOf(t *testing.T, text string, newer []piptest.Dist, rows [][5]string, errOf func(runner.CompileInput) error) (*PipAnalysis, *store.Store, *fakeUv) {
+	t.Helper()
+	a, st := newPipAnalysis(t, newCountingIndex(t).URL(), store.DefaultPipTarget, reqFile("requirements.txt", text))
 	a.Settings.MinReleaseAgeDays = 7
 	main := resolved("attrs", "23.1.0", "zipp", "3.19.0")
 	uv := &fakeUv{setOf: func(in runner.CompileInput) []runner.Resolved {

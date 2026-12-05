@@ -41,6 +41,13 @@ type selectionFixture struct {
 
 func newSelectionFixture(t *testing.T) *selectionFixture {
 	t.Helper()
+	return newSelectionFixtureOf(t, "attrs==23.1.0\nzipp==3.19.0\n")
+}
+
+// newSelectionFixtureOf is newSelectionFixture with the requirements file
+// as text, which pins attrs at 23.1.0 and zipp at 3.19.0.
+func newSelectionFixtureOf(t *testing.T, text string) *selectionFixture {
+	t.Helper()
 	f := &selectionFixture{done: make(chan store.SelectionInfo, 4)}
 	newer := []piptest.Dist{
 		{Name: "attrs", Version: "23.1.1", Tag: "py3-none-any", Uploaded: released},
@@ -49,7 +56,7 @@ func newSelectionFixture(t *testing.T) *selectionFixture {
 		{Name: "zipp", Version: "3.20.0", Tag: "py3-none-any", Uploaded: time.Now()},
 	}
 	rows := [][5]string{{"attrs", "23.1.0", "CVE-2099-0001", "LOW", "23.1.1"}, {"zipp", "3.19.0", "CVE-2024-5569", "LOW", "3.19.1"}}
-	a, st, uv := twoPinRun(t, newer, rows, func(in runner.CompileInput) error {
+	a, st, uv := twoPinRunOf(t, text, newer, rows, func(in runner.CompileInput) error {
 		f.mu.Lock()
 		errOf := f.errOf
 		f.mu.Unlock()

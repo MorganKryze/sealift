@@ -3177,3 +3177,72 @@ func TestPipExportRewritesAKeptSetsFilesAtTheVersionsItShips(t *testing.T) {
 		t.Errorf("zipp's change = %+v, want 3.19.2 as the kept set ships %s", p, shipped["zipp"])
 	}
 }
+
+// wheelSHA256 is the sha256 of the wheel a fake index serves for name and
+// version, the same bytes on every index.
+func wheelSHA256(t *testing.T, name, version string) string {
+	t.Helper()
+	return piptest.NewIndex(t).Add(piptest.Dist{Name: name, Version: version, Tag: "py3-none-any", Uploaded: released}).Sha256
+}
+
+// newHashedSelectionFixture is the selection fixture with each pin written
+// with the --hash of the wheel the index serves for it.
+func newHashedSelectionFixture(t *testing.T) *selectionFixture {
+	t.Helper()
+	return newSelectionFixtureOf(t, "attrs==23.1.0 --hash=sha256:"+wheelSHA256(t, "attrs", "23.1.0")+
+		"\nzipp==3.19.0 --hash=sha256:"+wheelSHA256(t, "zipp", "3.19.0")+"\n")
+}
+
+func TestPipExportRewritesAHashedPinsHashesToTheWheelsItShips(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keep map[string]string
+		sel  map[string][]string
+		text string
+	}{
+		{"the proposal", nil, theProposal, "attrs==23.1.1 --hash=sha256:%s\nzipp==3.19.1 --hash=sha256:%s\n"},
+		{"a kept set", map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}},
+			"attrs==23.1.0 --hash=sha256:%s\nzipp==3.19.2 --hash=sha256:%s\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHashedSelectionFixture(t)
+			if tc.keep != nil {
+				f.resolve(t, tc.keep)
+			}
+			e, err := f.chosenExport(t, tc.sel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, info := sealedRequirements(t, e)
+			wheels := map[string]string{}
+			for _, p := range e.Analysis.Result.Packages {
+				wheels[p.Name] = p.Wheel.Sha256
+			}
+			if want := fmt.Sprintf(tc.text, wheels["attrs"], wheels["zipp"]); len(m.Requirements) != 1 || m.Requirements[0].Text != want {
+				t.Errorf("signed requirements = %+v, want %q", m.Requirements, want)
+			}
+			if len(info.Files) != 1 || len(info.Files[0].Pins) == 0 {
+				t.Fatalf("requirements.json = %+v, want moved pins", info)
+			}
+			for _, p := range info.Files[0].Pins {
+				if p.Hashes != string(pip.HashesRewritten) {
+					t.Errorf("%s: hashes = %q, want rewritten", p.Name, p.Hashes)
+				}
+			}
+		})
+	}
+}
+
+func TestPipMovesCarryTheShippedReleasesHashesAndItsFilesWithout(t *testing.T) {
+	moves := pipMoves(PipResult{
+		Pins: []PipPin{{Name: "zipp", Version: "3.19.0", Proposed: "3.19.1", Candidates: []PipCandidate{
+			{Version: "3.19.2", Hashes: []string{strings.Repeat("b", 64)}, Missing: 1},
+			{Version: "3.19.1", Hashes: []string{strings.Repeat("a", 64)}},
+		}}},
+		Packages: []PipPackage{{Name: "zipp", Version: "3.19.2"}},
+	})
+	want := map[string]pip.Move{"zipp": {Version: "3.19.2", Hashes: []string{strings.Repeat("b", 64)}, Missing: 1}}
+	if !reflect.DeepEqual(moves, want) {
+		t.Errorf("moves = %+v, want %+v", moves, want)
+	}
+}
