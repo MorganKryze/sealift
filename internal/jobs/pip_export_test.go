@@ -2855,6 +2855,50 @@ func TestPipReviewSignsTheChosenSetsOwnReadBesideTheAnalysiss(t *testing.T) {
 	}
 }
 
+func TestPipExportSealsAKeptSetsOwnReadWhereTheImportReadsIt(t *testing.T) {
+	f := newSelectionFixture(t)
+	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	var registry string
+	f.rewriteSet(t, key, func(set *PipSelectionSet) {
+		if set.ChosenChecked == nil {
+			t.Fatal("the kept set records no read of zipp 3.19.2, which only it holds")
+		}
+		set.ChosenChecked.Day = "2027-01-09"
+		set.ChosenChecked.OSV = "osv.example:8443"
+		set.ChosenChecked.Lists = []string{"2027-01-08 sha256:bb", "2027-01-08 sha256:aa"}
+		registry = set.ChosenChecked.Registry
+	})
+	e, err := f.chosenExport(t, map[string][]string{"zipp": {"3.19.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPipExport(context.Background(), e); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	manifest := readFile(t, filepath.Join(e.Dir, "manifest.json"))
+	if err := archive.CheckSignature(manifest, readFile(t, filepath.Join(e.Dir, archive.SignatureFile)), publicKey(t, f.st.SigningKey())); err != nil {
+		t.Fatalf("CheckSignature: %v", err)
+	}
+	m, err := archive.ParsePipManifest(manifest)
+	if err != nil {
+		t.Fatalf("ParsePipManifest: %v", err)
+	}
+	if m.Review == nil {
+		t.Fatalf("the import keeps no review (%q):\n%s", m.ReviewProblem, manifest)
+	}
+	if want := signedCheck(f.result.SignalsChecked); !reflect.DeepEqual(m.Review.SignalsChecked, want) {
+		t.Errorf("sealed signalsChecked = %+v, want the analysis's read %+v", m.Review.SignalsChecked, want)
+	}
+	want := &archive.ReviewSignalsChecked{
+		Day: "2027-01-09", Registry: registry, OSV: "osv.example:8443",
+		Lists: []string{"2027-01-08 sha256:aa", "2027-01-08 sha256:bb"},
+	}
+	if !reflect.DeepEqual(m.Review.ChosenChecked, want) {
+		t.Errorf("sealed chosenChecked = %+v, want the set's own read %+v:\n%s", m.Review.ChosenChecked, want, manifest)
+	}
+}
+
 func TestPipReviewSignsNoChosenReadWithoutAKeptSet(t *testing.T) {
 	f := newSelectionFixture(t)
 	if review := PipReviewOf(f.result, nil); review.ChosenChecked != nil {
