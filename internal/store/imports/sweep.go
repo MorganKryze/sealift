@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,11 +83,33 @@ func (s *Store) sweepOne(user, id string) (int, error) {
 		return marked, err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" || e.Name() == reviewFile+".tmp" {
+		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" || e.Name() == reviewFile+".tmp" || e.Name() == requirementsIndex+".tmp" {
 			if err := os.RemoveAll(filepath.Join(s.dir(user, id), e.Name())); err != nil {
 				return marked, err
 			}
 		}
 	}
-	return marked, nil
+	return marked, s.sweepRequirements(user, id)
+}
+
+// sweepRequirements removes the temporary files KeepRequirements leaves in
+// requirements/ when it stops between a create and its rename. A kept name
+// never starts with a dot, so only those names go.
+func (s *Store) sweepRequirements(user, id string) error {
+	dir := filepath.Join(s.dir(user, id), requirementsDir)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), ".tmp") {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MorganKryze/sealift/archive"
 	"github.com/MorganKryze/sealift/internal/importer"
 )
 
@@ -177,5 +178,38 @@ func TestSweepRemovesAReviewFileACrashLeftHalfWritten(t *testing.T) {
 	}
 	if review, err := s.KeptReview("alice", imp.ID); err != nil || review == nil || review.Project != "pdf-renderer" {
 		t.Errorf("the sweep touched the kept review: %+v, %v", review, err)
+	}
+}
+
+func TestSweepRemovesRequirementsFilesACrashLeftHalfWritten(t *testing.T) {
+	root := testRoot(t)
+	s, _ := openStore(t, root)
+	imp := runningImport(t, s)
+	// A kept name may end in .tmp; only a name that starts with a dot is a
+	// temporary file.
+	kept := []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n"), signedFile("pins.txt.tmp", "six==1.16.0\n")}
+	if err := s.KeepRequirements("alice", imp.ID, kept, ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "alice", imp.ID)
+	indexTmp := filepath.Join(dir, "requirements.json.tmp")
+	fileTmp := filepath.Join(dir, "requirements", ".constraints.txt.tmp")
+	for _, p := range []string{indexTmp, fileTmp} {
+		if err := os.WriteFile(p, []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{indexTmp, fileTmp} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("the sweep left %s: %v", filepath.Base(p), err)
+		}
+	}
+	for _, f := range kept {
+		if got := readKeptRequirement(t, s, "alice", imp.ID, f.Name); got != f.Text {
+			t.Errorf("the sweep touched the kept %s: %q", f.Name, got)
+		}
 	}
 }
