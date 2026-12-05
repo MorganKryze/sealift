@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -3895,5 +3897,130 @@ func TestAnswers400WithTheCauseForAPinNotOffered(t *testing.T) {
 	status, body := postWithout(t, srv, p.ID, "20261201T120000Z", `{"pins":[{"name":"tiny","version":"1.2.0","reason":"A newer one."}]}`)
 	if detail, _ := body["detail"].(string); status != http.StatusBadRequest || !strings.Contains(detail, "does not offer tiny 1.2.0") {
 		t.Errorf("status = %d (%v), want 400 with the cause", status, body)
+	}
+}
+
+// plantRewrittenRequirements writes an export holding two rewritten
+// requirements files and its requirements.json, as a pip seal leaves them.
+func plantRewrittenRequirements(t *testing.T, h *Handlers, projectID, exportID string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(h.Store.Root(), "projects", projectID, "exports", exportID)
+	if err := os.MkdirAll(filepath.Join(dir, "requirements"), 0o770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	texts := map[string]string{
+		"requirements.txt":     "attrs==23.2.0\n",
+		"requirements-dev.txt": "zipp==3.19.2\n",
+	}
+	info := store.RequirementsInfo{InArchive: true, Unchanged: 1}
+	for _, name := range []string{"requirements-dev.txt", "requirements.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, "requirements", name), []byte(texts[name]), 0o664); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		info.Files = append(info.Files, store.RequirementsChange{Name: name})
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.json"), data, 0o664); err != nil {
+		t.Fatalf("write requirements.json: %v", err)
+	}
+	return texts
+}
+
+func TestRequirementsServesARewrittenFileAsPlainTextAttachment(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	texts := plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements/requirements.txt", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer got.Body.Close()
+	body, _ := io.ReadAll(got.Body)
+	if got.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", got.StatusCode, body)
+	}
+	if ct := got.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+	cd := got.Header.Get("Content-Disposition")
+	if kind, params, err := mime.ParseMediaType(cd); err != nil || kind != "attachment" || params["filename"] != "requirements.txt" {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if string(body) != texts["requirements.txt"] {
+		t.Errorf("body = %q", body)
+	}
+}
+
+func TestRequirementsServesTheChangedFilesAsOneZip(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	texts := plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer got.Body.Close()
+	body, _ := io.ReadAll(got.Body)
+	if got.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", got.StatusCode, body)
+	}
+	if ct := got.Header.Get("Content-Type"); ct != "application/zip" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatalf("zip: %v", err)
+	}
+	if len(zr.File) != len(texts) {
+		t.Fatalf("zip holds %d files, want %d", len(zr.File), len(texts))
+	}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		data, _ := io.ReadAll(rc)
+		rc.Close()
+		if want, ok := texts[f.Name]; !ok || string(data) != want {
+			t.Errorf("%s = %q, want %q", f.Name, data, want)
+		}
+	}
+}
+
+func TestRequirementsAnswers404ForANameTheExportDoesNotHold(t *testing.T) {
+	srv, h := newTestServer(t)
+	project, resp := createProject(t, srv, `{"name":"left-pad","dependencies":{"left-pad":"1.3.0"}}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("CreateProject status = %d", resp.StatusCode)
+	}
+	plantRewrittenRequirements(t, h, project.Id, "20260917T101502Z")
+	for _, name := range []string{"constraints.txt", "..requirements.txt", "%2E%2E%2Fmanifest.json"} {
+		got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260917T101502Z/requirements/%s", srv.URL, project.Id, name))
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		got.Body.Close()
+		if got.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", name, got.StatusCode)
+		}
+	}
+	got, err := http.Get(fmt.Sprintf("%s/api/projects/%s/exports/20260101T000000Z/requirements.zip", srv.URL, project.Id))
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	got.Body.Close()
+	if got.StatusCode != http.StatusNotFound {
+		t.Errorf("zip of a missing export: status = %d, want 404", got.StatusCode)
 	}
 }

@@ -540,6 +540,64 @@ paths:
                 format: binary
         default:
           $ref: "#/components/responses/Problem"
+  /projects/{projectId}/exports/{exportId}/requirements/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/ExportId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+        description: Name of a requirements file the export rewrote
+    get:
+      operationId: downloadExportRequirement
+      tags:
+        - exports
+      summary: Download one requirements file a pip export rewrote
+      description: >
+        Serves the file as an attachment under its own name. A name the
+        export did not rewrite answers 404.
+      responses:
+        "200":
+          description: The rewritten file
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            text/plain:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /projects/{projectId}/exports/{exportId}/requirements.zip:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/ExportId"
+    get:
+      operationId: downloadExportRequirementsZip
+      tags:
+        - exports
+      summary: Download every requirements file a pip export rewrote, as one zip
+      description: >
+        The zip holds the changed files under their own names. An export
+        that rewrote no file answers 404.
+      responses:
+        "200":
+          description: Zip of the rewritten files
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Problem"
   /jobs/current/events:
     get:
       operationId: watchJob
@@ -3314,12 +3372,97 @@ components:
           description: File names available under files/{name} once the export is done
         failure:
           $ref: "#/components/schemas/Failure"
+        requirements:
+          $ref: "#/components/schemas/ExportRequirements"
       required:
         - id
         - projectId
         - analysisId
         - state
         - createdAt
+    ExportRequirements:
+      type: object
+      description: >
+        The requirements files a pip seal rewrote. Absent for an export that
+        moved no pin, an npm export, or an export written before rewritten
+        files.
+      properties:
+        files:
+          type: array
+          description: The changed files, by name
+          items:
+            $ref: "#/components/schemas/RequirementsChange"
+        unchanged:
+          type: integer
+          description: How many of the project's files the seal left as they were
+        inArchive:
+          type: boolean
+          description: >
+            False when the changed files pass 32 files or 4 MiB, or break a
+            rule the import checks: the manifest then carries none, and the
+            files are only served here.
+        readAt:
+          type: string
+          format: date-time
+          description: When the analysis read the index the hashes come from
+      required:
+        - files
+        - unchanged
+        - inArchive
+        - readAt
+    RequirementsChange:
+      type: object
+      description: One rewritten file and its moved pins, in line order
+      properties:
+        name:
+          type: string
+        sha256:
+          type: string
+        pins:
+          type: array
+          items:
+            $ref: "#/components/schemas/RequirementsPin"
+      required:
+        - name
+        - sha256
+        - pins
+    RequirementsPin:
+      type: object
+      description: One moved pin of a rewritten file
+      properties:
+        name:
+          type: string
+        line:
+          type: integer
+          description: The pin's first line in the file as read
+        from:
+          type: string
+        to:
+          type: string
+        major:
+          type: boolean
+        hashes:
+          type: string
+          description: What became of its --hash options; absent with none
+          enum:
+            - rewritten
+            - partial
+            - dropped
+        before:
+          type: array
+          items:
+            type: string
+        after:
+          type: array
+          items:
+            type: string
+      required:
+        - name
+        - line
+        - from
+        - to
+        - before
+        - after
     EventKind:
       type: string
       description: Discriminator for the data payload of an Event.

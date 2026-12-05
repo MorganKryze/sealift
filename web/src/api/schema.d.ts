@@ -360,6 +360,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/exports/{exportId}/requirements/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+                /** @description Name of a requirements file the export rewrote */
+                name: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Download one requirements file a pip export rewrote
+         * @description Serves the file as an attachment under its own name. A name the export did not rewrite answers 404.
+         */
+        get: operations["downloadExportRequirement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/exports/{exportId}/requirements.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Download every requirements file a pip export rewrote, as one zip
+         * @description The zip holds the changed files under their own names. An export that rewrote no file answers 404.
+         */
+        get: operations["downloadExportRequirementsZip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs/current/events": {
         parameters: {
             query?: never;
@@ -1561,6 +1609,43 @@ export interface components {
             /** @description File names available under files/{name} once the export is done */
             files?: string[];
             failure?: components["schemas"]["Failure"];
+            requirements?: components["schemas"]["ExportRequirements"];
+        };
+        /** @description The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files. */
+        ExportRequirements: {
+            /** @description The changed files, by name */
+            files: components["schemas"]["RequirementsChange"][];
+            /** @description How many of the project's files the seal left as they were */
+            unchanged: number;
+            /** @description False when the changed files pass 32 files or 4 MiB, or break a rule the import checks: the manifest then carries none, and the files are only served here. */
+            inArchive: boolean;
+            /**
+             * Format: date-time
+             * @description When the analysis read the index the hashes come from
+             */
+            readAt: string;
+        };
+        /** @description One rewritten file and its moved pins, in line order */
+        RequirementsChange: {
+            name: string;
+            sha256: string;
+            pins: components["schemas"]["RequirementsPin"][];
+        };
+        /** @description One moved pin of a rewritten file */
+        RequirementsPin: {
+            name: string;
+            /** @description The pin's first line in the file as read */
+            line: number;
+            from: string;
+            to: string;
+            major?: boolean;
+            /**
+             * @description What became of its --hash options; absent with none
+             * @enum {string}
+             */
+            hashes?: "rewritten" | "partial" | "dropped";
+            before: string[];
+            after: string[];
         };
         /**
          * @description Discriminator for the data payload of an Event.
@@ -2186,6 +2271,58 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadExportRequirement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+                /** @description Name of a requirements file the export rewrote */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rewritten file */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadExportRequirementsZip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                exportId: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zip of the rewritten files */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             default: components["responses"]["Problem"];

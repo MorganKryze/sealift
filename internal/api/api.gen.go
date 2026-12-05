@@ -335,6 +335,27 @@ func (e ReasonKind) Valid() bool {
 	}
 }
 
+// Defines values for RequirementsPinHashes.
+const (
+	Dropped   RequirementsPinHashes = "dropped"
+	Partial   RequirementsPinHashes = "partial"
+	Rewritten RequirementsPinHashes = "rewritten"
+)
+
+// Valid indicates whether the value is a known member of the RequirementsPinHashes enum.
+func (e RequirementsPinHashes) Valid() bool {
+	switch e {
+	case Dropped:
+		return true
+	case Partial:
+		return true
+	case Rewritten:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReviewRule.
 const (
 	RuleReason ReviewRule = "reason"
@@ -682,6 +703,9 @@ type Export struct {
 	Id        string    `json:"id"`
 	ProjectId string    `json:"projectId"`
 
+	// Requirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
+	Requirements *ExportRequirements `json:"requirements,omitempty"`
+
 	// State State of a job and of the directory it writes
 	State State `json:"state"`
 }
@@ -696,6 +720,21 @@ type ExportRequest struct {
 
 	// Selection Dependency name to the list of its versions to include. An empty or absent list selects nothing for that dependency. A pip selection names one version per ranked pin, as a pip review's selection does; an empty one ships the pins as written. At most 10,000 dependencies, each name at most 214 bytes; a request past either bound is refused with 400. Every JSON request body is read within 16 MiB; a larger one is refused with 413, and a body of another type with 415.
 	Selection map[string][]string `json:"selection"`
+}
+
+// ExportRequirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
+type ExportRequirements struct {
+	// Files The changed files, by name
+	Files []RequirementsChange `json:"files"`
+
+	// InArchive False when the changed files pass 32 files or 4 MiB, or break a rule the import checks: the manifest then carries none, and the files are only served here.
+	InArchive bool `json:"inArchive"`
+
+	// ReadAt When the analysis read the index the hashes come from
+	ReadAt time.Time `json:"readAt"`
+
+	// Unchanged How many of the project's files the seal left as they were
+	Unchanged int `json:"unchanged"`
 }
 
 // Failure Which step failed and why
@@ -1554,6 +1593,32 @@ type ReasonNeed struct {
 	Version     string  `json:"version"`
 }
 
+// RequirementsChange One rewritten file and its moved pins, in line order
+type RequirementsChange struct {
+	Name   string            `json:"name"`
+	Pins   []RequirementsPin `json:"pins"`
+	Sha256 string            `json:"sha256"`
+}
+
+// RequirementsPin One moved pin of a rewritten file
+type RequirementsPin struct {
+	After  []string `json:"after"`
+	Before []string `json:"before"`
+	From   string   `json:"from"`
+
+	// Hashes What became of its --hash options; absent with none
+	Hashes *RequirementsPinHashes `json:"hashes,omitempty"`
+
+	// Line The pin's first line in the file as read
+	Line  int    `json:"line"`
+	Major *bool  `json:"major,omitempty"`
+	Name  string `json:"name"`
+	To    string `json:"to"`
+}
+
+// RequirementsPinHashes What became of its --hash options; absent with none
+type RequirementsPinHashes string
+
 // ReviewCheck What the export says of a request. ready is true when queueExport would queue it as sent. Each list holds at most 10,000 entries.
 type ReviewCheck struct {
 	// Needs Each reason the request asks, covered or not. A reason for it has its kind and names exactly its dependencies; one reason covers every need of its kind and dependency.
@@ -2028,6 +2093,12 @@ type ServerInterface interface {
 	// DownloadExportFile Download one file of a finished export
 	// (GET /projects/{projectId}/exports/{exportId}/files/{name})
 	DownloadExportFile(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string)
+	// DownloadExportRequirementsZip Download every requirements file a pip export rewrote, as one zip
+	// (GET /projects/{projectId}/exports/{exportId}/requirements.zip)
+	DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId)
+	// DownloadExportRequirement Download one requirements file a pip export rewrote
+	// (GET /projects/{projectId}/exports/{exportId}/requirements/{name})
+	DownloadExportRequirement(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string)
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(w http.ResponseWriter, r *http.Request, projectId ProjectId)
@@ -2700,6 +2771,85 @@ func (siw *ServerInterfaceWrapper) DownloadExportFile(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// DownloadExportRequirementsZip operation middleware
+func (siw *ServerInterfaceWrapper) DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "exportId" -------------
+	var exportId ExportId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "exportId", r.PathValue("exportId"), &exportId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "exportId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadExportRequirementsZip(w, r, projectId, exportId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DownloadExportRequirement operation middleware
+func (siw *ServerInterfaceWrapper) DownloadExportRequirement(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "exportId" -------------
+	var exportId ExportId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "exportId", r.PathValue("exportId"), &exportId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "exportId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadExportRequirement(w, r, projectId, exportId, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetProjectManifest operation middleware
 func (siw *ServerInterfaceWrapper) GetProjectManifest(w http.ResponseWriter, r *http.Request) {
 
@@ -2919,6 +3069,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}", wrapper.GetExport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/cancel", wrapper.CancelExport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/files/{name}", wrapper.DownloadExportFile)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/requirements/{name}", wrapper.DownloadExportRequirement)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/exports/{exportId}/requirements.zip", wrapper.DownloadExportRequirementsZip)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/jobs/current/events", wrapper.WatchJob)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/instance", wrapper.GetInstance)
@@ -3887,6 +4039,108 @@ func (response DownloadExportFiledefaultApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type DownloadExportRequirementsZipRequestObject struct {
+	ProjectId ProjectId `json:"projectId"`
+	ExportId  ExportId  `json:"exportId"`
+}
+
+type DownloadExportRequirementsZipResponseObject interface {
+	VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error
+}
+
+type DownloadExportRequirementsZip200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadExportRequirementsZip200ApplicationzipResponse struct {
+	Body          io.Reader
+	Headers       DownloadExportRequirementsZip200ResponseHeaders
+	ContentLength int64
+}
+
+func (response DownloadExportRequirementsZip200ApplicationzipResponse) VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/zip")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type DownloadExportRequirementsZipdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadExportRequirementsZipdefaultApplicationProblemPlusJSONResponse) VisitDownloadExportRequirementsZipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadExportRequirementRequestObject struct {
+	ProjectId ProjectId `json:"projectId"`
+	ExportId  ExportId  `json:"exportId"`
+	Name      string    `json:"name"`
+}
+
+type DownloadExportRequirementResponseObject interface {
+	VisitDownloadExportRequirementResponse(w http.ResponseWriter) error
+}
+
+type DownloadExportRequirement200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadExportRequirement200TextResponse struct {
+	Body    string
+	Headers DownloadExportRequirement200ResponseHeaders
+}
+
+func (response DownloadExportRequirement200TextResponse) VisitDownloadExportRequirementResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/plain")
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	_, err := w.Write([]byte(fmt.Sprint(response.Body)))
+	return err
+}
+
+type DownloadExportRequirementdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadExportRequirementdefaultApplicationProblemPlusJSONResponse) VisitDownloadExportRequirementResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProjectManifestRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 }
@@ -4110,6 +4364,12 @@ type StrictServerInterface interface {
 	// DownloadExportFile Download one file of a finished export
 	// (GET /projects/{projectId}/exports/{exportId}/files/{name})
 	DownloadExportFile(ctx context.Context, request DownloadExportFileRequestObject) (DownloadExportFileResponseObject, error)
+	// DownloadExportRequirementsZip Download every requirements file a pip export rewrote, as one zip
+	// (GET /projects/{projectId}/exports/{exportId}/requirements.zip)
+	DownloadExportRequirementsZip(ctx context.Context, request DownloadExportRequirementsZipRequestObject) (DownloadExportRequirementsZipResponseObject, error)
+	// DownloadExportRequirement Download one requirements file a pip export rewrote
+	// (GET /projects/{projectId}/exports/{exportId}/requirements/{name})
+	DownloadExportRequirement(ctx context.Context, request DownloadExportRequirementRequestObject) (DownloadExportRequirementResponseObject, error)
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(ctx context.Context, request GetProjectManifestRequestObject) (GetProjectManifestResponseObject, error)
@@ -4783,6 +5043,61 @@ func (sh *strictHandler) DownloadExportFile(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DownloadExportFileResponseObject); ok {
 		if err := validResponse.VisitDownloadExportFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadExportRequirementsZip operation middleware
+func (sh *strictHandler) DownloadExportRequirementsZip(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId) {
+	var request DownloadExportRequirementsZipRequestObject
+
+	request.ProjectId = projectId
+	request.ExportId = exportId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadExportRequirementsZip(ctx, request.(DownloadExportRequirementsZipRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadExportRequirementsZip")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadExportRequirementsZipResponseObject); ok {
+		if err := validResponse.VisitDownloadExportRequirementsZipResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadExportRequirement operation middleware
+func (sh *strictHandler) DownloadExportRequirement(w http.ResponseWriter, r *http.Request, projectId ProjectId, exportId ExportId, name string) {
+	var request DownloadExportRequirementRequestObject
+
+	request.ProjectId = projectId
+	request.ExportId = exportId
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadExportRequirement(ctx, request.(DownloadExportRequirementRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadExportRequirement")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadExportRequirementResponseObject); ok {
+		if err := validResponse.VisitDownloadExportRequirementResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

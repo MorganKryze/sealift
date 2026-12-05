@@ -347,6 +347,25 @@ func exportToAPI(info store.ExportInfo) Export {
 	if info.Failure != nil {
 		e.Failure = &Failure{Step: info.Failure.Step, Message: info.Failure.Message}
 	}
+	if r := info.Requirements; r != nil {
+		req := ExportRequirements{Files: []RequirementsChange{}, Unchanged: r.Unchanged, InArchive: r.InArchive, ReadAt: r.ReadAt}
+		for _, f := range r.Files {
+			change := RequirementsChange{Name: f.Name, Sha256: f.SHA256, Pins: []RequirementsPin{}}
+			for _, p := range f.Pins {
+				pin := RequirementsPin{Name: p.Name, Line: p.Line, From: p.From, To: p.To, Before: p.Before, After: p.After}
+				if p.Major {
+					pin.Major = &p.Major
+				}
+				if p.Hashes != "" {
+					hashes := RequirementsPinHashes(p.Hashes)
+					pin.Hashes = &hashes
+				}
+				change.Pins = append(change.Pins, pin)
+			}
+			req.Files = append(req.Files, change)
+		}
+		e.Requirements = &req
+	}
 	return e
 }
 
