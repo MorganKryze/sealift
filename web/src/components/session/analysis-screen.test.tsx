@@ -567,6 +567,12 @@ describe("a pip analysis", () => {
     expect(screen.queryByText(/left$/)).toBeNull()
   })
 
+  it("takes the latest step reported when the ranking skips its steps", () => {
+    events[ID] = ran([...ended("validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"), pages("resolve-candidates", 212, 486), pages("read-signals", 3, 40)])
+    renderPip(analysisIn("running"))
+    expect(screen.getByRole("heading", { level: 1, name: "Reading the supply-chain signals" })).toBeInTheDocument()
+  })
+
   it("gives no time left for pip", () => {
     events[ID] = ran([...ended("validate", "prepare-tools", "check-pins", "resolve"), pages("choose-wheels", 40, 120, 300_000)])
     renderPip(analysisIn("running"))
