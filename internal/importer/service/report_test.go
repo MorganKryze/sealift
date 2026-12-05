@@ -519,10 +519,10 @@ func TestKeepsTheContractsVersion1(t *testing.T) {
 }
 
 // sentinels are values the record holds that no screen shows.
-var sentinels = []string{"user-alice", "etag-sentinel", "manifest.json", "nexus-sentinel.example", "uploader-sentinel", "nexus-answer-sentinel", "removal-sentinel", "retry-sentinel", "minio-sentinel", "analysis-sentinel", "expected-sentinel"}
+var sentinels = []string{"user-alice", "etag-sentinel", "manifest.json", "nexus-sentinel.example", "uploader-sentinel", "nexus-answer-sentinel", "removal-sentinel", "retry-sentinel", "minio-sentinel", "analysis-sentinel", "expected-sentinel", "kept-file-sentinel", "kept-text-sentinel"}
 
 // plantSentinels writes an incomplete import of alice's whose record holds
-// every sentinel, with its review kept.
+// every sentinel, with its review and a requirements file kept.
 func plantSentinels(t *testing.T, r reportRig) {
 	t.Helper()
 	conflict := failedPkg("conflicted", importer.KindConflict, "nexus-answer-sentinel")
@@ -540,6 +540,13 @@ func plantSentinels(t *testing.T, r reportRig) {
 	imp.Kept = &imports.Kept{Review: true, Carried: []imports.Carried{}}
 	r.plant(t, imp)
 	r.plantReview(t, imp, &archive.Review{Project: "pdf-renderer"})
+	files := []archive.RequirementsFile{requirementsFile("kept-file-sentinel.txt", "kept-text-sentinel==1.0\n")}
+	if err := r.store.KeepRequirements("alice", id1, files, ""); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _, err := r.store.Requirements("alice", id1); err != nil || len(kept) != 1 {
+		t.Fatalf("kept %+v, err %v; want the sentinel file", kept, err)
+	}
 }
 
 func TestReportCarriesNothingTheScreensDoNotShow(t *testing.T) {

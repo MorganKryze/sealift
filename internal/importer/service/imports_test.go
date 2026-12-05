@@ -1961,6 +1961,32 @@ func TestPipImportKeepsTheRequirementsFilesItsManifestSigns(t *testing.T) {
 	}
 }
 
+func TestPipImportWithABrokenRequirementsListKeepsNoneAndImportsAsBefore(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true)})
+	files := pipRequirementsFiles()
+	files[1].Text = "idna==3.7\n"
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(files...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	done := waitEnded(t, r.store, id)
+	if done.Outcome() != importer.OutcomeComplete || n.Uploads() != 2 || !done.ArchiveRemoved() {
+		t.Fatalf("outcome %q (%s), %d uploads, archive removed %v; want complete, both wheels and removed", done.Outcome(), done.Attempts[0].Report.Reason, n.Uploads(), done.ArchiveRemoved())
+	}
+
+	const rule = "requirements[1].sha256 is not the sha256 of its text"
+	rec := r.get("/api/imports/"+id, "t")
+	got := importOf(t, rec, http.StatusOK)
+	if got.Requirements == nil || len(got.Requirements.Files) != 0 || got.Requirements.Problem == nil || *got.Requirements.Problem != rule {
+		t.Errorf("requirements = %+v, want no file and the rule", got.Requirements)
+	}
+	if strings.Contains(rec.Body.String(), "idna==") {
+		t.Errorf("the page repeats a value of the broken list: %s", rec.Body)
+	}
+	if rec := r.get("/api/imports/"+id+"/requirements/requirements.txt", "t"); rec.Code != http.StatusNotFound {
+		t.Errorf("a file of the broken list answered %d, want 404", rec.Code)
+	}
+}
+
 func TestPipImportThatCannotKeepItsRequirementsFilesImportsAndKeepsTheArchiveForARetry(t *testing.T) {
 	n := importtest.NewPyPINexus(t, pipRepo)
 	r := newImportRig(t, rigOptions{settings: onPyPI(n, true), hold: true})
