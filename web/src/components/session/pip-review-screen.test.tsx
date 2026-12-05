@@ -681,3 +681,93 @@ describe("signals on a pip update", () => {
     await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["attrs@24.2.0"], text: "The project added a release account." }))
   })
 })
+
+// A ranked update with public packages and invented counts: django, certifi and jinja2 move inside their
+// line, urllib3 stays on 1.26 with 2.5.0 as its jump, idna and requests have nothing better, orjson keeps
+// a CVE whose fix has no wheel for the target, and requests pulls in charset-normalizer, which moves.
+describe("a review on the proposed versions", () => {
+  type Pin = NonNullable<PipAnalysisResult["pins"]>[number]
+  const placed = (name: string, version: string, file: string, line: number, more: Partial<PipPackage> = {}) => pkg(name, version, { files: [file], pinnedAt: at(file, line), ...more })
+  const ORJSON = { ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: { version: "3.9.15", publishes: "other-platforms" as const } }
+  const URLLIB3 = [finding("CVE-2025-50181", "HIGH", ["2.5.0"])]
+  const written = [
+    placed("certifi", "2023.7.22", "constraints.txt", 4, { cves: [finding("CVE-2024-39689", "LOW", ["2024.7.4"])] }),
+    pkg("charset-normalizer", "2.0.12", { files: [] }),
+    placed("django", "4.2.11", "requirements.txt", 2, { declared: "Django", cves: [finding("CVE-2024-45230", "HIGH", ["4.2.16"]), finding("CVE-2024-42005", "CRITICAL", ["4.2.15"])] }),
+    placed("idna", "3.7", "constraints.txt", 3),
+    placed("jinja2", "3.0.3", "requirements.txt", 4, { declared: "Jinja2", cves: [finding("CVE-2024-56201", "MEDIUM", ["3.1.5"]), finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] }),
+    placed("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON] }),
+    placed("requests", "2.32.4", "requirements.txt", 3),
+    placed("urllib3", "1.26.20", "requirements.txt", 5, { cves: URLLIB3 }),
+  ]
+  const proposedSet = [
+    placed("certifi", "2024.7.4", "constraints.txt", 4),
+    pkg("charset-normalizer", "3.4.2", { files: [], via: ["requests"] }),
+    placed("django", "4.2.16", "requirements.txt", 2, { declared: "Django" }),
+    placed("idna", "3.7", "constraints.txt", 3),
+    placed("jinja2", "3.1.6", "requirements.txt", 4, { declared: "Jinja2" }),
+    placed("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON] }),
+    placed("requests", "2.32.4", "requirements.txt", 3),
+    placed("urllib3", "1.26.20", "requirements.txt", 5, { cves: URLLIB3 }),
+  ]
+  const pin = (name: string, version: string, file: string, line: number, more: Partial<Pin> = {}): Pin => ({ name, version, places: at(file, line), candidates: [], ...more })
+  const analysed = (version: string, uploaded: string, fixes: string[]) => ({ version, uploaded, key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes })
+  const pins: Pin[] = [
+    pin("certifi", "2023.7.22", "constraints.txt", 4, { proposed: "2024.7.4", candidates: [analysed("2024.7.4", "2024-07-04", ["CVE-2024-39689"])] }),
+    pin("django", "4.2.11", "requirements.txt", 2, { proposed: "4.2.16", candidates: [analysed("4.2.16", "2024-09-03", ["CVE-2024-42005", "CVE-2024-45230"])] }),
+    pin("idna", "3.7", "constraints.txt", 3),
+    pin("jinja2", "3.0.3", "requirements.txt", 4, { proposed: "3.1.6", candidates: [analysed("3.1.6", "2025-03-05", ["CVE-2024-56201", "CVE-2025-27516"])] }),
+    pin("orjson", "3.9.10", "requirements.txt", 6, { candidates: [{ version: "3.9.15", blocks: ["no-wheel"] }] }),
+    pin("requests", "2.32.4", "requirements.txt", 3),
+    pin("urllib3", "1.26.20", "requirements.txt", 5, { jump: "2.5.0", candidates: [analysed("2.5.0", "2025-06-18", ["CVE-2025-50181"])] }),
+  ]
+  const proposal = resultOf(written, { previous: undefined, pins, proposed: { packages: proposedSet } })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-05T10:00:00Z") })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("opens on the proposal with the title Known CVEs before and after", () => {
+    renderReview(proposal)
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeDefined()
+    const known = document.querySelector("[data-known-cves]") as HTMLElement
+    // Before: the set the files pin, as no crossing came before; after: the proposed set.
+    expect(known.textContent).toMatch(/Known CVEs\s*7\s*to\s*2/)
+    const updated = screen.getByRole("button", { name: /^3 pins updated/ })
+    expect(updated).toHaveAttribute("aria-expanded", "true")
+    const django = screen.getByRole("row", { name: /^Django/ })
+    expect(within(django).getByText("requirements.txt:2")).toBeDefined()
+    expect(django.querySelector("[data-version-change]")?.textContent).toMatch(/4\.2\.11\s*to\s*4\.2\.16/)
+    expect(within(django).getByText("1 critical")).toBeDefined()
+    expect(within(django).getByText("2 years")).toBeDefined()
+  })
+
+  it("sends the proposed versions of the pins it moves", async () => {
+    renderReview(proposal, { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" })
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    const request = vi.mocked(checkReview).mock.calls.at(-1)?.[2]
+    expect(request?.selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })
+    expect(request?.reasons).toEqual([{ kind: "cve-without-fix", dependencies: ["orjson"], text: "No wheel for glibc 2.28; JSON input is our own" }])
+  })
+
+  it("shows the reasons block before the groups", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    expect(within(reasons).getByText("orjson")).toBeDefined()
+    expect(within(reasons).getByText(/with no fix for the target/)).toBeDefined()
+    const groups = screen.getByRole("button", { name: /^3 pins updated/ })
+    expect(reasons.compareDocumentPosition(groups) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole("row", { name: /^orjson/ })).toBeNull()
+  })
+
+  it("shows each group's count with 0", () => {
+    renderReview(proposal)
+    expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()
+    expect(screen.getByRole("button", { name: /^1 pin kept on its major\s*1 high\s*left$/ })).toBeDefined()
+    expect(screen.getByRole("button", { name: /^2 pins unchanged\s*0 known CVEs$/ })).toBeDefined()
+    expect(document.querySelector("[data-group=pulled-in]")?.textContent).toMatch(/^1 package pulled in\s*1 changed · 0 known CVEs$/)
+  })
+})

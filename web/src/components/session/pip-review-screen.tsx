@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, ArrowUpRight, ChevronDown, CircleAlert, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Plus, Shield } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield } from "lucide-react"
 import { useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
@@ -24,6 +24,8 @@ import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import {
+  onChosenSet,
+  pinGroups,
   pipCveTotals,
   pipGroups,
   pipNeededReasons,
@@ -33,8 +35,10 @@ import {
   pipWaiting,
   pinnedPlaces,
   pipName,
+  ranked,
   wheelPlatform,
   withoutFix,
+  type PinRow,
   type PipAnalysisResult,
   type PipGroupKey,
   type PipNeededReason,
@@ -155,7 +159,11 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const [open, setOpen] = useState<Set<PipGroupKey>>(new Set())
   const [opened, setOpened] = useState<Opened | null>(null)
   const causeId = useId()
-  const result = analysis.pipResult
+  // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
+  const written = analysis.pipResult
+  const isRanked = written ? ranked(written) : false
+  const result = written && isRanked ? onChosenSet(written) : written
+  const proposal = Object.fromEntries((isRanked ? (written?.pins ?? []) : []).flatMap((pin) => (pin.proposed && pin.proposed !== pin.version ? [[pin.name, [pin.proposed]]] : [])))
   // Under review.yanked: refuse a yanked release takes no reason: Review says so before Seal.
   const yankedRefused = useInstance().data?.policy.review.yanked === "refuse"
   const asked = result ? pipNeededReasons(result) : []
@@ -170,7 +178,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // A signal's need comes from the check alone: the page counts none of its own.
   const signalNeeds = lastNeeds.filter((need) => need.kind === "signal")
   const signalReasons = reasonsFor(signalNeeds, reasons.reasons)
-  const request: ExportRequest = { selection: {}, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
+  const request: ExportRequest = { selection: proposal, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
   const sent = JSON.stringify(request)
   const settled = useSettled(sent, SETTLE_MS)
   const check = useQuery({
@@ -237,7 +245,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const waiting = pipWaiting(result, reasons.reasons)
   waiting.missing = needed.filter((need) => !pipReasonWritten(reasons.reasons[need.key])).map((need) => need.name)
   const groups = pipGroups(result)
-  const totals = pipCveTotals(result)
+  const pinned = isRanked && written ? pinGroups(written, {}) : undefined
+  const totals = pinned ? { before: pinned.before, after: pinned.after } : pipCveTotals(result)
   const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
   const signalWaiting = needGroups(signalNeeds).filter((g) => !g.covered).length
   const refusals = answer?.refusals ?? []
@@ -338,7 +347,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         </p>
         )}
       </div>
-      {ready ? <ReadySummary after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
+      {ready ? <ReadySummary before={pinned ? totals.before : undefined} after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
 
       <RefusedRows refusals={refusals} />
 
@@ -360,10 +369,12 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         onOpen={(kind, name) => setOpened({ kind, name })}
       />
 
-      {ready ? <FixesBlock packages={result.packages.filter((pkg) => pkg.cves.some((cve) => !withoutFix(cve)))} /> : null}
+      {ready && !pinned ? <FixesBlock packages={result.packages.filter((pkg) => pkg.cves.some((cve) => !withoutFix(cve)))} /> : null}
       {ready ? <PipWheels result={result} /> : null}
 
-      {!ready && shown.length > 0 ? (
+      {pinned ? <PinGroups groups={pinned} explainSeverity={!ready && !hasCveBand} explainJump={!needed.some((need) => need.kind === "major-jump")} /> : null}
+
+      {!pinned && !ready && shown.length > 0 ? (
         <div className="overflow-hidden rounded-xl border border-rule bg-bg">
           {shown.map((key, index) => (
             <Group
@@ -575,6 +586,8 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
     return n > 0 ? `, carried with ${plural(n, "reason", "reasons")}` : ""
   }
   const cveCount = new Set(cves.flatMap(({ pkg }) => pkg.cves.filter(withoutFix).map((cve) => cve.id))).size
+  // A fix whose releases publish no file for the target counts as none; the band then says why.
+  const noWheelFix = cves.some(({ pkg }) => pkg.cves.some((cve) => cve.noWheelFix !== undefined))
   const firstSeverities = cves[0]?.need.key
 
   return (
@@ -607,7 +620,7 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
             <ReasonBand tone="warn">
               <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
               <p id={`${id}-cves`} className="text-[13px] text-ink-2">
-                <span className="figure text-ink">{plural(cveCount, "known CVE", "known CVEs")}</span> with no fixed version
+                <span className="figure text-ink">{plural(cveCount, "known CVE", "known CVEs")}</span> {noWheelFix ? "with no fix for the target" : "with no fixed version"}
                 {cves.length > 1 ? ` in ${plural(cves.length, "package", "packages")}` : ""}
                 {carried(cves)}
               </p>
@@ -972,6 +985,176 @@ function Group({ kind, first, packages, open, onToggle, severityAt, explainWheel
           {packages.length > FIRST_ROWS && !all ? (
             <Button type="button" variant="ghost" className="mt-2" onClick={() => setAll(true)}>
               {`Show all ${plural(packages.length, look.one, look.many)}`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+const PIN_GROUPS: Record<"updated" | "kept" | "unchanged", { icon: typeof Minus; words: (n: number) => string }> = {
+  updated: { icon: ArrowUpRight, words: () => "updated" },
+  kept: { icon: Pause, words: (n) => (n === 1 ? "kept on its major" : "kept on their major") },
+  unchanged: { icon: Minus, words: () => "unchanged" },
+}
+
+const known = (n: number) => (
+  <>
+    <span className="figure text-ink">{n.toLocaleString("en-US")}</span> {n === 1 ? "known CVE" : "known CVEs"}
+  </>
+)
+
+/**
+ * A ranked analysis's groups: the pins updated (open), kept on their major, unchanged, each with the known
+ * CVEs it fixes or leaves, then the packages the chosen set pulls in.
+ */
+function PinGroups({ groups, explainSeverity, explainJump }: { groups: ReturnType<typeof pinGroups>; explainSeverity: boolean; explainJump: boolean }) {
+  const [open, setOpen] = useState<Set<string>>(new Set(["updated"]))
+  const toggle = (key: string) =>
+    setOpen((was) => {
+      const next = new Set(was)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  const severityAt = explainSeverity ? groups.updated.find((row) => total(row.fixed) > 0)?.name : undefined
+  const changed = groups.pulledIn.filter((row) => row.from !== undefined).length
+  const pulledCves = total(groups.pulledIn.flatMap((row) => row.cves))
+  return (
+    <div className="overflow-hidden rounded-xl border border-rule bg-bg">
+      {(["updated", "kept", "unchanged"] as const).map((kind, index) => (
+        <PinGroup key={kind} kind={kind} first={index === 0} rows={groups[kind]} open={open.has(kind)} onToggle={() => toggle(kind)} severityAt={severityAt} explainJump={kind === "kept" && explainJump} />
+      ))}
+      <div data-group="pulled-in" className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-rule px-4 py-2">
+        <CornerDownRight aria-hidden="true" className="size-4 flex-none text-ink-2" />
+        <span className="text-[15px] text-ink-2">
+          <span className="figure text-ink">{plural(groups.pulledIn.length, "package", "packages")}</span> pulled in
+        </span>
+        <span className="ml-auto text-[13px] text-muted">
+          <span className="figure text-ink">{changed.toLocaleString("en-US")}</span> changed · {known(pulledCves)}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+interface PinGroupProps {
+  kind: "updated" | "kept" | "unchanged"
+  first: boolean
+  rows: PinRow[]
+  open: boolean
+  onToggle: () => void
+  /** The pin whose row explains severities. */
+  severityAt?: string
+  explainJump: boolean
+}
+
+function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump }: PinGroupProps) {
+  const [all, setAll] = useState(false)
+  const look = PIN_GROUPS[kind]
+  const Icon = look.icon
+  const fixed = total(rows.flatMap((row) => row.fixed))
+  const left = [0, 1, 2, 3, 4].map((i) => rows.reduce((sum, row) => sum + (row.left[i] ?? 0), 0))
+  const shownRows = all ? rows : rows.slice(0, FIRST_ROWS)
+  const th = "py-2 pr-3 text-left text-xs font-semibold text-muted"
+  const summary =
+    kind === "updated" ? (
+      <>
+        {known(fixed)} fixed
+      </>
+    ) : kind === "kept" && total(left) > 0 ? (
+      <span className="inline-flex flex-wrap items-center gap-x-1.5">
+        <SeverityCounts vector={left} /> left
+      </span>
+    ) : kind === "kept" ? (
+      <>
+        {known(0)} left
+      </>
+    ) : (
+      known(total(left))
+    )
+
+  return (
+    <div data-group={kind} className={cn(!first && "border-t border-rule")}>
+      <div className="flex items-center pr-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-h-14 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+        >
+          <Icon aria-hidden="true" className="size-4 flex-none text-ink-2" />
+          <span className="text-[15px] text-ink-2">
+            <span className="figure text-ink">{plural(rows.length, "pin", "pins")}</span> {look.words(rows.length)}
+          </span>
+          <span className="ml-auto text-[13px] text-muted">{summary}</span>
+          <ChevronDown aria-hidden="true" className={cn("size-4 flex-none text-muted transition-transform duration-200 ease-out motion-reduce:transition-none", !open && "-rotate-90")} />
+        </button>
+        {explainJump ? <Term id="major-jump" /> : null}
+      </div>
+      {open && rows.length > 0 ? (
+        <div className="animate-fade overflow-x-auto px-4 pb-3">
+          <table className="w-full min-w-[34rem] text-[13px]">
+            <thead>
+              <tr className="border-b border-rule">
+                <th scope="col" className={th}>Package</th>
+                <th scope="col" className={th}>{kind === "kept" ? "Kept to next major" : "Version"}</th>
+                <th scope="col" className={th}>{kind === "updated" ? "Known CVEs fixed" : "Known CVEs"}</th>
+                {kind === "updated" ? <th scope="col" className={th}>Left</th> : null}
+                {kind === "updated" ? <th scope="col" className={cn(th, "pr-0")}>Release age</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {shownRows.map((row) => {
+                const explain = severityAt === row.name ? <Term id="severity" /> : null
+                const fixedIn = row.fixedIn ? (
+                  <span className="mt-0.5 block text-xs text-muted [overflow-wrap:anywhere]">
+                    fixed in <strong className={cn(mono, "font-semibold text-ink")}>{row.fixedIn}</strong>
+                  </span>
+                ) : null
+                return (
+                  <tr key={row.name} className="border-b border-rule last:border-b-0">
+                    <td className="py-2 pr-3 align-top">
+                      <span className="block font-medium text-ink [overflow-wrap:anywhere]">{row.declared ?? row.name}</span>
+                      {row.places.map((place) => (
+                        <span key={place} className="block text-xs text-muted [overflow-wrap:anywhere]">
+                          {place}
+                        </span>
+                      ))}
+                    </td>
+                    <td className="py-2 pr-3 align-top">
+                      {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
+                    </td>
+                    <td className="py-2 pr-3 align-top">
+                      <span className="inline-flex flex-wrap items-center gap-x-1">
+                        <SeverityCounts vector={kind === "updated" ? row.fixed : row.left} />
+                        {explain}
+                      </span>
+                      {kind === "updated" ? null : fixedIn}
+                    </td>
+                    {kind === "updated" ? (
+                      <td className="py-2 pr-3 align-top">
+                        <SeverityCounts vector={row.left} />
+                        {fixedIn}
+                      </td>
+                    ) : null}
+                    {kind === "updated" ? (
+                      <td className="py-2 align-top">
+                        <span className="flex items-start justify-between gap-2 text-ink-2">
+                          <span className="whitespace-nowrap">{row.age ?? "no date"}</span>
+                          <ChevronRight aria-hidden="true" className="mt-0.5 size-4 flex-none text-muted" />
+                        </span>
+                      </td>
+                    ) : null}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          {rows.length > FIRST_ROWS && !all ? (
+            <Button type="button" variant="ghost" className="mt-2" onClick={() => setAll(true)}>
+              {`Show all ${plural(rows.length, "pin", "pins")}`}
             </Button>
           ) : null}
         </div>

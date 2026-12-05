@@ -122,6 +122,126 @@ const LEGACY = {
   warnings: ["requests==2.32.0 is yanked on the index: Yanked due to conflicts with CVE-2024-35195 mitigation"],
 }
 
+// A ranked update as pip-result.json holds it: `pins` with each pin's newer releases (upload day, blocks,
+// key mark, counts over what each resolves alone, the pin's own CVE ids it fixes) and `proposed`, the set
+// every proposed version resolves to, with "via" on each package no file pins. Public packages, invented
+// counts. The mockup's proposal: six pins updated, urllib3 kept on 1.26 with its jump, six unchanged,
+// orjson's fix with no wheel for the target, 23 packages pulled in with one changed.
+const cves = (prefix, counts, fixedIn) =>
+  ["CRITICAL", "HIGH", "MEDIUM", "LOW"].flatMap((severity, s) => Array.from({ length: counts[s] ?? 0 }, (_, i) => finding(`CVE-${prefix}${s}${String(i).padStart(2, "0")}`, severity, [fixedIn])))
+// A GHSA id in its own alphabet, one per number.
+const ghsa = (n) => `GHSA-${String(n).padStart(4, "0").replace(/\d/g, (d) => "23456789cf"[d])}-q9xm-c4mp`
+const candidate = (version, uploaded, more = {}) => ({ version, uploaded, ...more })
+const scanned = (version, uploaded, fixes, vector = [0, 0, 0, 0, 0], more = {}) => candidate(version, uploaded, { key: true, analysed: true, vector, ...(fixes.length > 0 ? { fixes } : {}), ...more })
+const ids = (list) => list.map((cve) => cve.id)
+const placedPkg = (name, version, file, line, more = {}) => pkg(name.toLowerCase(), version, { files: [file], pinnedAt: at(file, line), ...(name !== name.toLowerCase() ? { declared: name } : {}), ...more })
+
+const ORJSON_FIX = { version: "3.9.15", publishes: "other-platforms", files: ["orjson-3.9.15-cp311-cp311-manylinux_2_34_x86_64.musllinux_1_2_x86_64.manylinux_2_17.whl"] }
+const MOVES = [
+  ["Django", "4.2.11", "4.2.16", "requirements.txt", 2, [1, 4, 3, 2], "2024-09-03"],
+  ["Pillow", "10.0.1", "10.3.0", "requirements.txt", 5, [0, 1, 1], "2024-04-01"],
+  ["Jinja2", "3.0.3", "3.1.6", "requirements.txt", 4, [0, 0, 5], "2025-03-05"],
+  ["requests", "2.26.0", "2.32.4", "requirements.txt", 3, [0, 0, 3], "2025-06-09"],
+  ["idna", "3.6", "3.7", "constraints.txt", 3, [0, 0, 1], "2024-04-11"],
+  ["certifi", "2023.7.22", "2024.7.4", "constraints.txt", 4, [0, 0, 0, 1], "2024-07-04"],
+]
+const STILL = [["click", "8.1.8"], ["itsdangerous", "2.2.0"], ["MarkupSafe", "3.0.2"], ["gunicorn", "23.0.0"], ["python-dateutil", "2.9.0.post0"], ["six", "1.17.0"]]
+const PULLED = ["blinker", "cffi", "colorama", "cryptography", "greenlet", "h11", "packaging", "pycparser", "pytz", "sqlparse", "tzdata", "typing-extensions", "wrapt", "zipp", "asgiref", "attrs", "frozenlist", "multidict", "propcache", "yarl", "aiosignal", "anyio"]
+
+function proposal() {
+  const own = MOVES.map(([name, from, , , , counts]) => [name.toLowerCase(), cves(`2024-${from.replace(/\D/g, "").slice(0, 3)}`, counts, "")])
+  const ownOf = Object.fromEntries(own)
+  const urllib3 = cves("2025-501", [0, 2, 1], "2.5.0")
+  const orjson = [{ ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: ORJSON_FIX }]
+  const pinsWritten = [
+    ...MOVES.map(([name, from, , file, line], i) => placedPkg(name, from, file, line, { wheel: wheel(name.toLowerCase(), from, "py3-none-any", 200 + i), cves: ownOf[name.toLowerCase()].map((cve) => ({ ...cve, fixedVersions: [MOVES[i][2]] })) })),
+    placedPkg("urllib3", "1.26.20", "requirements.txt", 7, { cves: urllib3 }),
+    placedPkg("orjson", "3.9.10", "requirements.txt", 6, { wheel: wheel("orjson", "3.9.10", MANYLINUX, 220), cves: orjson }),
+    ...STILL.map(([name, version], i) => placedPkg(name, version, "requirements.txt", 8 + i)),
+  ]
+  const pulled = (version) => PULLED.map((name, i) => pkg(name, version(i), { files: [], via: [i % 3 ? "Django" : "requests"].map((n) => n.toLowerCase()) }))
+  const written = [...pinsWritten, pkg("charset-normalizer", "2.0.12", { files: [] }), ...pulled((i) => `1.${i}.0`).map(({ via, ...rest }) => rest)]
+  const proposedSet = [
+    ...MOVES.map(([name, , to, file, line], i) => placedPkg(name, to, file, line, { wheel: { ...wheel(name.toLowerCase(), to, "py3-none-any", 230 + i), uploadedAt: `${MOVES[i][6]}T12:00:00Z` } })),
+    placedPkg("urllib3", "1.26.20", "requirements.txt", 7, { cves: urllib3 }),
+    placedPkg("orjson", "3.9.10", "requirements.txt", 6, { wheel: wheel("orjson", "3.9.10", MANYLINUX, 220), cves: orjson }),
+    ...STILL.map(([name, version], i) => placedPkg(name, version, "requirements.txt", 8 + i)),
+    pkg("charset-normalizer", "3.4.2", { files: [], via: ["requests"], wheel: wheel("charset-normalizer", "3.4.2", MANYLINUX, 240) }),
+    ...pulled((i) => `1.${i}.0`),
+  ]
+  const byName = (a, b) => a.name.localeCompare(b.name)
+  const pins = [
+    ...MOVES.map(([name, from, to, file, line, , day]) => ({
+      name: name.toLowerCase(),
+      version: from,
+      places: at(file, line),
+      candidates: [scanned(to, day, ids(ownOf[name.toLowerCase()])), candidate(`${to}.post1`, "2026-12-01", { blocks: ["too-recent"] })].reverse(),
+      proposed: to,
+    })),
+    { name: "urllib3", version: "1.26.20", places: at("requirements.txt", 7), candidates: [scanned("2.5.0", "2025-06-18", ids(urllib3)), candidate("2.4.0", "2025-04-10", { key: true, analysed: true, vector: [0, 1, 0, 0, 0] })], jump: "2.5.0" },
+    { name: "orjson", version: "3.9.10", places: at("requirements.txt", 6), candidates: [candidate("3.9.15", undefined, { blocks: ["no-wheel"] })] },
+    ...STILL.map(([name, version], i) => ({ name: name.toLowerCase(), version, places: at("requirements.txt", 8 + i), candidates: [] })),
+  ].sort(byName)
+  return { target: TARGET, files: ["requirements.txt", "constraints.txt"], packages: written.sort(byName), blocking: [], warnings: [], pins, proposed: { packages: proposedSet.sort(byName) }, releaseCut: "2026-11-28T09:15:00Z", pinCut: "2026-12-05T09:15:00Z" }
+}
+
+// The worst case of the ranked Review: 150 pins (38 updated, 15 kept on their major, 95 unchanged, 2 held
+// for a reason), 1,134 packages pulled in, apache-airflow kept with 40 CVEs, long names and versions such
+// as 2024.10.0.post1 and 3.4.18.65, a GHSA id beside the CVEs.
+function rankedWorst() {
+  const LONG_PIN = "apache-airflow-providers-cncf-kubernetes"
+  const updated = Array.from({ length: 38 }, (_, i) => {
+    if (i === 0) return ["tzdata", "2024.10.0.post1", "2024.12.0.post2"]
+    if (i === 1) return [LONG_PIN, "8.4.2", "8.4.10"]
+    if (i === 2) return ["Charset_Normalizer", "3.3.0", "3.4.2"]
+    if (i === 3) return ["zope.interface", "6.1", "6.4.post2"]
+    return [`ingest-pin-${String(i).padStart(3, "0")}`, `2.${i}.0`, `2.${i}.${7 + (i % 5)}`]
+  })
+  const kept = Array.from({ length: 15 }, (_, i) =>
+    i === 0 ? ["apache-airflow", "2.10.4", "3.0.0", [5, 14, 17, 4]] : i === 1 ? ["opencv-python-headless", "3.4.18.65", "4.10.0.84", [0, 2, 1]] : [`kept-pin-${String(i).padStart(2, "0")}`, `1.${i}.9`, `2.0.${i}`, [0, i % 3, 1]],
+  )
+  const stillNames = Array.from({ length: 95 }, (_, i) => [`stable-pin-${String(i).padStart(3, "0")}`, `0.${i % 13}.${i % 7}`])
+  const held = [["ecdsa", "0.19.1", [finding("CVE-2024-23342", "HIGH")]], ["mlflow", "2.19.0", MLFLOW]]
+  let line = 1
+  const next = () => (line += 1)
+  const rows = []
+  const proposedSet = []
+  const pins = []
+  for (const [name, from, to] of updated) {
+    const own = [finding(ghsa(line), "HIGH", [to]), finding(`CVE-2025-${String(40000 + line)}`, "MEDIUM", [to])]
+    const l = next()
+    rows.push(placedPkg(name, from, "requirements.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, to, "requirements.txt", l))
+    pins.push({ name: name.toLowerCase(), version: from, places: at("requirements.txt", l), candidates: [scanned(to, "2025-02-11", ids(own))], proposed: to })
+  }
+  for (const [name, version, jump, counts] of kept) {
+    const own = cves(`2025-${String(line).padStart(4, "0")}`, counts, jump)
+    const l = next()
+    rows.push(placedPkg(name, version, "requirements.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, version, "requirements.txt", l, { cves: own }))
+    pins.push({ name, version, places: at("requirements.txt", l), candidates: [scanned(jump, "2025-04-22", ids(own))], jump })
+  }
+  for (const [name, version] of stillNames) {
+    const l = next()
+    rows.push(placedPkg(name, version, "requirements-dev.txt", l))
+    proposedSet.push(placedPkg(name, version, "requirements-dev.txt", l))
+    pins.push({ name, version, places: at("requirements-dev.txt", l), candidates: [] })
+  }
+  for (const [name, version, own] of held) {
+    const l = next()
+    rows.push(placedPkg(name, version, "constraints.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, version, "constraints.txt", l, { cves: own }))
+    pins.push({ name, version, places: at("constraints.txt", l), candidates: [] })
+  }
+  for (let i = 0; i < 1134; i++) {
+    const name = `pulled-lib-${String(i).padStart(4, "0")}`
+    rows.push(pkg(name, `1.${i % 17}.0`, { files: [] }))
+    proposedSet.push(pkg(name, i % 9 ? `1.${i % 17}.0` : `1.${i % 17}.1`, { files: [], via: [pins[i % 38].name] }))
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name)
+  return { target: TARGET, files: ["requirements.txt", "requirements-dev.txt", "constraints.txt"], packages: rows.sort(byName), blocking: [], warnings: [], pins: pins.sort(byName), proposed: { packages: proposedSet.sort(byName) } }
+}
+
 const analysis = (more) => ({ id: AT, projectId: ID, createdAt: CREATED, uvVersion: "0.13.7", trivyVersion: "0.76.2", trivyDbDate: "2026-11-25T06:12:00Z", ...more })
 const answer = (page, project) => page.route((url) => url.pathname === `/api/projects/${ID}`, (route) => route.fulfill({ json: project }))
 const projectWith = (analyses, name = NAME) => ({ id: ID, name, ecosystem: "pip", pipTarget: TARGET, analyses, exports: [] })
@@ -223,4 +343,8 @@ export const states = [
   { path: PATH, name: "jump written", before: review(ledger({ written: true })), click: [button("Change django")], ready: "django-5.1.4-py3-none-any.whl" },
   { path: PATH, name: "a review 0.7.0 wrote", before: review(LEGACY), ready: "requests==2.32.0 is yanked on the index: Yanked due to conflicts with CVE-2024-35195 mitigation" },
   { path: `${PATH}?step=check`, name: "the crossing's Check", before: review(ledger()), ready: "2 requirements files" },
+  { path: PATH, name: "review on the proposed versions", before: review(proposal()), ready: "Opens once orjson has a reason." },
+  { path: PATH, name: "review on the proposed versions, every group open", before: review(proposal()), click: [button(/^1 pin kept on its major/), button(/^6 pins unchanged/)], ready: "requirements.txt:13" },
+  { path: PATH, name: "review on the proposed versions, 150 pins", before: review(rankedWorst(), LONG_NAME), click: [button(/^15 pins kept on their major/), button("Show all 38 pins")], ready: "Opens once ecdsa and mlflow have a reason." },
+  { path: PATH, name: "review on the proposed versions, 150 pins unchanged", before: review(rankedWorst(), LONG_NAME), click: [button(/^95 pins unchanged/), button("Show all 95 pins")], ready: "stable-pin-094" },
 ]

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
-import { pipCveTotals, pipGroups, pipNeededReasons, pipReasonsToSend, pipWaiting } from "@/lib/pipReview"
+import { pinGroups, pipCveTotals, pipGroups, pipNeededReasons, pipReasonsToSend, pipWaiting, ranked } from "@/lib/pipReview"
 
 const target = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
 const wheel = (name: string, version: string) => ({ file: `${name}-${version}-py3-none-any.whl`, url: `https://files.example/${name}`, sha256: "a".repeat(64), size: 1000 })
@@ -138,5 +138,113 @@ describe("pipReasonsToSend", () => {
       { kind: "cve-without-fix", dependencies: ["ecdsa"], text: "Verifies only" },
       { kind: "yanked", dependencies: ["requests"], text: "Client tests run on 2.32.0" },
     ])
+  })
+})
+
+// A ranked update as pip-result.json holds it, with public packages and invented counts: django and
+// certifi move inside their line, jinja2 too with 3.1.5 and 3.1.6 to choose from, urllib3 stays on 1.26
+// with 2.2.3 as its jump, idna has nothing newer to take, orjson keeps a CVE whose fix has no wheel for
+// the target, and requests pulls in charset-normalizer, which the proposal moves.
+type Pin = NonNullable<PipAnalysisResult["pins"]>[number]
+const pinned = (name: string, version: string, file: string, line: number, more: Partial<PipPackage> = {}) => pkg(name, version, { files: [file], pinnedAt: [{ file, line }], ...more })
+const DJANGO_CVES = [finding("CVE-2024-45230", "HIGH", ["4.2.16"]), finding("CVE-2024-42005", "CRITICAL", ["4.2.15"])]
+const JINJA_CVES = [finding("CVE-2024-56201", "MEDIUM", ["3.1.5"]), finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])]
+const ORJSON_CVE = { ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: { version: "3.9.15", publishes: "other-platforms" as const } }
+const pinsAsWritten = [
+  pinned("certifi", "2023.7.22", "constraints.txt", 4, { cves: [finding("CVE-2024-39689", "LOW", ["2024.7.4"])] }),
+  pkg("charset-normalizer", "2.0.12", { files: [] }),
+  pinned("django", "4.2.11", "requirements.txt", 2, { declared: "Django", cves: DJANGO_CVES }),
+  pinned("idna", "3.7", "constraints.txt", 3),
+  pinned("jinja2", "3.0.3", "requirements.txt", 4, { declared: "Jinja2", cves: JINJA_CVES }),
+  pkg("markupsafe", "2.1.5", { files: [] }),
+  pinned("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON_CVE] }),
+  pinned("requests", "2.32.4", "requirements.txt", 3),
+  pinned("urllib3", "1.26.20", "requirements.txt", 5, { cves: [finding("CVE-2025-50181", "HIGH", ["2.5.0"])] }),
+]
+const proposedSet = [
+  pinned("certifi", "2024.7.4", "constraints.txt", 4),
+  pkg("charset-normalizer", "3.4.2", { files: [], via: ["requests"], cves: [finding("CVE-2099-0001", "LOW")] }),
+  pinned("django", "4.2.16", "requirements.txt", 2, { declared: "Django" }),
+  pinned("idna", "3.7", "constraints.txt", 3),
+  pinned("jinja2", "3.1.6", "requirements.txt", 4, { declared: "Jinja2" }),
+  pkg("markupsafe", "2.1.5", { files: [], via: ["jinja2"] }),
+  pinned("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON_CVE] }),
+  pinned("requests", "2.32.4", "requirements.txt", 3),
+  pinned("urllib3", "1.26.20", "requirements.txt", 5, { cves: [finding("CVE-2025-50181", "HIGH", ["2.5.0"])] }),
+]
+const pin = (name: string, version: string, file: string, line: number, more: Partial<Pin> = {}): Pin => ({ name, version, places: [{ file, line }], candidates: [], ...more })
+const PINS: Pin[] = [
+  pin("certifi", "2023.7.22", "constraints.txt", 4, { proposed: "2024.7.4", candidates: [{ version: "2024.7.4", uploaded: "2024-07-04", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: ["CVE-2024-39689"] }] }),
+  pin("django", "4.2.11", "requirements.txt", 2, {
+    proposed: "4.2.16",
+    jump: "5.1.4",
+    candidates: [
+      { version: "5.1.4", uploaded: "2024-12-04", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: ["CVE-2024-42005", "CVE-2024-45230"] },
+      { version: "4.2.16", uploaded: "2024-09-03", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: ["CVE-2024-42005", "CVE-2024-45230"] },
+      { version: "4.2.15", uploaded: "2024-08-06", key: true, analysed: true, vector: [0, 1, 0, 0, 0], fixes: ["CVE-2024-42005"] },
+    ],
+  }),
+  pin("idna", "3.7", "constraints.txt", 3),
+  pin("jinja2", "3.0.3", "requirements.txt", 4, {
+    proposed: "3.1.6",
+    candidates: [
+      { version: "3.1.6", uploaded: "2025-03-05", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: ["CVE-2024-56201", "CVE-2025-27516"] },
+      { version: "3.1.5", uploaded: "2024-12-21", key: true, analysed: true, vector: [0, 0, 1, 0, 0], fixes: ["CVE-2024-56201"] },
+      { version: "3.1.4", uploaded: "2024-05-05", analysed: true, vector: [0, 0, 2, 0, 0], blocks: ["yanked"] },
+    ],
+  }),
+  pin("orjson", "3.9.10", "requirements.txt", 6, { candidates: [{ version: "3.9.15", blocks: ["no-wheel"] }] }),
+  pin("requests", "2.32.4", "requirements.txt", 3),
+  pin("urllib3", "1.26.20", "requirements.txt", 5, { jump: "2.5.0", candidates: [{ version: "2.5.0", uploaded: "2025-06-18", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: ["CVE-2025-50181"] }] }),
+]
+const rankedResult = resultOf(pinsAsWritten, { previous: undefined, pins: PINS, proposed: { packages: proposedSet } })
+const NOW = new Date("2026-12-05T10:00:00Z")
+const rowNames = (rows: { name: string }[]) => rows.map((row) => row.name)
+
+describe("pinGroups", () => {
+  it("groups pins as updated, kept on their major and unchanged", () => {
+    const groups = pinGroups(rankedResult, {}, NOW)
+    expect(rowNames(groups.updated)).toEqual(["certifi", "django", "jinja2"])
+    expect(rowNames(groups.kept)).toEqual(["urllib3"])
+    expect(rowNames(groups.unchanged)).toEqual(["idna", "requests"])
+    const django = groups.updated[1]
+    expect(django).toMatchObject({ name: "django", declared: "Django", places: ["requirements.txt:2"], from: "4.2.11", to: "4.2.16", fixed: [1, 1, 0, 0, 0], left: [0, 0, 0, 0, 0], age: "2 years", jump: "5.1.4" })
+    expect(django.fixedIn).toBeUndefined()
+    expect(groups.kept[0]).toMatchObject({ from: "1.26.20", to: "1.26.20", fixed: [0, 0, 0, 0, 0], left: [0, 1, 0, 0, 0], jump: "2.5.0" })
+    // orjson waits for its reason in the reasons block, so no group lists it.
+    expect([...groups.updated, ...groups.kept, ...groups.unchanged].map((row) => row.name)).not.toContain("orjson")
+  })
+
+  it("lists the packages pulled in, the changed ones first, with the pin that pulls each in", () => {
+    const { pulledIn } = pinGroups(rankedResult, {}, NOW)
+    expect(pulledIn).toEqual([
+      { name: "charset-normalizer", from: "2.0.12", to: "3.4.2", via: "requests", cves: [0, 0, 0, 1, 0] },
+      { name: "markupsafe", to: "2.1.5", via: "jinja2", cves: [0, 0, 0, 0, 0] },
+    ])
+  })
+
+  it("counts known CVEs before against the previous crossing", () => {
+    // A first crossing counts the set the files pin; a later one, the set the previous crossing held.
+    const first = pinGroups(rankedResult, {}, NOW)
+    expect(first.before).toEqual([1, 2, 3, 1, 0])
+    expect(first.after).toEqual([0, 1, 1, 1, 0])
+    const later = resultOf(
+      pinsAsWritten.map((p) => (p.name === "django" ? { ...p, previous: { version: "4.2.9", cves: [...DJANGO_CVES, finding("CVE-2024-24680", "HIGH", ["4.2.10"])], majorJump: false } } : p)),
+      { pins: PINS, proposed: { packages: proposedSet }, removed: [{ name: "py", version: "1.11.0", cves: [finding("CVE-2022-42969", "MEDIUM")] }] },
+    )
+    expect(pinGroups(later, {}, NOW).before).toEqual([1, 2, 1, 0, 0])
+  })
+
+  it("says fixed in when one later version of the line fixes all", () => {
+    const chosen = pinGroups(rankedResult, { jinja2: "3.1.5" }, NOW).updated.find((row) => row.name === "jinja2")
+    expect(chosen).toMatchObject({ to: "3.1.5", fixed: [0, 0, 1, 0, 0], left: [0, 0, 1, 0, 0], fixedIn: "3.1.6", age: "23 months" })
+    // A version outside the line fixes urllib3's CVE: kept on its major, it names no fix.
+    expect(pinGroups(rankedResult, {}, NOW).kept[0].fixedIn).toBeUndefined()
+  })
+
+  it("treats an analysis without pins as today's", () => {
+    expect(ranked(crossing)).toBe(false)
+    expect(ranked(rankedResult)).toBe(true)
+    expect(ranked(resultOf([pkg("attrs", "24.2.0")], { pins: [] }))).toBe(false)
   })
 })
