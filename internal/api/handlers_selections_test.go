@@ -93,6 +93,46 @@ func TestResolveSelectionAnswers202WithARunningSetThen200WithTheKeptSet(t *testi
 	}
 }
 
+func TestGetSelectionAnswersTheSetsAdvisoriesAndTheReadOfItsOwnPackages(t *testing.T) {
+	h, srv, project, analysisID := selectionServer(t)
+	sel := map[string]string{"requests": "2.32.4"}
+	key := jobs.SelectionKey(sel)
+	started := time.Date(2026, time.December, 5, 9, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Minute)
+	if err := h.Store.WriteSelection(project.ID, analysisID, store.SelectionInfo{Key: key, Selection: sel, State: store.SelectionResolved, Started: started, Ended: &ended}); err != nil {
+		t.Fatal(err)
+	}
+	set := jobs.PipSelectionSet{
+		Packages: []jobs.PipPackage{
+			{Name: "idna", Version: "3.10", Files: []string{}, CVEs: []jobs.PipFinding{}},
+			{Name: "requests", Version: "2.32.4", Files: []string{"requirements.txt"}, CVEs: []jobs.PipFinding{{ID: "CVE-2024-47081", Severity: "MEDIUM", FixedVersions: []string{"2.32.4"}}}},
+		},
+		Advisories:     map[string]jobs.Advisory{"CVE-2024-47081": {Title: "requests: .netrc credentials leak", Summary: "Requests sends netrc credentials to the wrong host.", Published: "2025-06-09T18:15:00Z"}},
+		SignalsChecked: &jobs.SignalsChecked{Day: "2026-11-01", Registry: "pypi.org", OSV: "osv.dev", Lists: []string{"2026-11-01"}},
+		ChosenChecked:  &jobs.SignalsChecked{Day: "2026-12-05", Registry: "pypi.org", OSV: "osv.dev", Lists: []string{"2026-12-05"}, Count: 7},
+	}
+	if err := h.Store.WriteSelectionSet(project.ID, analysisID, key, set); err != nil {
+		t.Fatal(err)
+	}
+	status, got := getSelection(t, srv, project.ID, analysisID, key)
+	if status != http.StatusOK || got.Set == nil {
+		t.Fatalf("GET = %d %+v, want 200 with the kept set", status, got)
+	}
+	var adv Advisory
+	if got.Set.Advisories != nil {
+		adv = (*got.Set.Advisories)["CVE-2024-47081"]
+	}
+	if adv.Summary == nil || *adv.Summary != "Requests sends netrc credentials to the wrong host." || adv.Published == nil || !adv.Published.Equal(time.Date(2025, time.June, 9, 18, 15, 0, 0, time.UTC)) {
+		t.Errorf("advisories = %+v, want the summary and date of CVE-2024-47081", got.Set.Advisories)
+	}
+	if c := got.Set.SignalsChecked; c == nil || c.Day != "2026-11-01" {
+		t.Errorf("signalsChecked = %+v, want the analysis's read of 2026-11-01", c)
+	}
+	if c := got.Set.ChosenChecked; c == nil || c.Day != "2026-12-05" || c.Count == nil || *c.Count != 7 {
+		t.Errorf("chosenChecked = %+v, want the set's own read of 2026-12-05 with its count of 7", c)
+	}
+}
+
 func TestResolveSelectionAnswers400WithTheCauseForAVersionThatIsNotACandidate(t *testing.T) {
 	_, srv, project, analysisID := selectionServer(t)
 	status, data := postSelection(t, srv, project.ID, analysisID, `{"selection":{"requests":"9.0.0"}}`)

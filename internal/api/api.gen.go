@@ -1299,6 +1299,12 @@ type PipSelectionRequest struct {
 
 // PipSelectionSet A resolved chosen set; absent until the set resolves, and for the proposal and the pins as written, which the analysis holds.
 type PipSelectionSet struct {
+	// Advisories What each CVE id that the packages' cves lists name does, at their version or the previous crossing's, keyed by id: from the analysis's Trivy report, or from the set's own scan for a CVE only the set holds. Absent when no CVE has a title, a description or a date.
+	Advisories *map[string]Advisory `json:"advisories,omitempty"`
+
+	// ChosenChecked The read made when the set resolved, which the signals of the packages it alone holds come from, its count included. Absent when the analysis held every package of the set at its version.
+	ChosenChecked *SignalsChecked `json:"chosenChecked,omitempty"`
+
 	// Malicious The entries of OSV's malicious-packages list that name a package of the set; absent when none.
 	Malicious *[]MaliciousEntry `json:"malicious,omitempty"`
 
@@ -1308,7 +1314,7 @@ type PipSelectionSet struct {
 	// Signals The signals of the set's packages, read at the analysis or, for the packages it alone holds, when the set resolved; absent when none.
 	Signals *[]Signalled `json:"signals,omitempty"`
 
-	// SignalsChecked When and against what the signals were read. Absent when they were not read, and from an analysis written before sealift read them.
+	// SignalsChecked The analysis's own read, which the signals of the packages the analysis held come from. Absent when the analysis did not read signals, and from an analysis written before sealift read them.
 	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
 }
 

@@ -1310,7 +1310,14 @@ export interface components {
             signals?: components["schemas"]["Signalled"][];
             /** @description The entries of OSV's malicious-packages list that name a package of the set; absent when none. */
             malicious?: components["schemas"]["MaliciousEntry"][];
+            /** @description What each CVE id that the packages' cves lists name does, at their version or the previous crossing's, keyed by id: from the analysis's Trivy report, or from the set's own scan for a CVE only the set holds. Absent when no CVE has a title, a description or a date. */
+            advisories?: {
+                [key: string]: components["schemas"]["Advisory"];
+            };
+            /** @description The analysis's own read, which the signals of the packages the analysis held come from. Absent when the analysis did not read signals, and from an analysis written before sealift read them. */
             signalsChecked?: components["schemas"]["SignalsChecked"];
+            /** @description The read made when the set resolved, which the signals of the packages it alone holds come from, its count included. Absent when the analysis held every package of the set at its version. */
+            chosenChecked?: components["schemas"]["SignalsChecked"];
         };
         /** @description The proposed set: every proposed version resolved at once with the other pins as the files write them, its wheels chosen and scanned. Absent when nothing is proposed, and from an analysis written before this release. */
         PipProposal: {
