@@ -174,7 +174,7 @@ A supply-chain signal is a fact about who published a package or what it runs. s
 | --- | --- |
 | Check of an add | Signalled rows first, closed in amber, with each fact and its source, and the red Refused block for a version OSV lists as malicious or a pip release with no wheel for the target. [Adding packages](adding.md#signals) |
 | Analyse | The step Reading the supply-chain signals. OSV and the registry or index must answer, or the analysis stops with the cause and **Retry** |
-| Review | The Signals band in the Reasons block, such as `3 signals in 2 of 41 packages`, one row per package, or per npm scope that shares a new publisher, with Reason missing and **Decide**. [How sealift chooses](how-sealift-chooses.md#decide-on-a-signalled-package) |
+| Review | The Signals band in the Reasons block, such as `3 signals in 2 packages`, one row per package, or per npm scope that shares a new publisher, with Reason missing and **Decide**. [How sealift chooses](how-sealift-chooses.md#decide-on-a-signalled-package) |
 | Seal | OSV is asked again; a version it now lists stops the seal. The signed manifest carries each signalled package, its facts and its reason |
 | The import's report and the audit | The Signals block of the report, the count in the audit's Carried with a reason. [Importing](importing.md#an-imports-report) |
 
