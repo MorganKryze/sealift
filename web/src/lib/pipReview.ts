@@ -203,6 +203,12 @@ export function onChosenSet(result: PipAnalysisResult): PipAnalysisResult {
   return { ...result, packages: chosenSet(result) }
 }
 
+/** Orders two severity vectors so the one with more critical, then high, then medium, then low comes first. */
+const worstFirst = (a: Counts, b: Counts) => {
+  const at = a.findIndex((n, i) => n !== b[i])
+  return at === -1 ? 0 : b[at] - a[at]
+}
+
 const placed = (pkg?: { pinnedAt?: { file: string; line: number }[] }) => (pkg?.pinnedAt?.length ?? 0) > 0
 const placesOf = (places: { file: string; line: number }[]) => places.map((place) => `${place.file}:${place.line}`)
 
@@ -267,6 +273,7 @@ export function pinGroups(result: PipAnalysisResult, selection: Record<string, s
     groups.unchanged.push({ name: pkg.name, ...(pkg.declared ? { declared: pkg.declared } : {}), places: placesOf(pkg.pinnedAt ?? []), from: pkg.version, to: pkg.version, fixed: pipVector([]), left: pipVector(pkg.cves) })
   }
   groups.unchanged.sort((a, b) => a.name.localeCompare(b.name))
+  groups.updated.sort((a, b) => worstFirst(a.fixed, b.fixed) || a.name.localeCompare(b.name))
   const pulledIn: PulledRow[] = set
     .filter((pkg) => !rankedNames.has(pkg.name) && !placed(pkg))
     .map((pkg) => {

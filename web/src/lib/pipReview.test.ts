@@ -204,15 +204,25 @@ const rowNames = (rows: { name: string }[]) => rows.map((row) => row.name)
 describe("pinGroups", () => {
   it("groups pins as updated, kept on their major and unchanged", () => {
     const groups = pinGroups(rankedResult, {}, NOW)
-    expect(rowNames(groups.updated)).toEqual(["certifi", "django", "jinja2"])
+    expect(rowNames(groups.updated)).toEqual(["django", "jinja2", "certifi"])
     expect(rowNames(groups.kept)).toEqual(["urllib3"])
     expect(rowNames(groups.unchanged)).toEqual(["idna", "requests"])
-    const django = groups.updated[1]
+    const django = groups.updated[0]
     expect(django).toMatchObject({ name: "django", declared: "Django", places: ["requirements.txt:2"], from: "4.2.11", to: "4.2.16", fixed: [1, 1, 0, 0, 0], left: [0, 0, 0, 0, 0], age: "2 years", jump: "5.1.4" })
     expect(django.fixedIn).toBeUndefined()
     expect(groups.kept[0]).toMatchObject({ from: "1.26.20", to: "1.26.20", fixed: [0, 0, 0, 0, 0], left: [0, 1, 0, 0, 0], jump: "2.5.0" })
     // orjson waits for its reason in the reasons block, so no group lists it.
     expect([...groups.updated, ...groups.kept, ...groups.unchanged].map((row) => row.name)).not.toContain("orjson")
+  })
+
+  it("orders updated pins by the known CVEs they fix, worst first, then by name", () => {
+    const two = PINS.map((p) => (p.name === "certifi" ? { ...p, name: "aiohttp" } : p))
+    const pkgs = pinsAsWritten.map((p) => (p.name === "certifi" ? { ...p, name: "aiohttp", cves: [finding("CVE-2024-30251", "MEDIUM", ["2024.7.4"]), finding("CVE-2024-27306", "MEDIUM", ["2024.7.4"])] } : p))
+    const fixesBoth = two.map((p) => (p.name === "aiohttp" ? { ...p, candidates: [{ ...p.candidates[0], fixes: ["CVE-2024-30251", "CVE-2024-27306"] }] } : p))
+    const set = proposedSet.map((p) => (p.name === "certifi" ? { ...p, name: "aiohttp" } : p))
+    const groups = pinGroups(resultOf(pkgs, { previous: undefined, pins: fixesBoth, proposed: { packages: set } }), {}, NOW)
+    // jinja2 and aiohttp both fix two medium CVEs: the name breaks the tie.
+    expect(rowNames(groups.updated)).toEqual(["django", "aiohttp", "jinja2"])
   })
 
   it("lists the packages pulled in, the changed ones first, with the pin that pulls each in", () => {
