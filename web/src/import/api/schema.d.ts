@@ -82,6 +82,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/imports/{importId}/requirements/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download one requirements file an import kept
+         * @description Serves the file as a plain text attachment under its own name. A name the import did not keep, and another user's id, answer 404 like a missing one.
+         */
+        get: operations["downloadImportRequirement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/imports/{importId}/retry": {
         parameters: {
             query?: never;
@@ -311,6 +331,22 @@ export interface components {
              * @enum {string}
              */
             again?: "key" | "service" | "expected-sha256";
+            requirements?: components["schemas"]["ImportRequirements"];
+        };
+        /** @description The requirements files the signed manifest carried, kept beside the import's record and answered on getImport only, to the import's user. Absent when the manifest carried none, and from an import written before this release. */
+        ImportRequirements: {
+            /** @description The files kept, by name; empty when a rule kept the list out */
+            files: components["schemas"]["ImportRequirementsFile"][];
+            /** @description The rule the list broke, naming the field without repeating a value; absent when the files are kept. */
+            problem?: string;
+        };
+        ImportRequirementsFile: {
+            name: string;
+            /**
+             * Format: int64
+             * @description Bytes of its text
+             */
+            size: number;
         };
         Attempt: {
             n: number;
@@ -961,6 +997,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Import"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadImportRequirement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                importId: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The kept file */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain; charset=utf-8": string;
                 };
             };
             default: components["responses"]["Problem"];

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"os"
 	"path"
 	"regexp"
@@ -208,7 +209,46 @@ func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (G
 	if err != nil {
 		return nil, err
 	}
+	// Only this answer, to the import's own user, names the kept files.
+	files, problem, err := h.store.Requirements(imp.User, imp.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) > 0 || problem != "" {
+		kept := &ImportRequirements{Files: make([]ImportRequirementsFile, len(files))}
+		for i, f := range files {
+			kept.Files[i] = ImportRequirementsFile{Name: f.Name, Size: f.Size}
+		}
+		if problem != "" {
+			kept.Problem = &problem
+		}
+		out.Requirements = kept
+	}
 	return GetImport200JSONResponse(out), nil
+}
+
+// DownloadImportRequirement serves one requirements file the import keeps,
+// as a plain text attachment, to the import's user.
+func (h *Handlers) DownloadImportRequirement(ctx context.Context, req DownloadImportRequirementRequestObject) (DownloadImportRequirementResponseObject, error) {
+	// The store checks the id and the name before it joins any path.
+	f, err := h.store.Requirement(userFrom(ctx), req.ImportId, req.Name)
+	if errors.Is(err, imports.ErrNotFound) {
+		return DownloadImportRequirementdefaultApplicationProblemPlusJSONResponse{StatusCode: 404, Body: newProblem(404, "Not found", "no such requirements file")}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": req.Name})
+	return DownloadImportRequirement200TextplainCharsetUtf8Response{
+		Body:          f,
+		ContentLength: info.Size(),
+		Headers:       DownloadImportRequirement200ResponseHeaders{ContentDisposition: &disposition},
+	}, nil
 }
 
 // serviceReason begins the reason of a refusal no check made: the

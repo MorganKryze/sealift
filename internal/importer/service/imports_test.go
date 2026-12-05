@@ -1837,3 +1837,83 @@ func TestAnswerCarriesAgainOnlyForARefusedLatestAttempt(t *testing.T) {
 		})
 	}
 }
+
+// keptRequirementsImport is an import of alice's whose attempt kept the
+// requirements files a manifest signs.
+func keptRequirementsImport(t *testing.T, r *importRig, files []archive.RequirementsFile, problem string) imports.Import {
+	t.Helper()
+	r.seed(archiveKey, manifestKey, buildBundle(t, leftPad))
+	imp, err := r.store.Create("alice",
+		imports.Object{Key: archiveKey, ETag: r.minio.etagOf(archiveKey)},
+		imports.Object{Key: manifestKey, ETag: r.minio.etagOf(manifestKey)},
+		&imports.Object{Key: signatureKey, ETag: r.minio.etagOf(signatureKey)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.store.Begin("alice", imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.KeepRequirements("alice", imp.ID, files, problem); err != nil {
+		t.Fatal(err)
+	}
+	return imp
+}
+
+func requirementsFile(name, text string) archive.RequirementsFile {
+	sum := sha256.Sum256([]byte(text))
+	return archive.RequirementsFile{Name: name, SHA256: hex.EncodeToString(sum[:]), Text: text}
+}
+
+func TestGetImportServesAKeptRequirementsFileAsPlainTextAttachmentToItsUser(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	const text = "requests==2.32.3 \\\n    --hash=sha256:" + "be48f6eb841b1e6c63c35bd23f4ab6ea60be5ec7801307b3b187af93f4cd4046" + "\n<script>alert(1)</script>\n"
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", text), requirementsFile("constraints.txt", "certifi==2024.8.30\n")}, "")
+
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Requirements == nil || got.Requirements.Problem != nil || len(got.Requirements.Files) != 2 ||
+		got.Requirements.Files[0].Name != "constraints.txt" || got.Requirements.Files[1].Name != "requirements.txt" || got.Requirements.Files[1].Size != int64(len(text)) {
+		t.Fatalf("requirements = %+v, want both files by name with their sizes", got.Requirements)
+	}
+
+	rec := r.get("/api/imports/"+imp.ID+"/requirements/requirements.txt", "t")
+	if rec.Code != http.StatusOK || rec.Body.String() != text {
+		t.Fatalf("status %d, body %q; want 200 and the kept text", rec.Code, rec.Body)
+	}
+	h := rec.Header()
+	if ct := h.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", ct)
+	}
+	if cd := h.Get("Content-Disposition"); cd != "attachment; filename=requirements.txt" {
+		t.Errorf("Content-Disposition = %q, want an attachment under its name", cd)
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", h.Get("X-Content-Type-Options"))
+	}
+	for _, name := range []string{"missing.txt", "..%2Fimport.json", "requirements.json"} {
+		if rec := r.get("/api/imports/"+imp.ID+"/requirements/"+name, "t"); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", name, rec.Code)
+		}
+	}
+}
+
+func TestGetImportAnswers404ToAnotherUserForAKeptRequirementsFile(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", "requests==2.32.3\n")}, "")
+	rec := r.get("/api/imports/"+imp.ID+"/requirements/requirements.txt", "b")
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "requests") {
+		t.Errorf("bob: status %d, body %q; want 404 without the text", rec.Code, rec.Body)
+	}
+}
+
+func TestGetImportSaysWhyNoRequirementsFileWasKept(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, nil, "requirements[1].sha256 is not the sha256 of its text")
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Requirements == nil || len(got.Requirements.Files) != 0 || got.Requirements.Problem == nil || *got.Requirements.Problem != "requirements[1].sha256 is not the sha256 of its text" {
+		t.Errorf("requirements = %+v, want no file and the rule", got.Requirements)
+	}
+	none := keptRequirementsImport(t, r, nil, "")
+	if got := importOf(t, r.get("/api/imports/"+none.ID, "t"), http.StatusOK); got.Requirements != nil {
+		t.Errorf("an import with no list answered requirements %+v", got.Requirements)
+	}
+}

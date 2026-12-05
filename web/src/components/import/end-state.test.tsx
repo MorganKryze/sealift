@@ -676,3 +676,36 @@ describe("RefusedNext", () => {
     noAction()
   })
 })
+
+describe("EndState, the requirements files the import kept", () => {
+  it("offers each kept file beside the PR comment", async () => {
+    const imp = done()
+    imp.requirements = { files: [{ name: "constraints.txt", size: 19 }, { name: "requirements.txt", size: 2_048 }] }
+    renderEnd(imp)
+    const block = await screen.findByRole("region", { name: "Requirements files" })
+    // Beside the PR comment, after it on the page.
+    const comment = screen.getByText(/^Add this comment/).closest("section") as HTMLElement
+    expect(comment.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const one = within(block).getByRole("link", { name: "Download requirements.txt" })
+    expect(one).toHaveAttribute("href", `/api/imports/${imp.id}/requirements/requirements.txt`)
+    expect(one).toHaveAttribute("download", "requirements.txt")
+    expect(within(block).getByRole("link", { name: "Download constraints.txt" })).toHaveAttribute("href", `/api/imports/${imp.id}/requirements/constraints.txt`)
+    expect(block).toHaveTextContent(/2 files signed in the archive's manifest/)
+    expect(within(block).getByText("requirements.txt").closest("li")).toHaveTextContent(/requirements\.txt\s*2\.0 KB/)
+  })
+
+  it("says why no file was kept without repeating a value", async () => {
+    const imp = done()
+    imp.requirements = { files: [], problem: "requirements[1].sha256 is not the sha256 of its text" }
+    renderEnd(imp)
+    const block = await screen.findByRole("region", { name: "Requirements files" })
+    expect(block).toHaveTextContent("None kept: requirements[1].sha256 is not the sha256 of its text. The packages imported as they would without them.")
+    expect(within(block).queryByRole("link")).toBeNull()
+  })
+
+  it("shows no block when the archive carried no file", async () => {
+    renderEnd(done())
+    await screen.findByText(/^Add this comment/)
+    expect(screen.queryByRole("region", { name: "Requirements files" })).toBeNull()
+  })
+})
