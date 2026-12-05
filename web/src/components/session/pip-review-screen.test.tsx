@@ -941,6 +941,37 @@ describe("a review on the proposed versions", () => {
     expect(header.className).toMatch(/min-w-/)
   })
 
+  it("lists ten packages pulled in, then Show all", () => {
+    const more = Array.from({ length: 11 }, (_, i) => pkg(`pulled-${String(i).padStart(2, "0")}`, "1.0.0", { files: [], via: ["django"] }))
+    renderReview({ ...proposal, proposed: { packages: [...proposedSet, ...more] } })
+    fireEvent.click(screen.getByRole("button", { name: /^12 packages pulled in/ }))
+    const rows = () => within(screen.getByRole("table", { name: "Packages pulled in" })).getAllByRole("row").slice(1)
+    expect(rows()).toHaveLength(10)
+    fireEvent.click(screen.getByRole("button", { name: "Show all 12 packages" }))
+    expect(rows()).toHaveLength(12)
+    expect(screen.queryByRole("button", { name: "Show all 12 packages" })).toBeNull()
+  })
+
+  it("sends no check while the set with your choices resolves", async () => {
+    vi.mocked(getSelection).mockResolvedValue(kept("running"))
+    renderReview(choosing, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    await waitFor(() => expect(getSelection).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(screen.getByText("Checking the set with your choices")).toBeDefined()
+    expect(vi.mocked(checkReview).mock.calls.map((call) => call[2].selection?.jinja2)).not.toContainEqual(["3.1.5"])
+  })
+
+  it("asks no reason the check names for a package the set no longer ships", async () => {
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, needs: [{ kind: "cve-without-fix", dependencies: ["markupsafe"], version: "1.1.1", covered: false }] }))
+    renderReview(proposal, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(screen.getByRole("region", { name: "Reasons" })).queryByText("markupsafe")).toBeNull()
+    expect(screen.queryByText(/markupsafe/)).toBeNull()
+  })
+
   it("shows each group's count with 0", () => {
     renderReview(proposal)
     expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()
