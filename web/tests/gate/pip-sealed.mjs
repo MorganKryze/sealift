@@ -188,9 +188,82 @@ const REVIEW = {
   left: [],
   unchanged: 242,
 }
+// The rewritten requirements files as the export records them in requirements.json: each changed file with
+// its moved pins in line order, each pin's physical lines as read and as written. Hashes are invented.
+const HEX = (seed) => Array.from({ length: 64 }, (_, i) => "0123456789abcdef"[(seed * 7 + i * 11) % 16]).join("")
+function moved(name, line, from, to, { hashes, major = false, files = 2 } = {}) {
+  const lines = (version, seed) => (hashes ? [`${name}==${version} \\`, ...Array.from({ length: files }, (_, i) => `    --hash=sha256:${HEX(seed + i)}${i < files - 1 ? " \\" : ""}`)] : [`${name}==${version}`])
+  const after = hashes === "dropped" ? [`${name}==${to}`] : lines(to, line * 3 + 1)
+  return { name, line, from, to, ...(major ? { major } : {}), ...(hashes ? { hashes } : {}), before: lines(from, line), after }
+}
+const changed = (name, pins) => ({ name, sha256: HEX(name.length), pins })
+const requirementsInfo = (files, more = {}) => ({ files, unchanged: 0, inArchive: true, readAt: CREATED, ...more })
+
+// Frame 05's files: every hashed pin rewritten from the index's listing.
+const REWRITTEN = requirementsInfo([
+  changed("requirements.txt", [
+    moved("Django", 7, "4.2.11", "4.2.16", { hashes: "rewritten" }),
+    moved("gunicorn", 16, "22.0.0", "23.0.0", { hashes: "rewritten", major: true }),
+    moved("Jinja2", 25, "3.1.2", "3.1.6", { hashes: "rewritten" }),
+    moved("requests", 40, "2.25.0", "2.32.3", { hashes: "rewritten", files: 4 }),
+  ]),
+  changed("requirements-dev.txt", [moved("pytest", 3, "8.3.3", "8.3.4")]),
+  changed("constraints.txt", [moved("urllib3", 2, "2.2.1", "2.2.3"), moved("certifi", 5, "2024.2.2", "2024.8.30")]),
+])
+// The index listed no sha256 for two new versions, and one release kept a file without one.
+const DROPPED = requirementsInfo(
+  [
+    changed("requirements.txt", [
+      moved("Django", 7, "4.2.11", "4.2.16", { hashes: "rewritten" }),
+      moved("orjson", 12, "3.9.10", "3.9.15", { hashes: "dropped" }),
+      moved("certifi", 18, "2024.2.2", "2024.8.30", { hashes: "partial" }),
+    ]),
+    changed("requirements-ml.txt", [moved("numpy", 4, "1.26.4", "2.1.3", { hashes: "dropped", major: true })]),
+  ],
+  { unchanged: 1 },
+)
+// The worst case: 12 files, 148 pins changed in 9, 64 in requirements.txt, the longest names and versions.
+function worstRequirements() {
+  const pins = (file, n, from) =>
+    Array.from({ length: n }, (_, i) => moved(`${file.replace(/\.txt$/, "")}-lib-${String(i).padStart(2, "0")}`, from + i * 3, `1.${i}.0`, i % 5 === 0 ? `2.${i}.0` : `1.${i}.1`, { major: i % 5 === 0 }))
+  return requirementsInfo(
+    [
+      changed("requirements.txt", [
+        moved("aiohttp", 6, "3.8.6", "3.10.11"),
+        moved("apache-airflow-providers-cncf-kubernetes", 11, "7.14.0", "8.4.2", { major: true }),
+        moved("Charset_Normalizer", 16, "3.3.0", "3.4.0"),
+        moved("cryptography", 21, "41.0.7", "43.0.3", { major: true }),
+        moved("Django", 26, "3.2.18", "3.2.25"),
+        moved("fsspec", 31, "2023.6.0", "2024.10.0.post1", { major: true }),
+        moved("opencv-python-headless", 36, "3.4.18.65", "4.10.0.84", { major: true, hashes: "rewritten", files: 6 }),
+        moved(LONG_PACKAGE, 41, "1.4.0", "1.4.2"),
+        ...pins("requirements.txt", 56, 46),
+      ]),
+      changed("requirements-claims-risk-scoring-batch-eu.txt", pins("claims", 22, 2)),
+      changed("constraints.txt", pins("constraints", 18, 2)),
+      changed("requirements-airflow.txt", pins("airflow", 12, 2)),
+      changed("requirements-ml.txt", pins("ml", 9, 2)),
+      changed("requirements-dev.txt", pins("dev", 8, 2)),
+      changed("requirements-notebooks.txt", pins("notebooks", 6, 2)),
+      changed("requirements-docs.txt", pins("docs", 5, 2)),
+      changed("requirements-test.txt", pins("test", 4, 2)),
+    ],
+    { unchanged: 3 },
+  )
+}
+
 // A null review is a manifest.json with none, as 0.7.0 wrote it.
-const sealed = ({ made = billing(), size = 195_454_566, review = REVIEW, name } = {}) => async (page) => {
-  await answer(page, projectWith(made, [exported("done", FILES)], name))
+// With no requirements record, Sealed asks the zip's route: a 404 says nothing was rewritten, unread answers the
+// 500 an index that does not read gets.
+const sealed = ({ made = billing(), size = 195_454_566, review = REVIEW, name, requirements, unread = false } = {}) => async (page) => {
+  await answer(page, projectWith(made, [{ ...exported("done", FILES), ...(requirements ? { requirements } : {}) }], name))
+  await page.route(
+    (url) => url.pathname === `/api/projects/${ID}/exports/${EXPORT}/requirements.zip`,
+    (route) =>
+      unread
+        ? route.fulfill({ status: 500, contentType: "application/problem+json", body: JSON.stringify({ title: "Internal Server Error", status: 500, detail: `store: read requirements.json for ${EXPORT}: unexpected end of JSON input` }) })
+        : route.fulfill({ status: 404, contentType: "application/problem+json", body: JSON.stringify({ title: "Not Found", status: 404 }) }),
+  )
   await page.route(
     (url) => url.pathname.startsWith(`/api/projects/${ID}/exports/${EXPORT}/files/`),
     async (route) => {
@@ -219,4 +292,18 @@ export const states = [
   { path: PATH, name: "sealed after Download all", before: sealed(), open: { role: "button", name: "Download all", opens: { role: "link", name: "Done" } } },
   { path: PATH, name: "sealed, the worst case", before: sealed({ made: worst(), size: 2_480_343_613, name: LONG_NAME }), ready: "2.3 GB" },
   { path: PATH, name: "a sealed pip crossing 0.7.0 wrote", before: sealed({ made: legacy(billing()), review: null }), ready: "Sealed" },
+  { path: PATH, name: "sealed, requirements files unchanged", before: sealed(), ready: "3 requirements files unchanged" },
+  { path: PATH, name: "sealed, requirements files that did not read", before: sealed({ unread: true }), ready: "unexpected end of JSON input" },
+  { path: PATH, name: "sealed with the rewritten requirements files", before: sealed({ requirements: REWRITTEN }), ready: "Update your requirements files" },
+  { path: PATH, name: "sealed, a pin's hashes rewritten", before: sealed({ requirements: REWRITTEN }), click: [button("Line 7 as written")], ready: /--hash=sha256:[0-9a-f]{64} \\$/ },
+  { path: PATH, name: "sealed, a pin's hashes dropped", before: sealed({ requirements: DROPPED }), ready: "Update your requirements files" },
+  { path: PATH, name: "sealed, requirements files past the archive's bound", before: sealed({ requirements: { ...REWRITTEN, inArchive: false } }), ready: "Update your requirements files" },
+  {
+    path: PATH,
+    name: "sealed, the requirements worst case",
+    before: sealed({ made: worst(), size: 2_480_343_613, name: LONG_NAME, requirements: worstRequirements() }),
+    click: [button("Line 36 as written")],
+    ready: "Show all 64 changed pins",
+    widths: [390, 640, 1024, 1280],
+  },
 ]

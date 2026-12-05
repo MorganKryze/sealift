@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, Check, LoaderCircle, RotateCcw } from "lucide-react"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 
-import { ApiError, ProblemError } from "@/api/client"
+import { ApiError, ProblemError, send } from "@/api/client"
 import { cancelExport, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
 import { EraseProject, useInstance } from "@/components/ephemeral"
 import { FailureBlock } from "@/components/failure-block"
@@ -12,6 +12,7 @@ import { ProblemNotice } from "@/components/problem-notice"
 import { CrossingFiles } from "@/components/projects/crossing-files"
 import { hostIn, NO_ANSWER } from "@/components/session/analysis-screen"
 import { PipSealRefusal, pipRefusal } from "@/components/session/pip-review-screen"
+import { RequirementsFiles, type RequirementsInfo } from "@/components/session/requirements-files"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { useJobEvents } from "@/hooks/use-job-events"
@@ -292,6 +293,40 @@ function SealProgress({ project, analysis, exportRecord, onChanged, onNavigateSt
   )
 }
 
+// The file a pip add's packages join: the analysis lists it, the developer never wrote it, and no seal rewrites it.
+const ADD_FILE = "sealift-add.txt"
+
+/**
+ * What Sealed says of a pip seal's requirements files: the export's record, or, when the seal moved no pin and
+ * so wrote none, the analysis's files as they stand. A pip export from before rewritten files moved no pin either.
+ * The record is also absent when the export's index did not read, so a missing record asks the zip's route
+ * first: its 404 means nothing was rewritten, any other failure carries the cause to show.
+ */
+function useRequirements(project: Project, analysis: Analysis, exported: Export): { info?: RequirementsInfo; error?: ApiError } {
+  const probe = !exported.requirements && project.ecosystem === "pip" && Boolean(analysis.pipResult)
+  const zip = useQuery({
+    queryKey: ["requirements-zip", project.id, exported.id],
+    queryFn: async () => {
+      try {
+        await send(`/api/projects/${encodeURIComponent(project.id)}/exports/${encodeURIComponent(exported.id)}/requirements.zip`, undefined, (status, problem) => new ApiError(status, problem))
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null
+        throw error
+      }
+      return null
+    },
+    enabled: probe,
+    retry: false,
+    staleTime: Infinity,
+  })
+  if (exported.requirements) return { info: exported.requirements }
+  if (!probe || !analysis.pipResult) return {}
+  if (zip.error instanceof ApiError) return { error: zip.error }
+  if (!zip.isSuccess) return {}
+  const unchanged = analysis.pipResult.files.filter((name) => name !== ADD_FILE).length
+  return { info: { files: [], unchanged, inArchive: true, readAt: analysis.createdAt } }
+}
+
 // Kept beside the selection's keys, per export: a reload of the tab keeps Done open, a new tab starts with it disabled.
 const startedKey = (exportId: string) => `sealift:download-started:${exportId}`
 
@@ -331,6 +366,7 @@ function Sealed({ project, analysis, exported }: { project: Project; analysis: A
   const causeId = useId()
   const name = crossingName(project.name, analysis, project.analyses ?? [analysis])
   const idleMinutes = instance.data?.ephemeral ? instance.data.idleMinutes : undefined
+  const requirements = useRequirements(project, analysis, exported)
 
   return (
     <>
@@ -351,6 +387,13 @@ function Sealed({ project, analysis, exported }: { project: Project; analysis: A
       <FilesFrame>
         <CrossingFiles project={project} exported={exported} downloadAllPrimary onDownload={markStarted} />
       </FilesFrame>
+      {/* Done waits for the archive alone: the requirements files' downloads leave it as it is. */}
+      {requirements.info ? <RequirementsFiles projectId={project.id} exportId={exported.id} info={requirements.info} /> : null}
+      {requirements.error ? (
+        <ProblemNotice status={requirements.error.status} problem={requirements.error.problem} className="mt-3">
+          The requirements files this seal rewrote did not read.
+        </ProblemNotice>
+      ) : null}
       <div className="mt-7 flex flex-wrap items-center justify-end gap-3">
         {started ? (
           <Button asChild variant="outline" size="page">
