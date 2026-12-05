@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest"
 
 import type { DependencyResult } from "@/api/projects"
 
-import { exportSelection } from "./exportSelection"
+import type { PinRow } from "@/lib/pipReview"
+
+import { exportSelection, pipSelection } from "./exportSelection"
 
 const dep = (name: string, current: string, best: string): DependencyResult =>
   ({ name, current, best, vector: [0, 0, 0, 0, 0], cves: [], candidates: [] }) as DependencyResult
@@ -16,5 +18,16 @@ describe("exportSelection", () => {
 
   it("applies the user's picks over the proposal, and drops a dependency kept at its current version", () => {
     expect(exportSelection(deps, { axios: ["1.6.0"], lodash: [] })).toEqual({ axios: ["1.6.0"] })
+  })
+})
+
+describe("pipSelection", () => {
+  const row = (name: string, from: string, to: string): PinRow => ({ name, places: [], from, to, fixed: [0, 0, 0, 0, 0], left: [0, 0, 0, 0, 0] })
+
+  it("sends moved pins only", () => {
+    // django moves as proposed, idna stays, jinja2 goes back to its pin, requests is the developer's own pick.
+    const rows = [row("django", "4.2.11", "4.2.16"), row("idna", "3.7", "3.7"), row("jinja2", "3.0.3", "3.1.6"), row("requests", "2.26.0", "2.26.0")]
+    expect(pipSelection(rows, { jinja2: "3.0.3", requests: "2.32.4" })).toEqual({ django: ["4.2.16"], requests: ["2.32.4"] })
+    expect(pipSelection(rows, {})).toEqual({ django: ["4.2.16"], jinja2: ["3.1.6"] })
   })
 })

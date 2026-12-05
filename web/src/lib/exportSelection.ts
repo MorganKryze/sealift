@@ -1,4 +1,5 @@
 import type { DependencyResult } from "@/api/projects"
+import type { PinRow } from "@/lib/pipReview"
 
 /**
  * The selection an export sends: sealift's proposal for every dependency,
@@ -15,6 +16,20 @@ export function exportSelection(dependencies: DependencyResult[], stored: Record
     if (picked !== dependency.current) {
       selection[dependency.name] = [picked]
     }
+  }
+  return selection
+}
+
+/**
+ * The selection a pip export sends: each pin the chosen version moves off the version its file pins, at
+ * the developer's pick or else the row's. A pin that stays is not named, so an untouched proposal maps to
+ * the proposed set and a selection that moves nothing to the pins as written.
+ */
+export function pipSelection(rows: PinRow[], chosen: Record<string, string>): Record<string, string[]> {
+  const selection: Record<string, string[]> = {}
+  for (const row of rows) {
+    const version = chosen[row.name] ?? row.to
+    if (version !== row.from) selection[row.name] = [version]
   }
   return selection
 }
