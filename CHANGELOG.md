@@ -6,6 +6,16 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A pip analysis proposes a version per pin, and its export ships the set a selection names: the pins as written for an empty selection, the proposed set, or a set the Review resolved for other choices, through the new `selections` routes. `review-check` answers `set-not-resolved` until that set is resolved. [API](docs/dev/api.md#chosen-pip-sets) describes it.
+- A pip CVE whose fix publishes no wheel for the target asks the reason a CVE with no fix asks, and the signed review lists it with its fixing version.
+
+### Changed
+
+- A pip package pulled in by the resolution no longer asks a major-jump reason. Its move is signed with the updates.
+- A pip pin's major jump counts from the version the previous crossing held, else from the version its file pins.
+
 ## [0.11.0] - 2026-12-03
 
 ### Added
