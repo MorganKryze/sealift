@@ -55,10 +55,14 @@ const (
 // PipSelectionSet is a resolved chosen set, as pip-set.json keeps it: its
 // packages, and the signals and OSV entries of the packages it holds.
 type PipSelectionSet struct {
-	Packages       []PipPackage    `json:"packages"` // sorted by name
-	Signals        []Signalled     `json:"signals,omitempty"`
-	Malicious      []Malicious     `json:"malicious,omitempty"`
+	Packages  []PipPackage `json:"packages"` // sorted by name
+	Signals   []Signalled  `json:"signals,omitempty"`
+	Malicious []Malicious  `json:"malicious,omitempty"`
+	// SignalsChecked is the analysis's read, which the signals of the
+	// packages it held come from. ChosenChecked is the read of the
+	// packages only this set holds; absent when it holds none.
 	SignalsChecked *SignalsChecked `json:"signalsChecked,omitempty"`
+	ChosenChecked  *SignalsChecked `json:"chosenChecked,omitempty"`
 }
 
 // SelectionKey is the lowercase hex sha256 of a checked selection's
@@ -402,7 +406,7 @@ func (r *pipRun) chosenSignals(res PipResult, pkgs []PipPackage) (PipSelectionSe
 	slices.SortFunc(out.Malicious, func(a, b Malicious) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Version, b.Version), strings.Compare(a.ID, b.ID))
 	})
-	out.SignalsChecked = r.result.SignalsChecked
+	out.ChosenChecked = r.result.SignalsChecked
 	return out, nil
 }
 

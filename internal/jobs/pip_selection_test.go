@@ -355,6 +355,7 @@ func TestResolveSelectionMakesNoRecordForTheProposalOrThePinsAsWritten(t *testin
 func TestResolveSelectionReadsTheSignalsOfAPackageOnlyTheChosenSetHolds(t *testing.T) {
 	f := newSelectionFixture(t)
 	f.asked = nil
+	f.svc.now = func() time.Time { return signalsNow }
 	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
 	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil || set == nil {
@@ -366,8 +367,8 @@ func TestResolveSelectionReadsTheSignalsOfAPackageOnlyTheChosenSetHolds(t *testi
 	if slices.ContainsFunc(f.asked, func(s string) bool { return strings.Contains(s, "attrs") }) {
 		t.Errorf("OSV was asked %v, want nothing of attrs, which the analysis read", f.asked)
 	}
-	if set.SignalsChecked == nil {
-		t.Errorf("the kept set records no signals read")
+	if c := set.ChosenChecked; c == nil || c.Day != signalsNow.Format(time.DateOnly) || c.Registry != hostOf(f.a.Index.Index) {
+		t.Errorf("chosen read = %+v, want the resolve's read of zipp 3.19.2 against the analysis's index", c)
 	}
 }
 
@@ -421,7 +422,7 @@ func (f *selectionFixture) withAnalysisReads(t *testing.T) PipResult {
 
 func TestResolveSelectionCarriesTheAnalysissReadsForThePackagesItHeld(t *testing.T) {
 	f := newSelectionFixture(t)
-	f.withAnalysisReads(t)
+	res := f.withAnalysisReads(t)
 	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
 	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, got.Key)
 	if err != nil || set == nil {
@@ -441,6 +442,17 @@ func TestResolveSelectionCarriesTheAnalysissReadsForThePackagesItHeld(t *testing
 	if slices.ContainsFunc(set.Signals, func(s Signalled) bool { return s.Name == "zipp" && s.Version == "3.19.0" }) ||
 		slices.ContainsFunc(set.Malicious, func(m Malicious) bool { return m.Version == "3.19.0" }) {
 		t.Errorf("signals %+v, OSV entries %+v; want nothing of zipp 3.19.0, which the set does not hold", set.Signals, set.Malicious)
+	}
+	if c := set.SignalsChecked; c == nil || c.Day != res.SignalsChecked.Day || c.Registry != res.SignalsChecked.Registry || c.Count != res.SignalsChecked.Count {
+		t.Errorf("signals checked = %+v, want the analysis's read %+v for the signals it carries", c, res.SignalsChecked)
+	}
+	if set.ChosenChecked == nil {
+		t.Errorf("the kept set records no read of zipp 3.19.2, which only it holds")
+	}
+	kept := f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.0"})
+	if _, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, kept.Key); err != nil || set == nil ||
+		set.SignalsChecked == nil || set.SignalsChecked.Day != res.SignalsChecked.Day || set.ChosenChecked != nil {
+		t.Errorf("a set of packages the analysis read: %+v, %v; want the analysis's read and no other", set, err)
 	}
 }
 
