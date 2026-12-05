@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -289,19 +290,33 @@ func TestExportsKeepAnExportWhoseRequirementsIndexDoesNotRead(t *testing.T) {
 }
 
 func TestWriteRequirementsInfoLeavesThePinsLinesOutPastTheReadBound(t *testing.T) {
-	long := strings.Repeat("<", 1<<20)
-	pin := RequirementsPin{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{"attrs==23.1.0 # " + long}, After: []string{"attrs==23.1.1 # " + long}}
+	// JSON spells "<" in six bytes, so a pin whose two lines hold n of
+	// them takes about 12n bytes: 12, 19.5 and 48 MiB below.
 	for _, tc := range []struct {
 		name  string
 		files int
+		line  int
 		lines bool
-	}{{"under the bound", 1, true}, {"past the bound", 4, false}} {
+	}{
+		{"under the bound", 1, 1 << 20, true},
+		{"a few MiB past the bound", 2, 832 << 10, false},
+		{"far past the bound", 4, 1 << 20, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openTestStore(t)
 			writeExportDir(t, s, "20260917T101502Z", map[string]string{"manifest.json": `{"analysisId":"20260916T090000Z"}`})
+			long := strings.Repeat("<", tc.line)
+			pin := RequirementsPin{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{"attrs==23.1.0 # " + long}, After: []string{"attrs==23.1.1 # " + long}}
 			info := RequirementsInfo{Unchanged: 1, InArchive: true, ReadAt: time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)}
 			for i := range tc.files {
 				info.Files = append(info.Files, RequirementsChange{Name: fmt.Sprintf("req%d.txt", i), SHA256: strings.Repeat("ab", 32), Pins: []RequirementsPin{pin}})
+			}
+			full, err := json.MarshalIndent(info, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(full) > requirementsInfoLimit == tc.lines {
+				t.Fatalf("the case marshals to %d bytes, on the wrong side of the %d the store reads back", len(full), requirementsInfoLimit)
 			}
 			dir := filepath.Join(s.Root(), "projects", "proj-1", "exports", "20260917T101502Z")
 			if err := s.WriteRequirementsInfo(dir, info); err != nil {
