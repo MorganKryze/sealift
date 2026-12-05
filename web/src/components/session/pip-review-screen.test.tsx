@@ -819,6 +819,15 @@ describe("a review on the proposed versions", () => {
     expect(order()).toEqual(before)
   })
 
+  it("keeps what fixes the rest of a picked pin on one line", () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    fireEvent.click(within(versions).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    const fixed = within(jinja2).getByText("3.1.6").parentElement as HTMLElement
+    expect(fixed.className).toMatch(/\bwhitespace-nowrap\b/)
+  })
+
   it("keeps the pin as written when the pinned version is chosen", async () => {
     renderReview(choosing)
     fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.0\.3\b/ }))

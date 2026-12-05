@@ -1236,7 +1236,7 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, 
               {shownRows.map((row) => {
                 const explain = severityAt === row.name ? <Term id="severity" /> : null
                 const fixedIn = row.fixedIn ? (
-                  <span className="mt-0.5 block text-xs text-muted [overflow-wrap:anywhere]">
+                  <span className="mt-0.5 block text-xs text-muted whitespace-nowrap">
                     fixed in <strong className={cn(mono, "font-semibold text-ink")}>{row.fixedIn}</strong>
                   </span>
                 ) : null
