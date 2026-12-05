@@ -1278,3 +1278,22 @@ func TestAttemptKeepsTheManifestsSHA256OnAnArchiveThatPassed(t *testing.T) {
 		}
 	})
 }
+
+func TestAttemptImportsAPipArchiveWhoseReviewSignsAChosenSetsRead(t *testing.T) {
+	review := crossingReviewDoc()
+	review["signalsChecked"] = map[string]any{"day": "2026-12-03", "registry": "pypi.org", "osv": "api.osv.dev"}
+	review["chosenChecked"] = map[string]any{"day": "2026-12-04", "registry": "pypi.org", "osv": "osv.example:8443"}
+	p := newPipFixture(t)
+	addReview(t, p.files.Manifest, review)
+	var calls *[]signedCall
+	rep, _ := p.attempt(t, archive.Pip, func(a *Attempt) { calls, _ = recordSigned(a) })
+	if rep.Outcome != OutcomeComplete {
+		t.Fatalf("outcome %q (%s)", rep.Outcome, rep.Reason)
+	}
+	if len(*calls) != 1 || (*calls)[0].review == nil {
+		t.Fatalf("Signed got %+v, want one call with the review", *calls)
+	}
+	if c := (*calls)[0].review.ChosenChecked; c == nil || c.Day != "2026-12-04" || c.OSV != "osv.example:8443" {
+		t.Errorf("chosenChecked = %+v, want the set's own read", c)
+	}
+}
