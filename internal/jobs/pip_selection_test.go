@@ -553,3 +553,106 @@ func TestResolveSelectionResolvesAgainASetTheSweepMarkedInterrupted(t *testing.T
 		t.Errorf("uv resolved the chosen set %d times, want twice", n)
 	}
 }
+
+func TestResolveSelectionResolvesAgainASetThatFailedOnAnotherCauseThanAConflict(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.setErrOf(func(in runner.CompileInput) error {
+		if _, _, alone := aloneOf(in); !alone {
+			return errors.New("Failed to fetch: `https://pypi.org/simple/zipp/`: connection reset by peer")
+		}
+		return nil
+	})
+	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	if first.State != store.SelectionFailed || first.Conflict || !strings.Contains(first.Cause, "connection reset") {
+		t.Fatalf("record = %+v, want failed on the index's cause, no conflict", first)
+	}
+	f.setErrOf(nil)
+	if got := f.resolve(t, map[string]string{"zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
+		t.Errorf("asked again: %+v, want the set resolved under its key", got)
+	}
+}
+
+func TestResolveSelectionKeepsAConflictFailedWithItsCause(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.setErrOf(func(in runner.CompileInput) error {
+		if _, _, alone := aloneOf(in); !alone {
+			return errors.New("No solution found when resolving dependencies:\n  Because zipp==3.19.2 depends on attrs>=24 and you require attrs==23.1.0, we can conclude that your requirements are unsatisfiable")
+		}
+		return nil
+	})
+	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	if first.State != store.SelectionFailed || !first.Conflict {
+		t.Fatalf("record = %+v, want failed on a conflict", first)
+	}
+	got, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	if err != nil || !kept || got.State != store.SelectionFailed || !strings.Contains(got.Cause, "you require attrs==23.1.0") {
+		t.Errorf("asked again: %+v, kept %t, err %v; want the kept conflict with uv's cause", got, kept, err)
+	}
+	if n := len(chosenCalls(f.uv, "zipp==3.19.2")); n != 1 {
+		t.Errorf("uv resolved the conflicting set %d times, want once", n)
+	}
+}
+
+func TestResolveSelectionAnswersASetStillResolvingAsNotKept(t *testing.T) {
+	f := newSelectionFixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.setErrOf(func(in runner.CompileInput) error {
+		if _, _, alone := aloneOf(in); !alone {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return nil
+	})
+	sel := map[string]string{"zipp": "3.19.2"}
+	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, sel); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	got, kept, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, sel)
+	if err != nil || kept || got.State != store.SelectionRunning {
+		t.Errorf("asked while it resolves: %+v, kept %t, err %v; want the running record, not kept", got, kept, err)
+	}
+	close(release)
+	f.wait(t)
+}
+
+func TestResolveSelectionStartsItsTimeLimitWhenTheSetIsQueued(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.svc.selectionLimit = 50 * time.Millisecond
+	f.svc.selectionSlot <- struct{}{}
+	defer func() { <-f.svc.selectionSlot }()
+	got := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	if got.State != store.SelectionFailed || !strings.Contains(got.Cause, "time limit of 50ms") {
+		t.Errorf("record = %+v, want failed on its time limit while it waited for the pool", got)
+	}
+}
+
+func TestResolveSelectionEndsWithTheServiceAndReadsInterrupted(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.svc.selectionSlot <- struct{}{}
+	defer func() { <-f.svc.selectionSlot }()
+	info, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"zipp": "3.19.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.Close()
+	if got := f.wait(t); got.Key != info.Key || got.State != store.SelectionInterrupted {
+		t.Errorf("record = %+v, want interrupted once the service closed", got)
+	}
+}
+
+func TestAdvisoriesOfKeepsTheAdvisoryOfACVEThePreviousVersionNamed(t *testing.T) {
+	all := map[string]Advisory{
+		"CVE-2024-5569": {Title: "zipp loops on a crafted name"},
+		"CVE-2099-0002": {Title: "not held"},
+	}
+	pkgs := []PipPackage{{
+		Name: "zipp", Version: "3.19.1", CVEs: []PipFinding{},
+		Previous: &PipPrevious{Version: "3.19.0", CVEs: []PipFinding{{ID: "CVE-2024-5569", Severity: "LOW", FixedVersions: []string{"3.19.1"}}}},
+	}}
+	got := advisoriesOf(pkgs, all)
+	if len(got) != 1 || got["CVE-2024-5569"].Title != "zipp loops on a crafted name" {
+		t.Errorf("advisoriesOf = %+v, want the advisory of the CVE zipp 3.19.0 named, alone", got)
+	}
+}

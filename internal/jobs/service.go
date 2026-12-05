@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -167,6 +168,9 @@ type Service struct {
 	resolving      map[string]int
 	selectionLimit time.Duration
 	selectionDone  func(store.SelectionInfo)
+	// life ends with Close; every chosen set's resolve derives from it.
+	life context.Context
+	end  context.CancelCauseFunc
 }
 
 // NewService builds a Service and registers it as the queue's finalize
@@ -189,6 +193,7 @@ func NewService(st *store.Store, q *Queue, tm *tools.Manager, pnpm runner.Pnpm, 
 		selectionSlot: make(chan struct{}, 1),
 		resolving:     map[string]int{},
 	}
+	s.life, s.end = context.WithCancelCause(context.Background())
 	q.SetFinalizer(s.finalize)
 	return s
 }

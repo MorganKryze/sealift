@@ -208,6 +208,7 @@ func run(addr, root string, log *slog.Logger) error {
 	// Shutdown see that connection go idle quickly, instead of blocking
 	// until its own timeout expires.
 	queue.Close()
+	service.Close()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdown); err != nil {

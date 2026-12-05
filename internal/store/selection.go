@@ -32,8 +32,11 @@ type SelectionInfo struct {
 	State     SelectionState    `json:"state"`
 	Cause     string            `json:"cause,omitempty"`
 	Pins      []string          `json:"pins,omitempty"` // the pins uv's cause names
-	Started   time.Time         `json:"started"`
-	Ended     *time.Time        `json:"ended,omitempty"`
+	// Conflict is set on a failed set whose pins uv cannot install
+	// together; absent for a failure another try may pass.
+	Conflict bool       `json:"conflict,omitempty"`
+	Started  time.Time  `json:"started"`
+	Ended    *time.Time `json:"ended,omitempty"`
 }
 
 const (

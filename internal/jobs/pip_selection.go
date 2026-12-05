@@ -30,6 +30,13 @@ var ErrSelectionLimit = errors.New("jobs: this analysis keeps 50 chosen sets; an
 // resolved: running, failed or interrupted.
 var ErrSelectionNotResolved = errors.New("jobs: the chosen set is not resolved")
 
+// errServiceClosed ends the chosen sets resolving or waiting when the
+// service closes.
+var errServiceClosed = errors.New("the server stopped before the chosen set resolved")
+
+// Close stops every chosen set's resolve, running or waiting for the pool.
+func (s *Service) Close() { s.end(errServiceClosed) }
+
 // ErrSelectionRefused is a selection that names something the analysis
 // cannot resolve: Cause names the rule and the item.
 type ErrSelectionRefused struct{ Cause string }
@@ -196,8 +203,8 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	defer s.selections.Unlock()
 	kept, err := s.store.Selection(projectID, analysisID, key)
 	switch {
-	case err == nil && kept.State != store.SelectionInterrupted:
-		return kept, true, nil
+	case err == nil && !resolvesAgain(kept):
+		return kept, kept.State != store.SelectionRunning, nil
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return store.SelectionInfo{}, false, err
 	case err != nil:
@@ -219,8 +226,21 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	s.mu.Lock()
 	s.resolving[projectID]++
 	s.mu.Unlock()
-	go s.runSelection(run)
+	// The limit runs from the queueing, so a set waiting for the pool
+	// reads running for that long at most.
+	limit := cmp.Or(s.selectionLimit, selectionTimeout)
+	ctx, cancel := context.WithTimeoutCause(s.life, limit,
+		fmt.Errorf("the resolve of the chosen set stopped after its time limit of %s", limit))
+	go s.runSelection(ctx, cancel, run)
 	return rec, false, nil
+}
+
+// resolvesAgain is true for a kept set a new ask resolves again: one a
+// stop marked interrupted, or one that failed for a cause other than a
+// conflict (the index, a tool, its time limit), which another try may
+// pass.
+func resolvesAgain(kept store.SelectionInfo) bool {
+	return kept.State == store.SelectionInterrupted || kept.State == store.SelectionFailed && !kept.Conflict
 }
 
 // selectionRun is what one chosen set's resolve reads.
@@ -236,23 +256,24 @@ type selectionRun struct {
 
 // runSelection resolves one chosen set on the service's pool of one and
 // writes its record again, whole, when it ends: the set first, then the
-// record that says it is resolved.
-func (s *Service) runSelection(run selectionRun) {
-	s.selectionSlot <- struct{}{}
-	defer func() { <-s.selectionSlot }()
-	limit := cmp.Or(s.selectionLimit, selectionTimeout)
-	ctx, cancel := context.WithTimeoutCause(context.Background(), limit,
-		fmt.Errorf("the resolve of the chosen set stopped after its time limit of %s", limit))
+// record that says it is resolved. A set the service's close stops reads
+// interrupted, as the startup sweep would mark it.
+func (s *Service) runSelection(ctx context.Context, cancel context.CancelFunc, run selectionRun) {
 	defer cancel()
 	rec := run.rec
-	set, named, err := s.resolveChosen(ctx, run)
+	set, named, err := s.resolveOnPool(ctx, run)
 	if err == nil {
 		err = s.store.WriteSelectionSet(run.project.ID, run.analysis.ID, rec.Key, set)
 	}
 	ended := s.clock()
 	rec.Ended = &ended
 	rec.State = store.SelectionResolved
-	if err != nil {
+	switch {
+	case err == nil:
+	case errors.Is(context.Cause(ctx), errServiceClosed):
+		rec.State, rec.Ended = store.SelectionInterrupted, nil
+	default:
+		rec.Conflict = ctx.Err() == nil && errors.As(err, new(setConflict))
 		if ctx.Err() != nil {
 			err = context.Cause(ctx)
 		}
@@ -272,6 +293,18 @@ func (s *Service) runSelection(run selectionRun) {
 	if s.selectionDone != nil {
 		s.selectionDone(rec)
 	}
+}
+
+// resolveOnPool waits for the pool's one slot, or for ctx to end, then
+// resolves the chosen set.
+func (s *Service) resolveOnPool(ctx context.Context, run selectionRun) (PipSelectionSet, []string, error) {
+	select {
+	case s.selectionSlot <- struct{}{}:
+	case <-ctx.Done():
+		return PipSelectionSet{}, nil, context.Cause(ctx)
+	}
+	defer func() { <-s.selectionSlot }()
+	return s.resolveChosen(ctx, run)
 }
 
 // resolveChosen resolves the chosen set as the analysis resolved its
