@@ -2899,9 +2899,34 @@ func TestPipExportSealsAKeptSetsOwnReadWhereTheImportReadsIt(t *testing.T) {
 	}
 }
 
-func TestPipReviewSignsNoChosenReadWithoutAKeptSet(t *testing.T) {
+func TestPipReviewSignsNoChosenReadUnlessAKeptSetReadPackages(t *testing.T) {
 	f := newSelectionFixture(t)
-	if review := PipReviewOf(f.result, nil); review.ChosenChecked != nil {
-		t.Errorf("chosenChecked = %+v, want none", review.ChosenChecked)
+	analysis := signedCheck(f.result.SignalsChecked)
+	if analysis == nil {
+		t.Fatal("the analysis recorded no signals read: a chosen read copied from it would not show")
+	}
+	if got := f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.0"}); got.State != store.SelectionResolved {
+		t.Fatalf("record = %+v, want the set of packages the analysis read resolved", got)
+	}
+	for _, tc := range []struct {
+		name string
+		sel  map[string][]string
+	}{
+		{"no selection", nil},
+		{"the pins as written", map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.0"}}},
+		{"the proposal", map[string][]string{"attrs": {"23.1.1"}, "zipp": {"3.19.1"}}},
+		{"a kept set of packages the analysis read", map[string][]string{"attrs": {"23.1.1"}, "zipp": {"3.19.0"}}},
+	} {
+		r, err := f.svc.effectivePipResult(f.a.Project, f.analysis, tc.sel)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		review := PipReviewOf(r, nil)
+		if review.ChosenChecked != nil {
+			t.Errorf("%s: chosenChecked = %+v, want none", tc.name, review.ChosenChecked)
+		}
+		if !reflect.DeepEqual(review.SignalsChecked, analysis) {
+			t.Errorf("%s: signalsChecked = %+v, want the analysis's read %+v", tc.name, review.SignalsChecked, analysis)
+		}
 	}
 }
