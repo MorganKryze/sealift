@@ -538,3 +538,18 @@ func TestResolveSelectionHoldsOffAProjectDeleteAndACachePurgeUntilItEnds(t *test
 		t.Errorf("the project's directory after its delete: stat err = %v, want none", err)
 	}
 }
+
+func TestResolveSelectionResolvesAgainASetTheSweepMarkedInterrupted(t *testing.T) {
+	f := newSelectionFixture(t)
+	first := f.resolve(t, map[string]string{"zipp": "3.19.2"})
+	first.State, first.Ended = store.SelectionInterrupted, nil
+	if err := f.st.WriteSelection(f.a.Project.ID, f.analysis, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.resolve(t, map[string]string{"zipp": "3.19.2"}); got.Key != first.Key || got.State != store.SelectionResolved {
+		t.Errorf("resolved again: %+v, want the set resolved under its key", got)
+	}
+	if n := len(chosenCalls(f.uv, "zipp=="+first.Selection["zipp"])); n != 2 {
+		t.Errorf("uv resolved the chosen set %d times, want twice", n)
+	}
+}
