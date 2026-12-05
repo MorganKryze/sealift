@@ -24,7 +24,7 @@ import (
 )
 
 // ErrSelectionLimit refuses a chosen set past the ones an analysis keeps.
-var ErrSelectionLimit = errors.New("jobs: this analysis keeps 50 chosen sets; analyse again to choose more")
+var ErrSelectionLimit = fmt.Errorf("jobs: this analysis keeps %d chosen sets; analyse again to choose more", maxKeptSelections)
 
 // ErrSelectionNotResolved is a kept set whose resolve has not ended
 // resolved: running, failed or interrupted.

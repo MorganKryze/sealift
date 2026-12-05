@@ -336,12 +336,16 @@ func TestResolveSelectionKeepsTheCauseOfASetThatDoesNotResolveAndThePinsItNames(
 
 func TestResolveSelectionRefusesThe51stSetWithItsCause(t *testing.T) {
 	f := newSelectionFixture(t)
-	for i := range maxKeptSelections {
+	for i := range 49 {
 		info := store.SelectionInfo{Key: fmt.Sprintf("%064x", i), Selection: map[string]string{}, State: store.SelectionResolved}
 		if err := f.st.WriteSelection(f.a.Project.ID, f.analysis, info); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.1"}); err != nil {
+		t.Fatalf("the 50th set: err = %v, want it kept", err)
+	}
+	f.wait(t)
 	_, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
 	if !errors.Is(err, ErrSelectionLimit) || !strings.Contains(err.Error(), "this analysis keeps 50 chosen sets; analyse again to choose more") {
 		t.Errorf("err = %v, want the limit with its cause", err)
