@@ -87,6 +87,9 @@ function versionsOf(pin: PipPin, pinned: PipPackage | undefined, now: Date): Pin
   return { options: [current, ...line.map(option).reverse()], ...(jump ? { jump: option(jump) } : {}) }
 }
 
+// The analysis counts a newer version over what it resolves alone, and the pinned one as the package alone.
+const COUNTED = "Current counts the CVEs of the pinned package alone. A newer version counts those of every package it resolves with."
+
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
 const andList = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`)
@@ -1448,7 +1451,7 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, 
                     {opened ? (
                       <tr className="border-b border-rule-2 last:border-b-0">
                         <td colSpan={columns} className="p-0">
-                          <VersionList pin={shown} options={list.options} jump={list.jump} chosen={row.to} onChoose={(version) => onChoose(row.name, version)} onJump={list.jump ? () => onJump(row.name) : undefined} />
+                          <VersionList pin={shown} options={list.options} jump={list.jump} chosen={row.to} onChoose={(version) => onChoose(row.name, version)} onJump={list.jump ? () => onJump(row.name) : undefined} counted={COUNTED} />
                         </td>
                       </tr>
                     ) : null}

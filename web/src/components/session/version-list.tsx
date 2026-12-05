@@ -93,7 +93,7 @@ export function YourChoice() {
  * scaled to the worst count among them; Show all adds the rest of the line, and the jump sits under its own
  * heading with Jump, which a pick in place never takes.
  */
-export function VersionList({ pin, options, jump, chosen, onChoose, onJump }: { pin: string; options: VersionOption[]; jump?: VersionOption; chosen: string; onChoose: (v: string) => void; onJump?: () => void }) {
+export function VersionList({ pin, options, jump, chosen, onChoose, onJump, counted }: { pin: string; options: VersionOption[]; jump?: VersionOption; chosen: string; onChoose: (v: string) => void; onJump?: () => void; counted?: string }) {
   const [all, setAll] = useState(false)
   const name = useId()
   const worst = Math.max(1, ...[...options, ...(jump ? [jump] : [])].map((option) => total(option.counts)))
@@ -138,6 +138,11 @@ export function VersionList({ pin, options, jump, chosen, onChoose, onJump }: { 
           )
         })}
       </div>
+      {counted ? (
+        <p data-counted className="pt-1.5 text-xs text-muted">
+          {counted}
+        </p>
+      ) : null}
       {shown.length < options.length || all ? (
         <div className="border-t border-rule-2 pt-2">
           <Button type="button" variant="outline" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>

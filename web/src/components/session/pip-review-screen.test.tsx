@@ -823,6 +823,13 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
+  it("says what the Current row and the newer versions count", () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    const note = versions.parentElement?.querySelector("[data-counted]") as HTMLElement
+    expect(note.textContent).toBe("Current counts the CVEs of the pinned package alone. A newer version counts those of every package it resolves with.")
+  })
+
   it("keeps a picked pin in its place among the updated ones", () => {
     renderReview(choosing)
     const order = () => screen.getAllByRole("button", { name: /^Versions of / }).map((b) => b.getAttribute("aria-label"))
