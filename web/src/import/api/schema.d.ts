@@ -760,11 +760,38 @@ export interface components {
             moves?: number;
             /** @description How many signals the package carries, on a signal item only. Absent from every record written before sealift kept signals. */
             signals?: number;
+            /** @description Each signal of the package in short, in the signed review's order, on a signal item only. Absent from every record written before sealift kept them: such an item holds its count alone. */
+            facts?: components["schemas"]["CarriedSignal"][];
             /** @description The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals. */
             from?: string;
             /** @description The peer, on a peer item only. Absent from every record written by sealift 0.8.0 or earlier. */
             peer?: components["schemas"]["CarriedPeer"];
             reason: string;
+        };
+        /** @description One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short. */
+        CarriedSignal: {
+            /** @enum {string} */
+            kind: "new-publisher" | "provenance-gone" | "look-alike" | "new-package" | "install-script";
+            seen: string;
+            source: components["schemas"]["SignedSignalSource"];
+            fact: components["schemas"]["CarriedFact"];
+        };
+        /** @description A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script. */
+        CarriedFact: {
+            account?: string;
+            /** @description The account's new role on PyPI */
+            role?: string;
+            /** @description How many other new roles the signal holds on PyPI */
+            others?: number;
+            attested?: boolean;
+            /** @description The repository that built an attested version */
+            repository?: string;
+            /** @description The known name a look-alike resembles */
+            like?: string;
+            /** @description When the package was created, an RFC 3339 instant in UTC */
+            created?: string;
+            /** @description The install script the version adds */
+            script?: string;
         };
         /** @description The peer of a carried peer conflict, its range and the version the project holds */
         CarriedPeer: {

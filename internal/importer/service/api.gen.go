@@ -80,6 +80,33 @@ func (e CarriedItemKind) Valid() bool {
 	}
 }
 
+// Defines values for CarriedSignalKind.
+const (
+	CarriedSignalKindInstallScript  CarriedSignalKind = "install-script"
+	CarriedSignalKindLookAlike      CarriedSignalKind = "look-alike"
+	CarriedSignalKindNewPackage     CarriedSignalKind = "new-package"
+	CarriedSignalKindNewPublisher   CarriedSignalKind = "new-publisher"
+	CarriedSignalKindProvenanceGone CarriedSignalKind = "provenance-gone"
+)
+
+// Valid indicates whether the value is a known member of the CarriedSignalKind enum.
+func (e CarriedSignalKind) Valid() bool {
+	switch e {
+	case CarriedSignalKindInstallScript:
+		return true
+	case CarriedSignalKindLookAlike:
+		return true
+	case CarriedSignalKindNewPackage:
+		return true
+	case CarriedSignalKindNewPublisher:
+		return true
+	case CarriedSignalKindProvenanceGone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CheckState.
 const (
 	CheckStateFailed      CheckState = "failed"
@@ -238,25 +265,25 @@ func (e ReviewState) Valid() bool {
 
 // Defines values for SignedSignalKind.
 const (
-	InstallScript  SignedSignalKind = "install-script"
-	LookAlike      SignedSignalKind = "look-alike"
-	NewPackage     SignedSignalKind = "new-package"
-	NewPublisher   SignedSignalKind = "new-publisher"
-	ProvenanceGone SignedSignalKind = "provenance-gone"
+	SignedSignalKindInstallScript  SignedSignalKind = "install-script"
+	SignedSignalKindLookAlike      SignedSignalKind = "look-alike"
+	SignedSignalKindNewPackage     SignedSignalKind = "new-package"
+	SignedSignalKindNewPublisher   SignedSignalKind = "new-publisher"
+	SignedSignalKindProvenanceGone SignedSignalKind = "provenance-gone"
 )
 
 // Valid indicates whether the value is a known member of the SignedSignalKind enum.
 func (e SignedSignalKind) Valid() bool {
 	switch e {
-	case InstallScript:
+	case SignedSignalKindInstallScript:
 		return true
-	case LookAlike:
+	case SignedSignalKindLookAlike:
 		return true
-	case NewPackage:
+	case SignedSignalKindNewPackage:
 		return true
-	case NewPublisher:
+	case SignedSignalKindNewPublisher:
 		return true
-	case ProvenanceGone:
+	case SignedSignalKindProvenanceGone:
 		return true
 	default:
 		return false
@@ -422,8 +449,35 @@ type AuditRow struct {
 	Review   AuditReview     `json:"review"`
 }
 
+// CarriedFact A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script.
+type CarriedFact struct {
+	Account  *string `json:"account,omitempty"`
+	Attested *bool   `json:"attested,omitempty"`
+
+	// Created When the package was created, an RFC 3339 instant in UTC
+	Created *string `json:"created,omitempty"`
+
+	// Like The known name a look-alike resembles
+	Like *string `json:"like,omitempty"`
+
+	// Others How many other new roles the signal holds on PyPI
+	Others *int `json:"others,omitempty"`
+
+	// Repository The repository that built an attested version
+	Repository *string `json:"repository,omitempty"`
+
+	// Role The account's new role on PyPI
+	Role *string `json:"role,omitempty"`
+
+	// Script The install script the version adds
+	Script *string `json:"script,omitempty"`
+}
+
 // CarriedItem The CVEs of one dependency and version under one reason, a major jump, a yanked release, a peer conflict, a dependency the archive does not carry, a signalled package, or a pin
 type CarriedItem struct {
+	// Facts Each signal of the package in short, in the signed review's order, on a signal item only. Absent from every record written before sealift kept them: such an item holds its count alone.
+	Facts *[]CarriedSignal `json:"facts,omitempty"`
+
 	// From The version the resolve would have taken, on a pin item only. Absent from every record written before sealift kept signals.
 	From *string `json:"from,omitempty"`
 
@@ -456,6 +510,20 @@ type CarriedPeer struct {
 	ProjectVersion string `json:"projectVersion"`
 	Range          string `json:"range"`
 }
+
+// CarriedSignal One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short.
+type CarriedSignal struct {
+	// Fact A signal's fact in short, as signed: each kind sets its own fields, the others are absent. new-publisher sets account, the account that published the version, or on PyPI the first account with a new role, with role and others; provenance-gone sets attested and repository; look-alike sets like; new-package sets created; install-script sets script.
+	Fact CarriedFact       `json:"fact"`
+	Kind CarriedSignalKind `json:"kind"`
+	Seen string            `json:"seen"`
+
+	// Source Where a signal's facts were read, registry, popular or project.
+	Source SignedSignalSource `json:"source"`
+}
+
+// CarriedSignalKind defines model for CarriedSignal.Kind.
+type CarriedSignalKind string
 
 // CheckState passed, failed, not-checked when the attempt did not reach the check, or not-recorded when the record does not say, as one written by sealift 0.4.0 or earlier.
 type CheckState string

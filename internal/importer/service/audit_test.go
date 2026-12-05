@@ -304,8 +304,18 @@ func TestAnswersSignalsNotCheckedForAnImportSealedBeforeSignals(t *testing.T) {
 
 func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
 	r := newReportRig(t)
+	no := false
+	registry := archive.ReviewSource{Kind: "registry", Host: "registry.npmjs.org"}
 	carried := []imports.Carried{
-		{Kind: "signal", Subject: "colord@2.9.4", Signals: 2, Reason: "Attested from the same repository."},
+		{Kind: "signal", Subject: "colord@2.9.4", Signals: 2, Facts: []imports.CarriedSignal{
+			{Kind: "new-publisher", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Account: "colord-release"}},
+			{Kind: "provenance-gone", Seen: "2026-12-01", Source: registry, Fact: imports.CarriedFact{Attested: &no}},
+		}, Reason: "Attested from the same repository."},
+		{Kind: "signal", Subject: "zope.interface@7.2", Signals: 1, Facts: []imports.CarriedSignal{
+			{Kind: "new-publisher", Seen: "2026-12-01", Source: archive.ReviewSource{Kind: "project", Project: "data-pipeline", Crossing: "2026-11-24"},
+				Fact: imports.CarriedFact{Account: "zi-release", Role: "Owner", Others: 1}},
+		}, Reason: "Zope Foundation release manager."},
+		{Kind: "signal", Subject: "axios@1.12.2", Signals: 1, Reason: "Written before the facts were kept."},
 		{Kind: "pin", Subject: "colord@2.9.3", From: "2.9.4", Reason: "Held at the version the earlier account published."},
 	}
 	imp := record(idAt(0), ended(1, importer.OutcomeComplete, endedReport(importer.OutcomeComplete, pkg("a", importer.Published))))
@@ -328,8 +338,17 @@ func TestPassesEachCarriedSignalThroughInsideTheRowsBound(t *testing.T) {
 	r.plantReview(t, big, &archive.Review{})
 
 	a := readAudit(t, r.get(auditPath(auditFrom, auditTo), "b"))
+	npm := SignedSignalSource{Kind: "registry", Host: ptr("registry.npmjs.org")}
 	want := []CarriedItem{
-		{Kind: Signal, Subject: "colord@2.9.4", Signals: ptr(2), Reason: "Attested from the same repository."},
+		{Kind: Signal, Subject: "colord@2.9.4", Signals: ptr(2), Facts: &[]CarriedSignal{
+			{Kind: CarriedSignalKindNewPublisher, Seen: "2026-12-01", Source: npm, Fact: CarriedFact{Account: ptr("colord-release")}},
+			{Kind: CarriedSignalKindProvenanceGone, Seen: "2026-12-01", Source: npm, Fact: CarriedFact{Attested: ptr(false)}},
+		}, Reason: "Attested from the same repository."},
+		{Kind: Signal, Subject: "zope.interface@7.2", Signals: ptr(1), Facts: &[]CarriedSignal{
+			{Kind: CarriedSignalKindNewPublisher, Seen: "2026-12-01", Source: SignedSignalSource{Kind: "project", Project: ptr("data-pipeline"), Crossing: ptr("2026-11-24")},
+				Fact: CarriedFact{Account: ptr("zi-release"), Role: ptr("Owner"), Others: ptr(1)}},
+		}, Reason: "Zope Foundation release manager."},
+		{Kind: Signal, Subject: "axios@1.12.2", Signals: ptr(1), Reason: "Written before the facts were kept."},
 		{Kind: Pin, Subject: "colord@2.9.3", From: ptr("2.9.4"), Reason: "Held at the version the earlier account published."},
 	}
 	if got := rowOf(t, a, idAt(0)).Review.Carried; got == nil || !reflect.DeepEqual(*got, want) {
@@ -372,7 +391,7 @@ func TestKeepsTheContractsVersion1WithTheAuditsNewFieldsOptional(t *testing.T) {
 	if spec.Info.Version != "1" {
 		t.Errorf("version %q, want 1", spec.Info.Version)
 	}
-	for schema, fields := range map[string][]string{"CarriedItem": {"signals", "from"}, "AuditReview": {"signalsChecked"}} {
+	for schema, fields := range map[string][]string{"CarriedItem": {"signals", "facts", "from"}, "AuditReview": {"signalsChecked"}} {
 		s := spec.Components.Schemas[schema]
 		for _, f := range fields {
 			if _, ok := s.Properties[f]; !ok {

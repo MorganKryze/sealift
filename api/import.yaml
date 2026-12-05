@@ -1725,6 +1725,14 @@ components:
           description: >
             How many signals the package carries, on a signal item only.
             Absent from every record written before sealift kept signals.
+        facts:
+          type: array
+          description: >
+            Each signal of the package in short, in the signed review's
+            order, on a signal item only. Absent from every record written
+            before sealift kept them: such an item holds its count alone.
+          items:
+            $ref: "#/components/schemas/CarriedSignal"
         from:
           type: string
           description: >
@@ -1741,6 +1749,56 @@ components:
         - kind
         - subject
         - reason
+    CarriedSignal:
+      type: object
+      description: One signal of a carried signalled package, with the UTC day it was seen, its source and its fact in short.
+      properties:
+        kind:
+          type: string
+          enum: [new-publisher, provenance-gone, look-alike, new-package, install-script]
+        seen:
+          type: string
+        source:
+          $ref: "#/components/schemas/SignedSignalSource"
+        fact:
+          $ref: "#/components/schemas/CarriedFact"
+      required:
+        - kind
+        - seen
+        - source
+        - fact
+    CarriedFact:
+      type: object
+      description: >
+        A signal's fact in short, as signed: each kind sets its own fields,
+        the others are absent. new-publisher sets account, the account that
+        published the version, or on PyPI the first account with a new role,
+        with role and others; provenance-gone sets attested and repository;
+        look-alike sets like; new-package sets created; install-script sets
+        script.
+      properties:
+        account:
+          type: string
+        role:
+          type: string
+          description: The account's new role on PyPI
+        others:
+          type: integer
+          description: How many other new roles the signal holds on PyPI
+        attested:
+          type: boolean
+        repository:
+          type: string
+          description: The repository that built an attested version
+        like:
+          type: string
+          description: The known name a look-alike resembles
+        created:
+          type: string
+          description: When the package was created, an RFC 3339 instant in UTC
+        script:
+          type: string
+          description: The install script the version adds
     CarriedPeer:
       type: object
       description: The peer of a carried peer conflict, its range and the version the project holds
