@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -654,5 +655,23 @@ func TestAdvisoriesOfKeepsTheAdvisoryOfACVEThePreviousVersionNamed(t *testing.T)
 	got := advisoriesOf(pkgs, all)
 	if len(got) != 1 || got["CVE-2024-5569"].Title != "zipp loops on a crafted name" {
 		t.Errorf("advisoriesOf = %+v, want the advisory of the CVE zipp 3.19.0 named, alone", got)
+	}
+}
+
+func TestResolveSelectionComparesWithTheAnalysissCrossingNotALaterExport(t *testing.T) {
+	f := newSelectionFixture(t)
+	later := f.result.PinCut.Add(time.Second).UTC()
+	// The export is sealed after the analysis and before now, where a run
+	// started at the clock would find it.
+	time.Sleep(time.Until(later.Add(10 * time.Millisecond)))
+	exportID, _ := sealedCrossing(t, f.st, f.a.Project.ID, later, store.Done, sealedPkg("zipp", "3.19.2"))
+	run := selectionRun{project: f.a.Project, analysis: store.AnalysisInfo{ID: f.analysis}, result: f.result}
+	r := f.svc.chosenRun(context.Background(), run, t.TempDir())
+	previous, earlier, err := r.readCrossing()
+	if err != nil {
+		t.Fatalf("readCrossing: %v", err)
+	}
+	if previous != nil && previous.ExportID == exportID {
+		t.Errorf("the chosen set compares with export %s, sealed after its analysis; earlier = %v", exportID, earlier)
 	}
 }

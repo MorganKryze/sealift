@@ -319,21 +319,8 @@ func (s *Service) resolveChosen(ctx context.Context, run selectionRun) (PipSelec
 		return PipSelectionSet{}, nil, err
 	}
 	defer os.RemoveAll(dir)
-	start := *res.PinCut
-	project := run.project
-	project.PipTarget = res.Target
-	settings := s.store.Settings()
-	a := &PipAnalysis{
-		Store: s.store, Tools: s.tools, Uv: run.uv, Trivy: s.trivy, Index: run.index, OSV: run.osv,
-		Project: project, Review: s.Review, Dir: dir, ID: run.analysis.ID, now: s.now,
-		Settings: store.Settings{
-			// The messages name the age in days; the cut itself is the
-			// analysis's, as heldCut below.
-			MinReleaseAgeDays:  int(start.Sub(*res.ReleaseCut) / (24 * time.Hour)),
-			ResolveParallelism: settings.ResolveParallelism,
-		},
-	}
-	r := &pipRun{stepLog: stepLog{ctx: ctx, root: s.store.Root(), emit: func(Event) {}}, a: a, createdAt: start, start: start, heldCut: res.ReleaseCut}
+	r := s.chosenRun(ctx, run, dir)
+	project := r.a.Project
 	if err := r.readAnalysisSet(filepath.Join(project.Dir, "analyses", run.analysis.ID), res); err != nil {
 		return PipSelectionSet{}, nil, err
 	}
@@ -360,6 +347,30 @@ func (s *Service) resolveChosen(ctx context.Context, run selectionRun) (PipSelec
 	}
 	out.Advisories = advisoriesOf(pkgs, advisories)
 	return out, nil, nil
+}
+
+// chosenRun is the run that resolves a chosen set in dir: the analysis's
+// index, target and cuts, and its start at the analysis's pin cut, so the
+// set compares with the crossing the analysis compared with, never an
+// export sealed after it.
+func (s *Service) chosenRun(ctx context.Context, run selectionRun, dir string) *pipRun {
+	res := run.result
+	start := *res.PinCut
+	project := run.project
+	project.PipTarget = res.Target
+	settings := s.store.Settings()
+	a := &PipAnalysis{
+		Store: s.store, Tools: s.tools, Uv: run.uv, Trivy: s.trivy, Index: run.index, OSV: run.osv,
+		Project: project, Review: s.Review, Dir: dir, ID: run.analysis.ID, now: s.now,
+		Settings: store.Settings{
+			// The messages name the age in days; the cut itself is the
+			// analysis's, as heldCut below.
+			MinReleaseAgeDays:  int(start.Sub(*res.ReleaseCut) / (24 * time.Hour)),
+			ResolveParallelism: settings.ResolveParallelism,
+		},
+	}
+	r := &pipRun{stepLog: stepLog{ctx: ctx, root: s.store.Root(), emit: func(Event) {}}, a: a, createdAt: start, start: start, heldCut: res.ReleaseCut}
+	return r
 }
 
 // advisoriesOf keeps, of all, the advisory of each CVE pkgs name, at
