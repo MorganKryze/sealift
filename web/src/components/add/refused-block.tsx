@@ -11,6 +11,12 @@ const plural = (n: number, one: string, many: string) => `${COUNT.format(n)} ${n
 
 function Fact({ lookup }: { lookup: Lookup }) {
   const refused = lookup.refused
+  if (refused?.kind === "no-wheel" && refused.files === "other-platforms") {
+    return <p>{`No wheel for Python ${refused.python ?? ""} on ${refused.platform ?? ""}, only wheels for other platforms.`}</p>
+  }
+  if (refused?.kind === "no-wheel" && refused.files === "no-files") {
+    return <p>No file on the index for this release.</p>
+  }
   if (refused?.kind === "no-wheel") {
     return (
       <p className="inline-flex flex-wrap items-center gap-x-1">

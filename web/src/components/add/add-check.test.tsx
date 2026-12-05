@@ -414,10 +414,23 @@ describe("Add, refusals and signals at Check", () => {
     expect(screen.getByRole("button", { name: "Analyse" })).not.toHaveAttribute("aria-disabled")
   })
 
+  it("says a release with wheels only for other platforms has no wheel for the target", async () => {
+    answer = (body) =>
+      body.name === "pywin32"
+        ? { ...found("pywin32", { ecosystem: "pip", version: "312" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11.2", platform: "linux x86_64", files: "other-platforms" } }
+        : found(body.name, { ecosystem: "pip", version: body.version ?? "1.0", ...checked, signals: [] })
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    type("pywin32")
+    const refused = await screen.findByRole("region", { name: /^Refused/ })
+    expect(refused).toHaveTextContent("No wheel for Python 3.11.2 on linux x86_64, only wheels for other platforms.")
+    expect(refused).not.toHaveTextContent("source distribution")
+  })
+
   it("offers Use the binary package as the primary", async () => {
     answer = (body) =>
       body.name === "psycopg2"
-        ? { ...found("psycopg2", { ecosystem: "pip", version: "2.9.10" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11", platform: "linux x86_64", alternative: "psycopg2-binary" } }
+        ? { ...found("psycopg2", { ecosystem: "pip", version: "2.9.10" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11", platform: "linux x86_64", alternative: "psycopg2-binary", files: "source-only" } }
         : found(body.name, { ecosystem: "pip", version: body.version ?? "2.9.10", ...checked, signals: [] })
     withClient(<AddCheck />)
     fireEvent.click(screen.getByRole("button", { name: "pip" }))
