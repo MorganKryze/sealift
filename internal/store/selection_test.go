@@ -215,3 +215,24 @@ func TestDeleteAnalysisRemovesTheSetsOfAnAnalysisAlreadyGone(t *testing.T) {
 		t.Errorf("the gone analysis's sets: stat err = %v, want them removed", err)
 	}
 }
+
+// The projects root alone follows a link that stays in its own directory,
+// so the set's path refuses that one as well.
+func TestWriteSelectionRefusesALinkThatStaysInItsProject(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	project := filepath.Join(s.Root(), "projects", "proj-1")
+	if err := os.Mkdir(filepath.Join(project, "notes"), dirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("notes", filepath.Join(project, "selections")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: selectionKey('d'), State: SelectionRunning}); err == nil {
+		t.Error("WriteSelection through selections -> notes succeeded, want a refusal")
+	}
+	if entries, err := os.ReadDir(filepath.Join(project, "notes")); err != nil || len(entries) != 0 {
+		t.Errorf("notes/ holds %v (err %v), want it empty", entries, err)
+	}
+}
