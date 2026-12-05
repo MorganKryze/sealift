@@ -171,8 +171,8 @@ A package OSV lists as malicious, under a `MAL-` id, never crosses: the check re
 
 | Package | Choices |
 | --- | --- |
-| A direct dependency of an update | **Carry <version>** with a reason, or **Keep <version>**, which holds the version the project already has, as Leave out does, and asks no reason |
-| A hidden dependency of an update | **Carry <version>** with a reason, or **Pin <version>** with a reason |
+| A direct dependency of an update | **Carry** and the signalled version, such as **Carry 2.9.4**, with a reason, or **Keep** and the version the project already has, such as **Keep 2.9.3**, which holds that version as Leave out does and asks no reason |
+| A hidden dependency of an update | **Carry** and the signalled version with a reason, or **Pin** and the offered version, such as **Pin 2.1.3**, with a reason |
 | A package an add brings | **Carry** with a reason, or **Back to Check**, where the package that brings it can go |
 | A pip package | **Carry** with a reason |
 
