@@ -3153,3 +3153,27 @@ func TestPipExportRequirementsIndexSaysWhenTheIndexWasReadAndWhichMoveJumps(t *t
 		}
 	}
 }
+
+func TestPipExportRewritesAKeptSetsFilesAtTheVersionsItShips(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"})
+	e, err := f.chosenExport(t, map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, info := sealedRequirements(t, e)
+	const text = "attrs==23.1.0\nzipp==3.19.2\n"
+	if len(m.Requirements) != 1 || m.Requirements[0].Text != text {
+		t.Errorf("signed requirements = %+v, want %q", m.Requirements, text)
+	}
+	shipped := map[string]string{}
+	for _, p := range e.Analysis.Result.Packages {
+		shipped[p.Name] = p.Version
+	}
+	if len(info.Files) != 1 || len(info.Files[0].Pins) != 1 {
+		t.Fatalf("requirements.json = %+v, want zipp alone moved", info)
+	}
+	if p := info.Files[0].Pins[0]; p.Name != "zipp" || p.To != shipped["zipp"] || p.To != "3.19.2" {
+		t.Errorf("zipp's change = %+v, want 3.19.2 as the kept set ships %s", p, shipped["zipp"])
+	}
+}
