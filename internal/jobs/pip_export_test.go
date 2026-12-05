@@ -2697,3 +2697,42 @@ func TestCheckExportAnswersSetNotResolvedWhileTheChosenSetResolves(t *testing.T)
 		t.Errorf("refusals = %v, want the set named as resolving", check.Refusals)
 	}
 }
+
+// rewriteSet rewrites the kept set of key as edit leaves it.
+func (f *selectionFixture) rewriteSet(t *testing.T, key string, edit func(*PipSelectionSet)) {
+	t.Helper()
+	_, set, err := f.svc.Selection(f.a.Project.ID, f.analysis, key)
+	if err != nil || set == nil {
+		t.Fatalf("Selection: %v, %v", set, err)
+	}
+	edit(set)
+	if err := f.st.WriteSelectionSet(f.a.Project.ID, f.analysis, key, set); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckExportRefusesAChosenSetWhoseOwnReadDroppedSignals(t *testing.T) {
+	f := newSelectionFixture(t)
+	if c := f.result.SignalsChecked; c != nil && c.Count > 0 {
+		t.Fatalf("the analysis dropped %d signalled packages, want none", c.Count)
+	}
+	key := f.resolve(t, map[string]string{"zipp": "3.19.2"}).Key
+	f.rewriteSet(t, key, func(set *PipSelectionSet) {
+		if set.ChosenChecked == nil {
+			t.Fatal("the kept set records no read of zipp 3.19.2, which only it holds")
+		}
+		set.ChosenChecked.Count = 7
+	})
+	req := ExportRequest{Selection: map[string][]string{"zipp": {"3.19.2"}}}
+	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := func(s string) bool { return strings.Contains(s, "no reason can cover the rest") }
+	if check.Ready() || !slices.ContainsFunc(check.Refusals, dropped) {
+		t.Errorf("check = %+v, want the 7 signalled packages the set's own read dropped refused", check)
+	}
+	if _, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, req); err == nil || !dropped(err.Error()) {
+		t.Errorf("QueueExport err = %v, want the dropped signals refused", err)
+	}
+}

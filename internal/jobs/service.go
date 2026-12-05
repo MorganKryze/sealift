@@ -636,6 +636,7 @@ func (s *Service) effectivePipResult(project store.Project, analysisID string, s
 		}
 		result.Packages, result.Advisories = set.Packages, set.Advisories
 		result.Signals, result.Malicious = set.Signals, set.Malicious
+		result.chosenChecked = set.ChosenChecked
 	}
 	result.pinned = pinned
 	result.Removed = removedFrom(result, pinned)

@@ -92,6 +92,9 @@ type PipResult struct {
 	// pinned is the set the files pin when Packages holds another: the
 	// proposed set or a kept chosen set. Never stored.
 	pinned []PipPackage
+	// chosenChecked is a kept chosen set's own read of the packages only
+	// it holds, beside the analysis's SignalsChecked. Never stored.
+	chosenChecked *SignalsChecked
 }
 
 // PipPackage is one package of the resolved set. A done analysis may hold

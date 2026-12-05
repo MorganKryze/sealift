@@ -212,7 +212,7 @@ func pipCheckOf(r PipResult, reasons []Reason) ReviewCheck {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}
-	if words := droppedSignals(r.Signals, r.SignalsChecked); words != "" {
+	if words := droppedSignals(r.Signals, r.SignalsChecked, r.chosenChecked); words != "" {
 		c.problems = append(c.problems, words)
 		c.Refusals = append(c.Refusals, words)
 	}

@@ -820,16 +820,22 @@ func maliciousWords(e Malicious) string {
 	return fmt.Sprintf("OSV malicious packages lists %s %s as %s", e.Name, e.Version, e.ID)
 }
 
-// droppedSignals words the refusal of an analysis that counted signalled
-// packages past those it kept, "" when it kept them all. The record lost
-// which packages those were, so no reason can name one, and the export
-// fails closed whatever it selects.
-func droppedSignals(kept []Signalled, checked *SignalsChecked) string {
-	if checked == nil || checked.Count <= 0 {
+// droppedSignals words the refusal of an analysis whose reads counted
+// signalled packages past those kept, "" when they kept them all. The
+// record lost which packages those were, so no reason can name one, and
+// the export fails closed whatever it selects.
+func droppedSignals(kept []Signalled, reads ...*SignalsChecked) string {
+	dropped := 0
+	for _, checked := range reads {
+		if checked != nil && checked.Count > 0 {
+			dropped += checked.Count
+		}
+	}
+	if dropped == 0 {
 		return ""
 	}
 	return fmt.Sprintf("the analysis kept %d of %d signalled packages, and no reason can cover the rest: split the project and analyse each part",
-		len(kept), len(kept)+checked.Count)
+		len(kept), len(kept)+dropped)
 }
 
 // signalCover matches the signal reasons to the asks: a reason covers the
