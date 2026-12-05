@@ -63,7 +63,7 @@ const WRITTEN = {
   "yanked:requests": "Our client tests run on 2.32.0; the move to 2.32.3 is #214",
 }
 
-function renderReview(result: PipAnalysisResult, reasons?: Record<string, string>, yankedRule?: "reason" | "refuse") {
+function renderReview(result: PipAnalysisResult, reasons?: Record<string, string>, yankedRule?: "reason" | "refuse", exports: Export[] = []) {
   const analysis = analysisOf(result)
   if (reasons) sessionStorage.setItem(`sealift:reasons:${analysis.id}`, JSON.stringify(reasons))
   const onNavigateStep = vi.fn()
@@ -71,7 +71,7 @@ function renderReview(result: PipAnalysisResult, reasons?: Record<string, string
   if (yankedRule) client.setQueryData(["instance"], { policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: yankedRule } } })
   render(
     <QueryClientProvider client={client}>
-      <PipReviewScreen project={projectOf(analysis)} analysis={analysis} onNavigateStep={onNavigateStep} />
+      <PipReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
     </QueryClientProvider>,
   )
   return { onNavigateStep }
@@ -811,6 +811,16 @@ describe("a review on the proposed versions", () => {
     expect(screen.getByRole("button", { name: /^3 pins updated\s*4 known CVEs fixed$/ })).toBeDefined()
     expect(screen.queryByRole("dialog")).toBeNull()
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("opens again on the choice its last export sealed", async () => {
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z", requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: [{ name: "Jinja2", line: 4, from: "3.0.3", to: "3.1.5", before: [], after: [] }, { name: "django", line: 2, from: "4.2.11", to: "4.2.16", before: [], after: [] }] }], unchanged: 1, inArchive: true, readAt: "2026-12-05T14:41:00Z" } } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    // certifi's proposal is not in the sealed files: the export kept its pinned version.
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
   it("keeps a picked pin in its place among the updated ones", () => {

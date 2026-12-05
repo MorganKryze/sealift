@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import type { DependencyResult } from "@/api/projects"
+import type { DependencyResult, Export } from "@/api/projects"
 
 import type { PinRow } from "@/lib/pipReview"
 
-import { exportSelection, pipSelection } from "./exportSelection"
+import { exportSelection, pipSelection, sealedChoice } from "./exportSelection"
 
 const dep = (name: string, current: string, best: string): DependencyResult =>
   ({ name, current, best, vector: [0, 0, 0, 0, 0], cves: [], candidates: [] }) as DependencyResult
@@ -35,5 +35,36 @@ describe("pipSelection", () => {
     // jinja2's proposal moves it, so leaving it out would move it; orjson's row went to the reasons block.
     const rows = [row("django", "4.2.11", "4.2.16"), row("jinja2", "3.0.3", "3.1.6")]
     expect(pipSelection(rows, { jinja2: "3.0.3", orjson: "3.9.10" })).toEqual({ django: ["4.2.16"], jinja2: ["3.0.3"], orjson: ["3.9.10"] })
+  })
+})
+
+describe("sealedChoice", () => {
+  const pins = [
+    { name: "requests", version: "2.28.1", proposed: "2.33.0" },
+    { name: "idna", version: "3.4", proposed: "3.15" },
+    { name: "jinja2", version: "3.1.2" },
+  ]
+  const sealed = (moves: { name: string; from: string; to: string }[]): Export => ({
+    id: "e1",
+    projectId: "p",
+    analysisId: "a",
+    state: "done",
+    createdAt: "2026-12-05T14:41:32Z",
+    requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: moves.map((m, i) => ({ ...m, line: i + 1, before: [], after: [] })) }], unchanged: 0, inArchive: true, readAt: "2026-12-05T14:41:00Z" },
+  })
+
+  it("reads the picks a sealed export made off the proposal", () => {
+    const choice = sealedChoice(pins, sealed([{ name: "requests", from: "2.28.1", to: "2.32.4" }, { name: "jinja2", from: "3.1.2", to: "3.1.6" }]))
+    expect(choice).toEqual({ requests: "2.32.4", idna: "3.4", jinja2: "3.1.6" })
+  })
+
+  it("reads nothing from an export that sealed the proposal", () => {
+    expect(sealedChoice(pins, sealed([{ name: "requests", from: "2.28.1", to: "2.33.0" }, { name: "idna", from: "3.4", to: "3.15" }]))).toEqual({})
+  })
+
+  it("reads nothing from an export with no rewritten files or not done", () => {
+    expect(sealedChoice(pins, { ...sealed([]), requirements: undefined })).toEqual({})
+    expect(sealedChoice(pins, { ...sealed([{ name: "requests", from: "2.28.1", to: "2.32.4" }]), state: "failed" })).toEqual({})
+    expect(sealedChoice(pins, undefined)).toEqual({})
   })
 })

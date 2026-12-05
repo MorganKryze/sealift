@@ -24,7 +24,7 @@ import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
-import { pipSelection } from "@/lib/exportSelection"
+import { pipSelection, sealedChoice } from "@/lib/exportSelection"
 import { pipCheckedNeeds } from "@/lib/requiredReasons"
 import {
   onChosenSet,
@@ -49,7 +49,7 @@ import {
   type PipPackage,
 } from "@/lib/pipReview"
 import { sessionSteps } from "@/lib/sessionSteps"
-import { cn } from "@/lib/utils"
+import { cn, latestByDate } from "@/lib/utils"
 
 type PipTarget = components["schemas"]["PipTarget"]
 type PipPin = NonNullable<PipAnalysisResult["pins"]>[number]
@@ -237,7 +237,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // The ranked pin whose jump out of its major is open.
   const [jumping, setJumping] = useState<string | null>(null)
   // The developer's own pick per pin, where it differs from the proposal.
-  const [chosen, setChosen] = useState<Record<string, string>>({})
+  // Opened again, Review starts on the choice the last done export of this analysis sealed.
+  const [chosen, setChosen] = useState<Record<string, string>>(() => sealedChoice(analysis.pipResult?.pins ?? [], latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))))
   const causeId = useId()
   // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
   const written = analysis.pipResult
