@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, getProject, queueAnalysis, queueExport, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
+import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -88,6 +88,9 @@ beforeEach(() => {
   vi.mocked(getProject).mockReset()
   vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
   vi.mocked(queueAnalysis).mockReset()
+  vi.mocked(resolveSelection).mockReset().mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
+  // Resolved at the first read, with no set of its own, so the review reads the proposal's set.
+  vi.mocked(getSelection).mockReset().mockImplementation(async () => ({ key: "k1", selection: { jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
 })
 
 function checked(more: Partial<ReviewCheck> = {}): ReviewCheck {
@@ -836,7 +839,51 @@ describe("a review on the proposed versions", () => {
     expect((document.querySelector("[data-known-cves]") as HTMLElement).textContent).toMatch(/Known CVEs\s*7\s*to\s*4/)
     // The pin stays open where it went, so the developer can take the proposal back.
     expect(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.0\.3\b/ })).toBeChecked()
-    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"] }))
+    // Named at its pinned version, since a pin the selection leaves out moves as the proposal does.
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.0.3"] }))
+  })
+
+  it("clears Your choice when the proposal is picked again and keeps the proposal's order", async () => {
+    renderReview(choosing)
+    const order = () => screen.getAllByRole("button", { name: /^Versions of / }).map((b) => b.getAttribute("aria-label"))
+    const before = order()
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.0\b/ }))
+    expect(screen.getByText("Your choice")).toBeDefined()
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.1\.6\b/ }))
+    expect(screen.queryByText("Your choice")).toBeNull()
+    expect(order()).toEqual(before)
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    expect(resolveSelection).not.toHaveBeenCalled()
+  })
+
+  const ORJSON_REASON = { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" }
+  const kept = (state: string, more: object = {}) => ({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state, started: "2026-12-05T10:00:00Z", ...more })
+
+  it("says Checking the set with your choices and keeps Seal disabled until resolved", async () => {
+    const set = { packages: proposedSet.map((p) => (p.name === "jinja2" ? { ...p, version: "3.1.5", cves: [finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] } : p)) }
+    vi.mocked(getSelection).mockResolvedValue(kept("resolved", { set }))
+    renderReview(choosing, ORJSON_REASON)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const cause = screen.getByText("Checking the set with your choices")
+    expect(cause.closest("[aria-live=polite]")).not.toBeNull()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    await waitFor(() => expect(resolveSelection).toHaveBeenCalledWith("ledger-service", ID, { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(screen.queryByText("Checking the set with your choices")).toBeNull()
+    expect(screen.getByText("Your choice")).toBeDefined()
+  })
+
+  it("shows uv's cause and marks the pins it names", async () => {
+    const uv = "Because jinja2==3.1.5 depends on markupsafe>=2.0 and you require markupsafe==1.1.1, we can conclude that your requirements are unsatisfiable."
+    vi.mocked(resolveSelection).mockResolvedValue(kept("failed", { cause: uv, pins: ["jinja2"], ended: "2026-12-05T10:00:05Z" }))
+    renderReview(choosing, ORJSON_REASON)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    await waitFor(() => expect(screen.getByText((text) => text.includes(`does not resolve: ${uv}`))).toBeDefined())
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Does not resolve")).toBeDefined()
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(screen.getByRole("row", { name: /^Django/ })).queryByText("Does not resolve")).toBeNull()
   })
 
   it("leaves room for a version change of two calendar versions on one line", () => {

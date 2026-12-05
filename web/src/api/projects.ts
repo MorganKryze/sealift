@@ -18,6 +18,7 @@ export type Missing = components["schemas"]["Missing"]
 export type MissingDependency = components["schemas"]["MissingDependency"]
 export type PinRequest = components["schemas"]["PinRequest"]
 export type PinChoice = components["schemas"]["PinChoice"]
+export type PipSelection = components["schemas"]["PipSelection"]
 
 /**
  * Lists projects, newest first. With manifestSha256, narrows to the
@@ -76,6 +77,22 @@ export function checkReview(projectId: string, analysisId: string, body: ExportR
     body: JSON.stringify(body),
     signal,
   })
+}
+
+/**
+ * Asks the server to resolve the set a pip review's choices make, one version per pin; answers the kept
+ * record, resolving, resolved or failed with uv's cause.
+ */
+export function resolveSelection(projectId: string, analysisId: string, selection: Record<string, string>): Promise<PipSelection> {
+  return apiFetchProblem<PipSelection>(`/projects/${projectId}/analyses/${analysisId}/selections`, {
+    method: "POST",
+    body: JSON.stringify({ selection }),
+  })
+}
+
+/** Reads a kept chosen set by its key, while it resolves and once it has. */
+export function getSelection(projectId: string, analysisId: string, key: string): Promise<PipSelection> {
+  return apiFetchProblem<PipSelection>(`/projects/${projectId}/analyses/${analysisId}/selections/${encodeURIComponent(key)}`)
 }
 
 export function getExport(projectId: string, exportId: string): Promise<Export> {

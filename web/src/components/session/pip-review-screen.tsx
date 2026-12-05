@@ -4,7 +4,7 @@ import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, Corne
 import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { checkReview, queueAnalysis, queueExport, type Analysis, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
@@ -25,6 +25,7 @@ import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
 import { pipSelection } from "@/lib/exportSelection"
+import { pipCheckedNeeds } from "@/lib/requiredReasons"
 import {
   onChosenSet,
   pinGroups,
@@ -182,6 +183,42 @@ type Opened = { kind: PipNeededReason["kind"] | "missing" | "signal"; name: stri
 
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
+/** How often the page reads a chosen set while the server resolves it. */
+const POLL_MS = 1000
+
+/**
+ * The set a pip review's choices make, as the server keeps it: posted once per settled choice, then read
+ * until it resolves or fails. choice is the selection as JSON, "" when the choices are the proposal's.
+ */
+function useChosenSet(projectId: string, analysisId: string, choice: string) {
+  const posted = useQuery({
+    queryKey: ["pip-selection", projectId, analysisId, choice],
+    queryFn: () => resolveSelection(projectId, analysisId, JSON.parse(choice) as Record<string, string>),
+    enabled: choice !== "",
+    staleTime: Infinity,
+  })
+  const key = posted.data?.state === "running" ? posted.data.key : ""
+  const polled = useQuery({
+    queryKey: ["pip-selection", projectId, analysisId, "key", key],
+    queryFn: () => getSelection(projectId, analysisId, key),
+    enabled: key !== "",
+    staleTime: Infinity,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? POLL_MS : false),
+  })
+  return { data: polled.data ?? posted.data, error: posted.error ?? polled.error }
+}
+
+/**
+ * The analysis read with a resolved chosen set as its proposed set. A record with no set is the proposal,
+ * or the pins as written when it moves nothing.
+ */
+function shippedBy(result: PipAnalysisResult, kept: PipSelection): PipAnalysisResult {
+  if (kept.set) {
+    const { packages, advisories, signals, malicious } = kept.set
+    return { ...result, proposed: { ...result.proposed, packages }, advisories, signals, malicious }
+  }
+  return Object.keys(kept.selection).length === 0 ? { ...result, proposed: { ...result.proposed, packages: result.packages } } : result
+}
 
 /**
  * The Review step of a pip crossing: what holds Seal first (a package with no wheel, then the reasons a
@@ -200,9 +237,26 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
   const written = analysis.pipResult
   const isRanked = written ? ranked(written) : false
-  const result = written && isRanked ? onChosenSet(written) : written
   const proposal = Object.fromEntries((isRanked ? (written?.pins ?? []) : []).flatMap((pin) => (pin.proposed && pin.proposed !== pin.version ? [[pin.name, [pin.proposed]]] : [])))
-  const pinned = isRanked && written ? pinGroups(written, chosen) : undefined
+  const asProposed = isRanked && written ? pinGroups(written, chosen) : undefined
+  const proposedRows = asProposed ? [...asProposed.updated, ...asProposed.kept, ...asProposed.unchanged] : []
+  const rowNames = new Set(proposedRows.map((row) => row.name))
+  // A pin taken back to its pinned version is named: one a selection leaves out moves as the proposal does.
+  const keptBack = Object.fromEntries(Object.entries(chosen).filter(([name, version]) => written?.pins?.some((pin) => pin.name === name && pin.version === version)).map(([name, version]) => [name, [version]]))
+  // A pin the reasons block holds has no row, so it moves as the proposal does.
+  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(proposedRows, chosen), ...keptBack }
+  // Choices off the proposal make a set of their own, which the server resolves before Seal opens.
+  const choice = Object.keys(chosen).length > 0 ? JSON.stringify(Object.fromEntries(Object.entries(selection).map(([name, [version]]) => [name, version]))) : ""
+  const settledChoice = useSettled(choice, SETTLE_MS)
+  const kept = useChosenSet(project.id, analysis.id, settledChoice)
+  const keptNow = choice !== "" && settledChoice === choice ? kept.data : undefined
+  const keptError = choice !== "" && settledChoice === choice ? kept.error : null
+  const keptSet = keptNow?.state === "resolved" ? keptNow : undefined
+  const keptFailed = keptNow?.state === "failed" || keptNow?.state === "interrupted" ? keptNow : undefined
+  const checkingSet = choice !== "" && !keptSet && !keptFailed && !keptError
+  const shipping = written && keptSet ? shippedBy(written, keptSet) : written
+  const result = shipping && isRanked ? onChosenSet(shipping) : shipping
+  const pinned = isRanked && shipping ? pinGroups(shipping, chosen) : undefined
   if (pinned && written && Object.keys(chosen).length > 0) {
     // A pick moves the counts, never the row under the pointer: updated pins keep the proposal's order, and
     // one a pick moves in comes after them.
@@ -210,19 +264,16 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     const at = (name: string) => order.get(name) ?? order.size
     pinned.updated.sort((a, b) => at(a.name) - at(b.name) || a.name.localeCompare(b.name))
   }
-  const pinRows = pinned ? [...pinned.updated, ...pinned.kept, ...pinned.unchanged] : []
-  const rowNames = new Set(pinRows.map((row) => row.name))
-  // A pin the reasons block holds has no row, so it moves as the proposal does.
-  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(pinRows, chosen) }
+  // The export's own check answers what a left-out pin and the chosen set need; the last answer stays until
+  // the next one comes, so its needs shape the next request.
+  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   // Under review.yanked: refuse a yanked release takes no reason: Review says so before Seal.
   const yankedRefused = useInstance().data?.policy.review.yanked === "refuse"
-  const asked = result ? pipNeededReasons(result) : []
+  const own = result ? pipNeededReasons(result) : []
+  const shipped = new Set(result?.packages.map((pkg) => pkg.name))
+  const asked = [...own, ...pipCheckedNeeds(lastNeeds).filter((need) => shipped.has(need.name) && !own.some((o) => o.key === need.key))]
   const needed = yankedRefused ? asked.filter((need) => need.kind !== "yanked") : asked
   const refused = yankedRefused ? asked.filter((need) => need.kind === "yanked").map((need) => need.name) : []
-
-  // The export's own check answers what a left-out pin needs; the last answer stays until the next one
-  // comes, so its needs shape the next request.
-  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   const missingNeeds = lastNeeds.filter((need) => need.kind === "missing")
   const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
   // A signal's need comes from the check alone: the page counts none of its own.
@@ -232,11 +283,12 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const sent = JSON.stringify(request)
   const settled = useSettled(sent, SETTLE_MS)
   const check = useQuery({
-    queryKey: ["review-check", project.id, analysis.id, settled],
+    // A chosen set's state is part of the question: the check answers again once the set resolves.
+    queryKey: ["review-check", project.id, analysis.id, settled, keptNow?.state ?? ""],
     queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
     placeholderData: keepPreviousData,
     staleTime: Infinity,
-    enabled: Boolean(result) && analysis.state === "done",
+    enabled: Boolean(result) && analysis.state === "done" && !checkingSet,
     // The tools turn ready on their own, so the page asks again until the answer changes.
     refetchInterval: askWhileToolsMissing,
   })
@@ -246,6 +298,15 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
   // Seal reads only the answer to the request as it stands.
   const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === sent ? answer : undefined
+  const setCause = checkingSet
+    ? "Checking the set with your choices"
+    : keptFailed?.state === "failed"
+      ? `The set with your choices does not resolve: ${keptFailed.cause ?? "uv gave no cause"}`
+      : keptFailed
+        ? "The set with your choices was interrupted: choose the versions again."
+        : keptError
+          ? `The set with your choices was not checked: ${keptError instanceof ProblemError ? (keptError.problem?.detail ?? keptError.problem?.title ?? keptError.message) : keptError.message}`
+          : undefined
 
   // A new analysis of the project without the pins the index lacks; the crossing opens on it.
   const leave = useMutation({
@@ -316,6 +377,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     ...(absent.length > 0 ? [`${andList(absent)} ${absent.length === 1 ? "is" : "are"} not in the archive, with a reason`] : []),
   ]
   const cause = toolsWait ? "Opens once its tools are ready." :
+    setCause ? setCause :
     waiting.noWheel.length > 0
       ? `Opens once ${blockedCause.join(" and ")}.`
       : refused.length > 0
@@ -432,6 +494,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
             return pin && pin.candidates.length > 0 ? versionsOf(pin, written.packages.find((pkg) => pkg.name === name)?.cves ?? [], new Date()) : undefined
           }}
           chosen={chosen}
+          marked={new Set(keptFailed?.pins ?? [])}
           onChoose={(name, version) => {
             const pin = written.pins?.find((p) => p.name === name)
             setChosen((was) => {
@@ -461,11 +524,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       ) : null}
 
       <div className="mt-7 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-        {cause ? (
-          <p id={causeId} className="text-[13px] text-muted [overflow-wrap:anywhere]">
-            {cause}
-          </p>
-        ) : null}
+        {/* Always there, so a screen reader hears the chosen set's state as it changes. */}
+        <p id={causeId} aria-live="polite" className={cn("text-[13px] text-muted [overflow-wrap:anywhere]", !cause && "sr-only")}>
+          {cause}
+        </p>
         <Button
           size="page"
           aria-disabled={cause || sealMutation.isPending ? true : undefined}
@@ -1092,6 +1154,8 @@ interface PinChoice {
   versions: (name: string) => PinVersions | undefined
   /** The developer's picks that differ from the proposal. */
   chosen: Record<string, string>
+  /** The pins uv names in the cause of a chosen set that does not resolve. */
+  marked: Set<string>
   onChoose: (name: string, version: string) => void
 }
 
@@ -1175,7 +1239,7 @@ const YOUR_CHOICE = (
   </span>
 )
 
-function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, openPins, onTogglePin, versions, chosen, onChoose }: PinGroupProps & PinChoice) {
+function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, openPins, onTogglePin, versions, chosen, marked, onChoose }: PinGroupProps & PinChoice) {
   const [all, setAll] = useState(false)
   const look = PIN_GROUPS[kind]
   const Icon = look.icon
@@ -1263,6 +1327,12 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, 
                       <td className="py-2 pr-3 align-top">
                         {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
                         {mine ? YOUR_CHOICE : null}
+                        {marked.has(row.name) ? (
+                          <span className="mt-0.5 flex w-max items-center gap-1 text-xs font-medium text-bad">
+                            <CircleX aria-hidden="true" className="size-3.5 flex-none" />
+                            Does not resolve
+                          </span>
+                        ) : null}
                       </td>
                       <td className="py-2 pr-3 align-top">
                         <span className="flex items-start justify-between gap-2">

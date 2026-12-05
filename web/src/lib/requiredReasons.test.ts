@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { AnalysisResult, Candidate, DependencyResult } from "@/api/projects"
-import { missingReasons, pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons, type NeededReason } from "@/lib/requiredReasons"
+import { missingReasons, pinReasons, pipCheckedNeeds, reasonKey, reasonProblem, reasonsToSend, requiredReasons, type NeededReason } from "@/lib/requiredReasons"
 
 function candidate(version: string, overrides: Partial<Candidate> = {}): Candidate {
   return { version, vector: [0, 0, 0, 0, 0], cves: [], signals: [], key: true, resolved: true, leavesLine: false, ...overrides }
@@ -206,5 +206,24 @@ describe("pinReasons", () => {
       { kind: "pin", dependencies: ["colord"], text: "Releases moved to an org account" },
     ])
     expect(pinReasons(result([]))).toEqual([])
+  })
+})
+
+describe("pipCheckedNeeds", () => {
+  it("takes pip's needs from the server's check", () => {
+    const need = (kind: string, dependencies: string[], version = "") => ({ kind, dependencies, version, covered: false })
+    const needs = [
+      need("major-jump", ["urllib3"], "2.5.0"),
+      need("cve-without-fix", ["orjson"], "3.9.10"),
+      need("yanked", ["requests"], "2.32.0"),
+      need("set-not-resolved", ["jinja2", "urllib3"]),
+      need("signal", ["requests"]),
+      need("missing", ["psycopg2"]),
+    ]
+    expect(pipCheckedNeeds(needs)).toEqual([
+      { kind: "major-jump", name: "urllib3", key: "major-jump:urllib3" },
+      { kind: "cve-without-fix", name: "orjson", key: "cve-without-fix:orjson" },
+      { kind: "yanked", name: "requests", key: "yanked:requests" },
+    ])
   })
 })
