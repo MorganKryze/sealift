@@ -260,6 +260,9 @@ func (s *Store) writeInSet(projectID, analysisID, key, name string, v any) error
 		return fmt.Errorf("%w: no analysis %s: %w", ErrNotFound, analysisID, err)
 	}
 	_ = analyses.Close()
+	if s.afterSetCheck != nil {
+		s.afterSetCheck()
+	}
 	dir, err := openDirs(project, true, "selections", analysisID, key)
 	if err != nil {
 		return fmt.Errorf("store: create the set's directory: %w", err)

@@ -236,3 +236,78 @@ func TestWriteSelectionRefusesALinkThatStaysInItsProject(t *testing.T) {
 		t.Errorf("notes/ holds %v (err %v), want it empty", entries, err)
 	}
 }
+
+func TestWriteSelectionHoldsOffADeleteOfItsAnalysisUntilItEnds(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	deleted := make(chan error, 1)
+	s.afterSetCheck = func() {
+		s.afterSetCheck = nil
+		go func() { deleted <- s.DeleteAnalysis("proj-1", aid) }()
+		// The delete waits for the write; past this wait, the write goes on
+		// whatever the delete did.
+		select {
+		case err := <-deleted:
+			deleted <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: selectionKey('e'), State: SelectionRunning})
+	if err != nil {
+		t.Fatalf("WriteSelection: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("DeleteAnalysis: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root(), "projects", "proj-1", "selections", aid)); !os.IsNotExist(err) {
+		t.Errorf("the deleted analysis's sets: stat err = %v, want none left", err)
+	}
+}
+
+func TestWriteSelectionAfterItsProjectsDeleteFindsNothing(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	if err := s.DeleteProjectUnguarded("proj-1"); err != nil {
+		t.Fatal(err)
+	}
+	err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: selectionKey('f'), State: SelectionRunning})
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("WriteSelection after the project's delete: err = %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root(), "projects", "proj-1")); !os.IsNotExist(err) {
+		t.Errorf("projects/proj-1 after the write: stat err = %v, want none", err)
+	}
+}
+
+func TestSelectionRefusesALinkAtTheRecordOrTheSet(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	key := selectionKey('a')
+	if err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: key, State: SelectionResolved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteSelectionSet("proj-1", aid, key, map[string]any{"packages": []any{}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.Root(), "projects", "proj-1", "selections", aid, key)
+	for _, name := range []string{"selection.json", "pip-set.json"} {
+		if err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, "kept-"+name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("kept-"+name, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Selection("proj-1", aid, key); !errors.Is(err, errLinked) {
+		t.Errorf("Selection through a link at selection.json: err = %v, want the link refused", err)
+	}
+	if f, err := s.SelectionSet("proj-1", aid, key); !errors.Is(err, errLinked) {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Errorf("SelectionSet through a link at pip-set.json: err = %v, want the link refused", err)
+	}
+}

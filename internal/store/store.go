@@ -111,6 +111,9 @@ type Store struct {
 	// exclusive, so a set is never written beside an analysis being
 	// removed.
 	setsMu sync.Mutex
+	// afterSetCheck, set by tests, runs between a kept set's analysis
+	// check and its write.
+	afterSetCheck func()
 }
 
 // givenKey names one second of one job directory parent.
