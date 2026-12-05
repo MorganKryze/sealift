@@ -70,9 +70,40 @@ type RequirementsPin struct {
 	After  []string `json:"after"`
 }
 
-// requirementsInfoLimit bounds requirements.json read back: 32 files of
-// at most 4 MiB in all, each line kept twice.
+// requirementsInfoLimit bounds requirements.json read back. The 32
+// rewritten files hold up to 1 MiB each, every moved pin keeps its lines
+// before and after, and JSON can spell one byte in six, so
+// WriteRequirementsInfo leaves the lines out past it.
 const requirementsInfoLimit = 16 << 20
+
+// WriteRequirementsInfo writes requirements.json into an export's
+// directory. Past the bound the store reads back, it writes every moved
+// pin without its lines, so the export still lists its rewritten files.
+func (s *Store) WriteRequirementsInfo(dir string, info RequirementsInfo) error {
+	path := filepath.Join(dir, "requirements.json")
+	data, err := json.MarshalIndent(info, "", "  ")
+	if err == nil && len(data) > requirementsInfoLimit {
+		files := make([]RequirementsChange, len(info.Files))
+		for i, f := range info.Files {
+			pins := make([]RequirementsPin, len(f.Pins))
+			for j, p := range f.Pins {
+				p.Before, p.After = []string{}, []string{}
+				pins[j] = p
+			}
+			f.Pins = pins
+			files[i] = f
+		}
+		info.Files = files
+		data, err = json.MarshalIndent(info, "", "  ")
+	}
+	if err != nil {
+		return fmt.Errorf("store: marshal requirements.json: %w", err)
+	}
+	if len(data) > requirementsInfoLimit {
+		return fmt.Errorf("store: requirements.json would pass %d bytes without the pins' lines", requirementsInfoLimit)
+	}
+	return atomicWriteFile(path, data, fileMode)
+}
 
 // exportManifest is the subset of manifest.json this package reads back.
 // internal/report owns the full shape; reading only these two fields here

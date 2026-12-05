@@ -1644,7 +1644,9 @@ export interface components {
              * @enum {string}
              */
             hashes?: "rewritten" | "partial" | "dropped";
+            /** @description Its physical lines as read; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them */
             before: string[];
+            /** @description Its physical lines as rewritten; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them */
             after: string[];
         };
         /**

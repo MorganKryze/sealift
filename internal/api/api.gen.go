@@ -1602,7 +1602,10 @@ type RequirementsChange struct {
 
 // RequirementsPin One moved pin of a rewritten file
 type RequirementsPin struct {
-	After  []string `json:"after"`
+	// After Its physical lines as rewritten; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them
+	After []string `json:"after"`
+
+	// Before Its physical lines as read; empty when the lines of every moved pin would pass the 16 MiB the export keeps for them
 	Before []string `json:"before"`
 	From   string   `json:"from"`
 

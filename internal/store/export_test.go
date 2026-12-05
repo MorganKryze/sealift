@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -281,6 +283,44 @@ func TestExportsKeepAnExportWhoseRequirementsIndexDoesNotRead(t *testing.T) {
 			info, err := s.ExportInfo("proj-1", "20260917T101502Z")
 			if err != nil || info.Requirements != nil || len(info.Files) != 2 {
 				t.Errorf("ExportInfo = %+v, %v; want the export without its requirements", info, err)
+			}
+		})
+	}
+}
+
+func TestWriteRequirementsInfoLeavesThePinsLinesOutPastTheReadBound(t *testing.T) {
+	long := strings.Repeat("<", 1<<20)
+	pin := RequirementsPin{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{"attrs==23.1.0 # " + long}, After: []string{"attrs==23.1.1 # " + long}}
+	for _, tc := range []struct {
+		name  string
+		files int
+		lines bool
+	}{{"under the bound", 1, true}, {"past the bound", 4, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			writeExportDir(t, s, "20260917T101502Z", map[string]string{"manifest.json": `{"analysisId":"20260916T090000Z"}`})
+			info := RequirementsInfo{Unchanged: 1, InArchive: true, ReadAt: time.Date(2026, time.September, 17, 10, 14, 0, 0, time.UTC)}
+			for i := range tc.files {
+				info.Files = append(info.Files, RequirementsChange{Name: fmt.Sprintf("req%d.txt", i), SHA256: strings.Repeat("ab", 32), Pins: []RequirementsPin{pin}})
+			}
+			dir := filepath.Join(s.Root(), "projects", "proj-1", "exports", "20260917T101502Z")
+			if err := s.WriteRequirementsInfo(dir, info); err != nil {
+				t.Fatalf("WriteRequirementsInfo: %v", err)
+			}
+			got, err := s.ExportInfo("proj-1", "20260917T101502Z")
+			if err != nil || got.Requirements == nil {
+				t.Fatalf("ExportInfo = %+v, %v; want its requirements", got, err)
+			}
+			want := info
+			if !tc.lines {
+				want.Files = nil
+				for _, f := range info.Files {
+					f.Pins = []RequirementsPin{{Name: "attrs", Line: 1, From: "23.1.0", To: "23.1.1", Before: []string{}, After: []string{}}}
+					want.Files = append(want.Files, f)
+				}
+			}
+			if !reflect.DeepEqual(*got.Requirements, want) {
+				t.Errorf("requirements read back differ from what was written (%d files, lines kept: %t)", len(got.Requirements.Files), tc.lines)
 			}
 		})
 	}
