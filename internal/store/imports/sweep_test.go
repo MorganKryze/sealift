@@ -213,3 +213,25 @@ func TestSweepRemovesRequirementsFilesACrashLeftHalfWritten(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepCountsAnImportItMarkedWhenItsRequirementsDoNotRead(t *testing.T) {
+	root := testRoot(t)
+	s, logs := openStore(t, root)
+	imp := runningImport(t, s)
+	// A file where requirements/ should be makes its listing fail.
+	if err := os.WriteFile(filepath.Join(root, "alice", imp.ID, "requirements"), []byte("not a folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marked, err := s.Sweep()
+	if err != nil || marked != 1 {
+		t.Errorf("Sweep() = %d, %v; want the running attempt counted", marked, err)
+	}
+	got, err := s.Get("alice", imp.ID)
+	if err != nil || got.Attempts[len(got.Attempts)-1].Status != StatusEnded {
+		t.Fatalf("the import after the sweep: %+v, %v; want its attempt ended", got, err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "marked an import but left files behind") || !strings.Contains(out, imp.ID) || strings.Contains(out, "skipping an import in the sweep") {
+		t.Errorf("the log does not say what the sweep did: %s", out)
+	}
+}
