@@ -2002,3 +2002,18 @@ func TestPipImportThatCannotKeepItsRequirementsFilesImportsAndKeepsTheArchiveFor
 		t.Errorf("after the retry kept %+v, problem %q, err %v; want both files", kept, problem, err)
 	}
 }
+
+func TestGetImportShowsThePageWithoutADamagedRequirementsIndex(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", "requests==2.32.3\n")}, "")
+	if err := os.WriteFile(filepath.Join(r.data, "alice", imp.ID, "requirements.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Id != imp.ID || got.Requirements != nil {
+		t.Errorf("id %q, requirements %+v; want the import without its requirements files", got.Id, got.Requirements)
+	}
+	if logs := r.logs.String(); !strings.Contains(logs, "could not read the kept requirements files") || !strings.Contains(logs, imp.ID) {
+		t.Errorf("the log does not name the damaged index: %s", logs)
+	}
+}

@@ -210,9 +210,11 @@ func (h *Handlers) GetImport(ctx context.Context, req GetImportRequestObject) (G
 		return nil, err
 	}
 	// Only this answer, to the import's own user, names the kept files.
+	// The page shows the import without them when their index does not read.
 	files, problem, err := h.store.Requirements(imp.User, imp.ID)
 	if err != nil {
-		return nil, err
+		h.log.Warn("could not read the kept requirements files", "user", imp.User, "id", imp.ID, "error", cleanText(err.Error()))
+		files, problem = nil, ""
 	}
 	if len(files) > 0 || problem != "" {
 		kept := &ImportRequirements{Files: make([]ImportRequirementsFile, len(files))}
