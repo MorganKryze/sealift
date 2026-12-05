@@ -784,6 +784,58 @@ describe("a review on the proposed versions", () => {
     expect(place).toHaveAttribute("title", "requirements.txt:2")
   })
 
+  // jinja2 also offers 3.1.5, which fixes one of its two CVEs, and 3.1.0, which fixes none.
+  const choosing = { ...proposal, pins: pins.map((p) => (p.name === "jinja2" ? { ...p, candidates: [...p.candidates, analysed("3.1.5", "2024-12-21", ["CVE-2024-56201"]), analysed("3.1.0", "2022-04-28", [])] } : p)) }
+  const openVersions = (name: string) => {
+    const toggle = screen.getByRole("button", { name: `Versions of ${name}` })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    return screen.getByRole("radiogroup", { name: `Version of ${name}` })
+  }
+  const lastSelection = () => vi.mocked(checkReview).mock.calls.at(-1)?.[2].selection
+
+  it("marks a different pick Your choice and moves the counts", async () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    expect(within(versions).getByRole("radio", { name: /^3\.1\.6\b/ })).toBeChecked()
+    fireEvent.click(within(versions).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(jinja2).getByText("3.1.6")).toBeDefined()
+    expect(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    expect((document.querySelector("[data-known-cves]") as HTMLElement).textContent).toMatch(/Known CVEs\s*7\s*to\s*3/)
+    expect(screen.getByRole("button", { name: /^3 pins updated\s*4 known CVEs fixed$/ })).toBeDefined()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("keeps a picked pin in its place among the updated ones", () => {
+    renderReview(choosing)
+    const order = () => screen.getAllByRole("button", { name: /^Versions of / }).map((b) => b.getAttribute("aria-label"))
+    const before = order()
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.0\b/ }))
+    // Fixing nothing now, jinja2 would sort after certifi; the row stays under the pointer instead.
+    expect(order()).toEqual(before)
+  })
+
+  it("keeps the pin as written when the pinned version is chosen", async () => {
+    renderReview(choosing)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.0\.3\b/ }))
+    expect(screen.queryByText("Your choice")).toBeNull()
+    expect(screen.getByRole("button", { name: /^2 pins updated/ })).toBeDefined()
+    expect((document.querySelector("[data-known-cves]") as HTMLElement).textContent).toMatch(/Known CVEs\s*7\s*to\s*4/)
+    // The pin stays open where it went, so the developer can take the proposal back.
+    expect(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.0\.3\b/ })).toBeChecked()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"] }))
+  })
+
+  it("leaves room for a version change of two calendar versions on one line", () => {
+    renderReview(proposal)
+    const header = screen.getAllByRole("columnheader", { name: "Version" })[0]
+    expect(header.className).toMatch(/min-w-/)
+  })
+
   it("shows each group's count with 0", () => {
     renderReview(proposal)
     expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()

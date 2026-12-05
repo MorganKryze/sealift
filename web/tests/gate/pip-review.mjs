@@ -148,6 +148,38 @@ const MOVES = [
 const STILL = [["click", "8.1.8"], ["itsdangerous", "2.2.0"], ["MarkupSafe", "3.0.2"], ["gunicorn", "23.0.0"], ["python-dateutil", "2.9.0.post0"], ["six", "1.17.0"]]
 const PULLED = ["blinker", "cffi", "colorama", "cryptography", "greenlet", "h11", "packaging", "pycparser", "pytz", "sqlparse", "tzdata", "typing-extensions", "wrapt", "zipp", "asgiref", "attrs", "frozenlist", "multidict", "propcache", "yarl", "aiosignal", "anyio"]
 
+// The newer releases of three moved pins as the index lists them, newest first, each with the pin's own CVE
+// ids it fixes: Pillow's line with 11.0.0 outside it, fourteen of requests with 2.32.0 yanked, Jinja2's
+// four. Release days are the index's; counts are invented. The other pins list their proposed version.
+function ladder(name, to, day, own) {
+  const fixing = (n) => ids(own.slice(0, n))
+  const medium = (n) => [0, 0, n, 0, 0]
+  if (name === "pillow") {
+    return [
+      scanned("11.0.0", "2024-10-15", ids(own)),
+      scanned("10.4.0", "2024-07-01", ids(own)),
+      scanned(to, day, ids(own)),
+      scanned("10.2.0", "2024-01-02", fixing(1), medium(1)),
+      candidate("10.1.0", "2023-10-15", { analysed: true, vector: [0, 1, 1, 0, 0] }),
+    ]
+  }
+  if (name === "requests") {
+    const old = [["2.27.0", "2022-01-03"], ["2.27.1", "2022-01-05"], ["2.28.0", "2022-06-09"], ["2.28.1", "2022-06-29"], ["2.28.2", "2023-01-12"], ["2.29.0", "2023-04-26"], ["2.30.0", "2023-05-03"]]
+    return [
+      candidate("2.32.5", "2025-08-18", { key: true, analysed: true, vector: medium(0), fixes: ids(own) }),
+      scanned(to, day, ids(own)),
+      ...[["2.32.3", "2024-05-29"], ["2.32.2", "2024-05-21"], ["2.32.1", "2024-05-20"]].map(([v, d], i) => candidate(v, d, { key: i === 2, analysed: true, vector: medium(1), fixes: fixing(2) })),
+      candidate("2.32.0", "2024-05-20", { blocks: ["yanked"] }),
+      scanned("2.31.0", "2023-05-22", fixing(1), medium(2)),
+      ...old.reverse().map(([v, d]) => candidate(v, d, { analysed: true, vector: medium(3) })),
+    ]
+  }
+  if (name === "jinja2") {
+    return [scanned(to, day, ids(own)), scanned("3.1.5", "2024-12-21", fixing(4), medium(1)), scanned("3.1.4", "2024-05-05", fixing(2), medium(3)), scanned("3.1.3", "2024-01-10", fixing(1), medium(4))]
+  }
+  return [scanned(to, day, ids(own)), candidate(`${to}.post1`, "2026-12-01", { blocks: ["too-recent"] })].reverse()
+}
+
 function proposal() {
   const own = MOVES.map(([name, from, , , , counts]) => [name.toLowerCase(), cves(`2024-${from.replace(/\D/g, "").slice(0, 3)}`, counts, "")])
   const ownOf = Object.fromEntries(own)
@@ -175,8 +207,9 @@ function proposal() {
       name: name.toLowerCase(),
       version: from,
       places: at(file, line),
-      candidates: [scanned(to, day, ids(ownOf[name.toLowerCase()])), candidate(`${to}.post1`, "2026-12-01", { blocks: ["too-recent"] })].reverse(),
+      candidates: ladder(name.toLowerCase(), to, day, ownOf[name.toLowerCase()]),
       proposed: to,
+      ...(name === "Pillow" ? { jump: "11.0.0" } : {}),
     })),
     { name: "urllib3", version: "1.26.20", places: at("requirements.txt", 7), candidates: [scanned("2.5.0", "2025-06-18", ids(urllib3)), candidate("2.4.0", "2025-04-10", { key: true, analysed: true, vector: [0, 1, 0, 0, 0] })], jump: "2.5.0" },
     { name: "orjson", version: "3.9.10", places: at("requirements.txt", 6), candidates: [candidate("3.9.15", undefined, { blocks: ["no-wheel"] })] },
@@ -345,6 +378,9 @@ export const states = [
   { path: `${PATH}?step=check`, name: "the crossing's Check", before: review(ledger()), ready: "2 requirements files" },
   { path: PATH, name: "review on the proposed versions", before: review(proposal()), ready: "Opens once orjson has a reason." },
   { path: PATH, name: "review on the proposed versions, every group open", before: review(proposal()), click: [button(/^1 pin kept on its major/), button(/^6 pins unchanged/)], ready: "requirements.txt:13" },
+  { path: PATH, name: "review on the proposed versions, Pillow's versions open", before: review(proposal()), click: [button("Versions of Pillow")], ready: "Outside major 10" },
+  { path: PATH, name: "review on the proposed versions, every version of requests", before: review(proposal()), click: [button("Versions of requests"), button("Show all 14 newer versions")], ready: "Key versions only" },
+  { path: PATH, name: "review on the proposed versions, a choice of Jinja2", before: review(proposal()), click: [button("Versions of Jinja2"), { role: "radio", name: /^3\.1\.4,/ }], ready: "Your choice" },
   { path: PATH, name: "review on the proposed versions, 150 pins", before: review(rankedWorst(), LONG_NAME), click: [button(/^15 pins kept on their major/), button("Show all 38 pins")], ready: "Opens once ecdsa and mlflow have a reason." },
   { path: PATH, name: "review on the proposed versions, 150 pins unchanged", before: review(rankedWorst(), LONG_NAME), click: [button(/^95 pins unchanged/), button("Show all 95 pins")], ready: "stable-pin-094" },
 ]

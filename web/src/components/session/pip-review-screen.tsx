@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield } from "lucide-react"
-import { useId, useRef, useState, type ReactNode } from "react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield, UserRound } from "lucide-react"
+import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
 import { checkReview, queueAnalysis, queueExport, type Analysis, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
@@ -15,7 +15,8 @@ import { PipWheels } from "@/components/session/pip-wheels"
 import { ReadySummary } from "@/components/session/ready-summary"
 import { CveTable, MissingRows, ReasonBand, ReasonRow, RefusedRows } from "@/components/session/reasons-block"
 import { SignalsSection, signalDecision } from "@/components/session/signals-band"
-import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, severityOf, signalledOf } from "@/components/session/review-panels"
+import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, releaseAge, severityOf, signalledOf } from "@/components/session/review-panels"
+import { VersionList, type VersionOption } from "@/components/session/version-list"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
@@ -23,6 +24,7 @@ import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
+import { pipSelection } from "@/lib/exportSelection"
 import {
   onChosenSet,
   pinGroups,
@@ -36,11 +38,13 @@ import {
   pinnedPlaces,
   pipName,
   ranked,
+  sameLine,
   wheelPlatform,
   withoutFix,
   type PinRow,
   type PipAnalysisResult,
   type PipGroupKey,
+  type PipFinding,
   type PipNeededReason,
   type PipPackage,
 } from "@/lib/pipReview"
@@ -48,6 +52,38 @@ import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
 
 type PipTarget = components["schemas"]["PipTarget"]
+type PipPin = NonNullable<PipAnalysisResult["pins"]>[number]
+type PipCandidate = PipPin["candidates"][number]
+type PinVersions = { options: VersionOption[]; jump?: VersionOption }
+
+const BLOCKS: Record<NonNullable<PipCandidate["blocks"]>[number], NonNullable<VersionOption["blocked"]>> = {
+  yanked: "Yanked",
+  "no-wheel": "No wheel for the target",
+  "too-recent": "Too recent",
+  unresolvable: "Does not resolve",
+}
+
+/**
+ * A pin's versions for its list: the pinned one, then the newer ones of its line oldest first (the proposed
+ * one too when the policy proposes it outside the line), and its jump. Key versions are those the analysis
+ * marked, the proposed one and the latest of the line.
+ */
+function versionsOf(pin: PipPin, own: PipFinding[], now: Date): PinVersions {
+  const line = pin.candidates.filter((c) => sameLine(pin.version, c.version) || c.version === pin.proposed)
+  const latest = line.find((c) => sameLine(pin.version, c.version))?.version
+  const option = (c: PipCandidate): VersionOption => ({
+    version: c.version,
+    ...(c.version === pin.proposed ? { label: "Proposed" as const } : {}),
+    ...(c.blocks?.length ? { blocked: BLOCKS[c.blocks[0]] } : {}),
+    analysed: c.analysed === true,
+    ...(c.vector ? { counts: c.vector } : {}),
+    ...(c.uploaded ? { age: releaseAge(c.uploaded, now) } : {}),
+    key: c.key === true || c.version === pin.proposed || c.version === latest,
+  })
+  const current: VersionOption = { version: pin.version, label: "Current", analysed: true, counts: pipVector(own), key: true }
+  const jump = pin.jump === pin.proposed ? undefined : pin.candidates.find((c) => c.version === pin.jump)
+  return { options: [current, ...line.map(option).reverse()], ...(jump ? { jump: option(jump) } : {}) }
+}
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
@@ -158,12 +194,26 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const reasons = useReasons(analysis.id)
   const [open, setOpen] = useState<Set<PipGroupKey>>(new Set())
   const [opened, setOpened] = useState<Opened | null>(null)
+  // The developer's own pick per pin, where it differs from the proposal.
+  const [chosen, setChosen] = useState<Record<string, string>>({})
   const causeId = useId()
   // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
   const written = analysis.pipResult
   const isRanked = written ? ranked(written) : false
   const result = written && isRanked ? onChosenSet(written) : written
   const proposal = Object.fromEntries((isRanked ? (written?.pins ?? []) : []).flatMap((pin) => (pin.proposed && pin.proposed !== pin.version ? [[pin.name, [pin.proposed]]] : [])))
+  const pinned = isRanked && written ? pinGroups(written, chosen) : undefined
+  if (pinned && written && Object.keys(chosen).length > 0) {
+    // A pick moves the counts, never the row under the pointer: updated pins keep the proposal's order, and
+    // one a pick moves in comes after them.
+    const order = new Map(pinGroups(written, {}).updated.map((row, i) => [row.name, i]))
+    const at = (name: string) => order.get(name) ?? order.size
+    pinned.updated.sort((a, b) => at(a.name) - at(b.name) || a.name.localeCompare(b.name))
+  }
+  const pinRows = pinned ? [...pinned.updated, ...pinned.kept, ...pinned.unchanged] : []
+  const rowNames = new Set(pinRows.map((row) => row.name))
+  // A pin the reasons block holds has no row, so it moves as the proposal does.
+  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(pinRows, chosen) }
   // Under review.yanked: refuse a yanked release takes no reason: Review says so before Seal.
   const yankedRefused = useInstance().data?.policy.review.yanked === "refuse"
   const asked = result ? pipNeededReasons(result) : []
@@ -178,7 +228,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // A signal's need comes from the check alone: the page counts none of its own.
   const signalNeeds = lastNeeds.filter((need) => need.kind === "signal")
   const signalReasons = reasonsFor(signalNeeds, reasons.reasons)
-  const request: ExportRequest = { selection: proposal, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
+  const request: ExportRequest = { selection, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
   const sent = JSON.stringify(request)
   const settled = useSettled(sent, SETTLE_MS)
   const check = useQuery({
@@ -245,7 +295,6 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const waiting = pipWaiting(result, reasons.reasons)
   waiting.missing = needed.filter((need) => !pipReasonWritten(reasons.reasons[need.key])).map((need) => need.name)
   const groups = pipGroups(result)
-  const pinned = isRanked && written ? pinGroups(written, {}) : undefined
   const totals = pinned ? { before: pinned.before, after: pinned.after } : pipCveTotals(result)
   const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
   const signalWaiting = needGroups(signalNeeds).filter((g) => !g.covered).length
@@ -373,7 +422,26 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       {ready && !pinned ? <FixesBlock packages={result.packages.filter((pkg) => pkg.cves.some((cve) => !withoutFix(cve)))} /> : null}
       {ready ? <PipWheels result={result} /> : null}
 
-      {pinned ? <PinGroups groups={pinned} explainSeverity={!ready && !hasCveBand} explainJump={!needed.some((need) => need.kind === "major-jump")} /> : null}
+      {pinned && written ? (
+        <PinGroups
+          groups={pinned}
+          explainSeverity={!ready && !hasCveBand}
+          explainJump={!needed.some((need) => need.kind === "major-jump")}
+          versions={(name) => {
+            const pin = written.pins?.find((p) => p.name === name)
+            return pin && pin.candidates.length > 0 ? versionsOf(pin, written.packages.find((pkg) => pkg.name === name)?.cves ?? [], new Date()) : undefined
+          }}
+          chosen={chosen}
+          onChoose={(name, version) => {
+            const pin = written.pins?.find((p) => p.name === name)
+            setChosen((was) => {
+              const next = { ...was, [name]: version }
+              if (version === (pin?.proposed ?? pin?.version)) delete next[name]
+              return next
+            })
+          }}
+        />
+      ) : null}
 
       {!pinned && !ready && shown.length > 0 ? (
         <div className="overflow-hidden rounded-xl border border-rule bg-bg">
@@ -1019,17 +1087,38 @@ const known = (n: number) => (
   </>
 )
 
+interface PinChoice {
+  /** A ranked pin's versions, absent for a pin with none newer. */
+  versions: (name: string) => PinVersions | undefined
+  /** The developer's picks that differ from the proposal. */
+  chosen: Record<string, string>
+  onChoose: (name: string, version: string) => void
+}
+
 /**
  * A ranked analysis's groups: the pins updated (open), kept on their major, unchanged, each with the known
- * CVEs it fixes or leaves, then the packages the chosen set pulls in.
+ * CVEs it fixes or leaves, then the packages the chosen set pulls in. A pin's versions stay open when a
+ * pick moves it to another group, and that group opens with it.
  */
-function PinGroups({ groups, explainSeverity, explainJump }: { groups: ReturnType<typeof pinGroups>; explainSeverity: boolean; explainJump: boolean }) {
+function PinGroups({ groups, explainSeverity, explainJump, ...choice }: { groups: ReturnType<typeof pinGroups>; explainSeverity: boolean; explainJump: boolean } & PinChoice) {
   const [open, setOpen] = useState<Set<string>>(new Set(["updated"]))
-  const toggle = (key: string) =>
+  const [openPins, setOpenPins] = useState<Set<string>>(new Set())
+  const isOpen = (kind: "updated" | "kept" | "unchanged") => open.has(kind) || groups[kind].some((row) => openPins.has(row.name))
+  const toggle = (kind: "updated" | "kept" | "unchanged") => {
+    const closing = isOpen(kind)
     setOpen((was) => {
       const next = new Set(was)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
+      if (closing) next.delete(kind)
+      else next.add(kind)
+      return next
+    })
+    if (closing) setOpenPins((was) => new Set([...was].filter((name) => !groups[kind].some((row) => row.name === name))))
+  }
+  const togglePin = (name: string) =>
+    setOpenPins((was) => {
+      const next = new Set(was)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
       return next
     })
   const severityAt = explainSeverity ? groups.updated.find((row) => total(row.fixed) > 0)?.name : undefined
@@ -1038,7 +1127,19 @@ function PinGroups({ groups, explainSeverity, explainJump }: { groups: ReturnTyp
   return (
     <div className="overflow-hidden rounded-xl border border-rule bg-bg">
       {(["updated", "kept", "unchanged"] as const).map((kind, index) => (
-        <PinGroup key={kind} kind={kind} first={index === 0} rows={groups[kind]} open={open.has(kind)} onToggle={() => toggle(kind)} severityAt={severityAt} explainJump={kind === "kept" && explainJump} />
+        <PinGroup
+          key={kind}
+          kind={kind}
+          first={index === 0}
+          rows={groups[kind]}
+          open={isOpen(kind)}
+          onToggle={() => toggle(kind)}
+          severityAt={severityAt}
+          explainJump={kind === "kept" && explainJump}
+          openPins={openPins}
+          onTogglePin={togglePin}
+          {...choice}
+        />
       ))}
       <div data-group="pulled-in" className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-rule px-4 py-2">
         <CornerDownRight aria-hidden="true" className="size-4 flex-none text-ink-2" />
@@ -1062,16 +1163,27 @@ interface PinGroupProps {
   /** The pin whose row explains severities. */
   severityAt?: string
   explainJump: boolean
+  openPins: Set<string>
+  onTogglePin: (name: string) => void
 }
 
-function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump }: PinGroupProps) {
+/** The developer's pick under a row's version, when it differs from the proposal. */
+const YOUR_CHOICE = (
+  <span className="mt-0.5 flex h-[22px] w-max items-center gap-1 rounded-full border border-info-line bg-info-tint px-2 text-xs font-medium text-info">
+    <UserRound aria-hidden="true" className="size-3.5 flex-none" />
+    Your choice
+  </span>
+)
+
+function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, openPins, onTogglePin, versions, chosen, onChoose }: PinGroupProps & PinChoice) {
   const [all, setAll] = useState(false)
   const look = PIN_GROUPS[kind]
   const Icon = look.icon
   const fixed = total(rows.flatMap((row) => row.fixed))
   const left = [0, 1, 2, 3, 4].map((i) => rows.reduce((sum, row) => sum + (row.left[i] ?? 0), 0))
-  const shownRows = all ? rows : rows.slice(0, FIRST_ROWS)
+  const shownRows = all ? rows : rows.filter((row, i) => i < FIRST_ROWS || openPins.has(row.name))
   const th = "py-2 pr-3 text-left text-xs font-semibold text-muted"
+  const columns = kind === "updated" ? 5 : 3
   const summary =
     kind === "updated" ? (
       <>
@@ -1113,7 +1225,8 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump }
             <thead>
               <tr className="border-b border-rule">
                 <th scope="col" className={th}>Package</th>
-                <th scope="col" className={th}>{kind === "kept" ? "Kept to next major" : "Version"}</th>
+                {/* Two calendar versions, 2023.7.22 → 2024.7.4, hold on one line. */}
+                <th scope="col" className={cn(th, "min-w-44")}>{kind === "kept" ? "Kept to next major" : "Version"}</th>
                 <th scope="col" className={th}>{kind === "updated" ? "Known CVEs fixed" : "Known CVEs"}</th>
                 {kind === "updated" ? <th scope="col" className={th}>Left</th> : null}
                 {kind === "updated" ? <th scope="col" className={cn(th, "pr-0")}>Release age</th> : null}
@@ -1127,41 +1240,65 @@ function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump }
                     fixed in <strong className={cn(mono, "font-semibold text-ink")}>{row.fixedIn}</strong>
                   </span>
                 ) : null
+                const shown = row.declared ?? row.name
+                const list = versions(row.name)
+                const opened = list !== undefined && openPins.has(row.name)
+                const chevron = list ? (
+                  <Button type="button" variant="ghost" size="icon" className="-mt-1.5 -mr-1 flex-none text-muted" aria-expanded={opened} aria-label={`Versions of ${shown}`} onClick={() => onTogglePin(row.name)}>
+                    {opened ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                  </Button>
+                ) : null
+                const mine = chosen[row.name] !== undefined && chosen[row.name] !== row.from
                 return (
-                  <tr key={row.name} className="border-b border-rule last:border-b-0">
-                    <td className="py-2 pr-3 align-top">
-                      <span className="block font-medium text-ink [overflow-wrap:anywhere]">{row.declared ?? row.name}</span>
-                      {row.places.map((place) => (
-                        <span key={place} title={place} className="block max-w-full truncate text-xs text-muted">
-                          {place}
-                        </span>
-                      ))}
-                    </td>
-                    <td className="py-2 pr-3 align-top">
-                      {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
-                    </td>
-                    <td className="py-2 pr-3 align-top">
-                      <span className="inline-flex flex-wrap items-center gap-x-1">
-                        <SeverityCounts vector={kind === "updated" ? row.fixed : row.left} />
-                        {explain}
-                      </span>
-                      {kind === "updated" ? null : fixedIn}
-                    </td>
-                    {kind === "updated" ? (
+                  <Fragment key={row.name}>
+                    <tr className={cn("border-b border-rule", opened ? "border-b-0" : "last:border-b-0")}>
                       <td className="py-2 pr-3 align-top">
-                        <SeverityCounts vector={row.left} />
-                        {fixedIn}
+                        <span className="block font-medium text-ink [overflow-wrap:anywhere]">{shown}</span>
+                        {row.places.map((place) => (
+                          <span key={place} title={place} className="block max-w-full truncate text-xs text-muted">
+                            {place}
+                          </span>
+                        ))}
                       </td>
-                    ) : null}
-                    {kind === "updated" ? (
-                      <td className="py-2 align-top">
-                        <span className="flex items-start justify-between gap-2 text-ink-2">
-                          <span className="whitespace-nowrap">{row.age ?? "no date"}</span>
-                          <ChevronRight aria-hidden="true" className="mt-0.5 size-4 flex-none text-muted" />
+                      <td className="py-2 pr-3 align-top">
+                        {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
+                        {mine ? YOUR_CHOICE : null}
+                      </td>
+                      <td className="py-2 pr-3 align-top">
+                        <span className="flex items-start justify-between gap-2">
+                          <span>
+                            <span className="inline-flex flex-wrap items-center gap-x-1">
+                              <SeverityCounts vector={kind === "updated" ? row.fixed : row.left} />
+                              {explain}
+                            </span>
+                            {kind === "updated" ? null : fixedIn}
+                          </span>
+                          {kind === "updated" ? null : chevron}
                         </span>
                       </td>
+                      {kind === "updated" ? (
+                        <td className="py-2 pr-3 align-top">
+                          <SeverityCounts vector={row.left} />
+                          {fixedIn}
+                        </td>
+                      ) : null}
+                      {kind === "updated" ? (
+                        <td className="py-2 align-top">
+                          <span className="flex items-start justify-between gap-2 text-ink-2">
+                            <span className="whitespace-nowrap">{row.age ?? "no date"}</span>
+                            {chevron}
+                          </span>
+                        </td>
+                      ) : null}
+                    </tr>
+                    {opened ? (
+                      <tr className="border-b border-rule-2 last:border-b-0">
+                        <td colSpan={columns} className="p-0">
+                          <VersionList pin={shown} options={list.options} jump={list.jump} chosen={row.to} onChoose={(version) => onChoose(row.name, version)} />
+                        </td>
+                      </tr>
                     ) : null}
-                  </tr>
+                  </Fragment>
                 )
               })}
             </tbody>
