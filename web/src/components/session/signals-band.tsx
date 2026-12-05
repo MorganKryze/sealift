@@ -223,7 +223,7 @@ function Unread({ rows }: { rows: Signalled[] }) {
       </h2>
       <ul className="mt-1 grid gap-1 text-[13px]">
         {rows.map((s) => (
-          <li key={`${s.name}@${s.version}`} className="flex flex-wrap items-baseline gap-x-1.5">
+          <li key={s.name} className="flex flex-wrap items-baseline gap-x-1.5">
             <span className="font-medium text-ink [overflow-wrap:anywhere]">{s.name}</span>
             <span className="font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">{s.version}</span>
             <span className="text-muted [overflow-wrap:anywhere]">{`Not read: ${(s.notRead ?? []).join(", ")}.`}</span>
@@ -234,7 +234,16 @@ function Unread({ rows }: { rows: Signalled[] }) {
   )
 }
 
-const unreadOf = (signalled: Signalled[]) => signalled.filter((s) => s.signals.length === 0 && (s.notRead?.length ?? 0) > 0)
+/** The packages with facts not read, one per name: its versions in the order read, what was not read merged. */
+function unreadOf(signalled: Signalled[]): Signalled[] {
+  const byName = new Map<string, Signalled>()
+  for (const s of signalled) {
+    if (s.signals.length > 0 || (s.notRead?.length ?? 0) === 0) continue
+    const seen = byName.get(s.name)
+    byName.set(s.name, seen ? { ...seen, version: `${seen.version}, ${s.version}`, notRead: [...new Set([...(seen.notRead ?? []), ...(s.notRead ?? [])])] } : s)
+  }
+  return [...byName.values()]
+}
 
 /** True when the band has a row to show. */
 export function signalsShown({ needs, signalled }: Pick<SignalsBandProps, "needs" | "signalled">): boolean {
