@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
-import { pinGroups, pipCveTotals, pipGroups, pipNeededReasons, pipReasonsToSend, pipWaiting, ranked } from "@/lib/pipReview"
+import { pinGroups, pipCveTotals, pipGroups, pipNeededReasons, pipReasonsToSend, pipWaiting, ranked, sameLine } from "@/lib/pipReview"
 
 const target = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
 const wheel = (name: string, version: string) => ({ file: `${name}-${version}-py3-none-any.whl`, url: `https://files.example/${name}`, sha256: "a".repeat(64), size: 1000 })
@@ -250,6 +250,16 @@ describe("pinGroups", () => {
     expect(chosen).toMatchObject({ to: "3.1.5", fixed: [0, 0, 1, 0, 0], left: [0, 0, 1, 0, 0], fixedIn: "3.1.6", age: "23 months" })
     // A version outside the line fixes urllib3's CVE: kept on its major, it names no fix.
     expect(pinGroups(rankedResult, {}, NOW).kept[0].fixedIn).toBeUndefined()
+  })
+
+  it("keeps a calendar-version pin on its line across years, so its fix on the next year counts", () => {
+    expect(sameLine("2023.7.22", "2024.7.4")).toBe(true)
+    // Either side read as a date keeps the line, as the server's rule does.
+    expect(sameLine("0.9.1", "2023.1.0")).toBe(true)
+    expect(sameLine("2023.1.0", "0.9.1")).toBe(true)
+    expect(sameLine("1!2023.7.22", "2024.7.4")).toBe(false)
+    const kept = pinGroups(rankedResult, { certifi: "2023.7.22" }, NOW).unchanged.find((row) => row.name === "certifi")
+    expect(kept).toMatchObject({ from: "2023.7.22", to: "2023.7.22", fixedIn: "2024.7.4" })
   })
 
   it("treats an analysis without pins as today's", () => {
