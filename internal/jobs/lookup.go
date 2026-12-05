@@ -276,6 +276,14 @@ func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, project *sto
 	}
 	_, exists := p.Versions[req.Version]
 	if !settle(store.NPM, out, versions, p.Published, cut, req.Version, exists) {
+		// npm leaves a taken-down package with only its security holder:
+		// OSV says why, so the lookup asks it about that version.
+		if _, held := p.Versions[npmSecurityHolder]; held && req.Version == "" && out.State == LookupNotAvailable && out.Accepted == "" {
+			out.Version = npmSecurityHolder
+			if _, refused, _ := s.refuseMalicious(ctx, req, out); !refused {
+				out.Version = ""
+			}
+		}
 		return
 	}
 	meta := p.Versions[out.Version]
@@ -292,25 +300,8 @@ func (s *Service) lookupNPM(ctx context.Context, req LookupRequest, project *sto
 // leaves the facts unchecked, with no check time: Analyse stays open, and
 // the add's analysis asks again.
 func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project *store.Project, p npm.Packument, out *Lookup) {
-	s.mu.Lock()
-	client := s.osv
-	s.mu.Unlock()
-	if client == nil {
-		return
-	}
-	pkg := osv.Package{Ecosystem: "npm", Name: out.Name, Version: out.Version}
-	listed, err := client.Malicious(ctx, []osv.Package{pkg}, 1)
-	if err != nil {
-		logNoAnswer(req, "osv", err)
-		return
-	}
-	now := time.Now
-	if s.now != nil {
-		now = s.now
-	}
-	at := now().UTC()
-	if entries := maliciousOf(pkg, listed[pkg], false); len(entries) > 0 {
-		out.State, out.Refused, out.CheckedAt = LookupRefused, &Refusal{Kind: "malicious", Entries: entries}, instant(at)
+	at, refused, ok := s.refuseMalicious(ctx, req, out)
+	if refused || !ok {
 		return
 	}
 	held := map[string][]string{}
@@ -346,6 +337,38 @@ func (s *Service) lookupSignals(ctx context.Context, req LookupRequest, project 
 		out.Signals = found.Signals
 	}
 	out.CheckedAt = instant(at)
+}
+
+// npmSecurityHolder is the version npm publishes in place of a package it
+// took down.
+const npmSecurityHolder = "0.0.1-security"
+
+// refuseMalicious asks OSV about the version out takes and refuses it when
+// the malicious-packages list names it. ok is false when OSV is not set
+// or does not answer; at is the time of the answer.
+func (s *Service) refuseMalicious(ctx context.Context, req LookupRequest, out *Lookup) (at time.Time, refused, ok bool) {
+	s.mu.Lock()
+	client := s.osv
+	s.mu.Unlock()
+	if client == nil {
+		return at, false, false
+	}
+	pkg := osv.Package{Ecosystem: "npm", Name: out.Name, Version: out.Version}
+	listed, err := client.Malicious(ctx, []osv.Package{pkg}, 1)
+	if err != nil {
+		logNoAnswer(req, "osv", err)
+		return at, false, false
+	}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	at = now().UTC()
+	if entries := maliciousOf(pkg, listed[pkg], false); len(entries) > 0 {
+		out.State, out.Refused, out.CheckedAt = LookupRefused, &Refusal{Kind: "malicious", Entries: entries}, instant(at)
+		return at, true, true
+	}
+	return at, false, true
 }
 
 // OSVHost is the host the service asks OSV at, "" with no client.

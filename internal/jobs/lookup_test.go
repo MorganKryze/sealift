@@ -984,3 +984,35 @@ func TestLookupOffersTheBinaryPackageWhenTheIndexHoldsItWithAWheel(t *testing.T)
 		})
 	}
 }
+
+func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderAsksOSVAndRefusesIt(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"velnoric": {
+		"0.0.0-stage":    {time: "2026-01-01T00:00:00Z", user: "mallory"},
+		"0.0.1-security": {time: "2026-02-01T00:00:00Z", user: "npm"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	var asked []string
+	svc.SetOSV(&osv.Client{URL: fakeMalware(t, map[string]string{"velnoric@0.0.1-security": "MAL-2026-21146"}, nil, &asked).URL})
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "velnoric"})
+	if got.State != LookupRefused || got.Refused == nil || got.Refused.Kind != "malicious" || got.Version != "0.0.1-security" {
+		t.Fatalf("lookup = %+v, want 0.0.1-security refused as malicious", got)
+	}
+	if len(got.Refused.Entries) != 1 || got.Refused.Entries[0].ID != "MAL-2026-21146" || got.CheckedAt == "" {
+		t.Errorf("refusal = %+v, checked %q; want MAL-2026-21146 with a check time", got.Refused, got.CheckedAt)
+	}
+	if !slices.Equal(asked, []string{"velnoric@0.0.1-security"}) {
+		t.Errorf("OSV asked about %q, want the security holder", asked)
+	}
+}
+
+func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderOSVDoesNotListStaysNotAvailable(t *testing.T) {
+	reg := &fakeRegistry{packages: map[string]map[string]npmVersion{"velnoric": {
+		"0.0.1-security": {time: "2026-02-01T00:00:00Z", user: "npm"},
+	}}}
+	svc, _ := newLookupService(t, reg, nil)
+	svc.SetOSV(&osv.Client{URL: fakeMalware(t, nil, nil, nil).URL})
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.NPM, Name: "velnoric"})
+	if got.State != LookupNotAvailable || got.Refused != nil || got.Signals != nil {
+		t.Errorf("lookup = %+v, want not available with nothing read", got)
+	}
+}
