@@ -355,3 +355,18 @@ func TestWriteRequirementsInfoLeavesThePinsLinesOutPastTheReadBound(t *testing.T
 		})
 	}
 }
+
+func TestWriteRequirementsInfoRefusesAnIndexOverTheBoundWithoutLines(t *testing.T) {
+	s := openTestStore(t)
+	writeExportDir(t, s, "20260917T101502Z", map[string]string{"manifest.json": `{"analysisId":"20260916T090000Z"}`})
+	// A pin name of 3 MiB of "<" marshals to about 18 MiB, lines or not.
+	pin := RequirementsPin{Name: strings.Repeat("<", 3<<20), Line: 1, From: "1.0", To: "1.1", Before: []string{"a"}, After: []string{"b"}}
+	info := RequirementsInfo{Files: []RequirementsChange{{Name: "requirements.txt", SHA256: strings.Repeat("ab", 32), Pins: []RequirementsPin{pin}}}}
+	dir := filepath.Join(s.Root(), "projects", "proj-1", "exports", "20260917T101502Z")
+	if err := s.WriteRequirementsInfo(dir, info); err == nil {
+		t.Fatal("WriteRequirementsInfo wrote an index the store cannot read back")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "requirements.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("requirements.json after the refusal: %v, want none", err)
+	}
+}
