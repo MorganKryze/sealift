@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -669,6 +670,32 @@ func TestChartNotes(t *testing.T) {
 			t.Errorf("err = %v, want the placeholder refusal", err)
 		}
 	})
+	t.Run("notes with sign-in off name the proxy's duties and the header", func(t *testing.T) {
+		for header, args := range map[string][]string{
+			"X-Auth-Request-Access-Token": signInOffValues,
+			"X-Other":                     append(append([]string{}, signInOffValues...), "--set", "token.header=X-Other"),
+		} {
+			notes := installNotes(t, args...)
+			if !strings.Contains(notes, signInNotes(header)) {
+				t.Errorf("notes lack the sign-in paragraph for %s:\n%s", header, notes)
+			}
+			if strings.Contains(notes, "nginx.ingress.kubernetes.io/") {
+				t.Errorf("notes print an annotation with sign-in off:\n%s", notes)
+			}
+		}
+		if notes := installNotes(t, ingressValues...); strings.Contains(notes, "Sign-in:") {
+			t.Errorf("notes print the sign-in paragraph with sign-in on:\n%s", notes)
+		}
+	})
+	t.Run("notes with the ingress off and sign-in off print no annotation", func(t *testing.T) {
+		notes := installNotes(t, "--set", "ingress.auth.enabled=false")
+		if !strings.Contains(notes, signInNotes("X-Auth-Request-Access-Token")) {
+			t.Errorf("notes lack the sign-in paragraph:\n%s", notes)
+		}
+		if strings.Contains(notes, "nginx.ingress.kubernetes.io/") {
+			t.Errorf("notes print an annotation with sign-in off:\n%s", notes)
+		}
+	})
 }
 
 // TestChartSettingsLoad loads the settings the chart renders through the
@@ -858,6 +885,151 @@ func TestChartIngress(t *testing.T) {
 			t.Errorf("notes lack the address:\n%s", notes)
 		}
 	})
+	t.Run("sign-in off renders no sign-in annotation", func(t *testing.T) {
+		off := find(t, mustRender(t, signInOffValues...), "Ingress", "")
+		annotations, _ := at(off, "metadata", "annotations").(map[string]any)
+		for key := range annotations {
+			if strings.Contains(key, "auth-") {
+				t.Errorf("annotation %s rendered with sign-in off", key)
+			}
+		}
+		if !reflect.DeepEqual(off["spec"], ing["spec"]) {
+			t.Errorf("spec with sign-in off = %v, want the spec with sign-in on %v", off["spec"], ing["spec"])
+		}
+		if got, want := at(off, "metadata", "name"), at(ing, "metadata", "name"); got != want {
+			t.Errorf("name with sign-in off = %v, want %v", got, want)
+		}
+	})
+	// Written here: helm splits -f on commas, and the subtest's name holds one.
+	nullAddresses := writeValues(t, "ingress:\n  auth:\n    url: ~\n    signin: ~\n")
+	t.Run("sign-in off renders with an empty, null or absent url and signin", func(t *testing.T) {
+		for name, args := range map[string][]string{
+			"absent": nil,
+			"empty":  {"--set", "ingress.auth.url=", "--set", "ingress.auth.signin="},
+			"null":   {"-f", nullAddresses},
+		} {
+			docs, err := render(t, append(append([]string{}, signInOffValues...), args...)...)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			if got := at(find(t, docs, "Ingress", ""), "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-url"); got != nil {
+				t.Errorf("%s: auth-url = %v, want none", name, got)
+			}
+		}
+	})
+	t.Run("a null switch keeps sign-in on", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  auth:\n    enabled: ~\n")
+		ing := find(t, mustRender(t, append([]string{"-f", values}, ingressValues...)...), "Ingress", "")
+		for _, key := range signInKeys {
+			if at(ing, "metadata", "annotations", key) == nil {
+				t.Errorf("annotation %s missing with a null switch", key)
+			}
+		}
+	})
+	t.Run("a null auth block keeps sign-in on and asks for the url", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  enabled: true\n  host: sealift.example.internal\n  auth: ~\n")
+		_, err := render(t, "-f", values)
+		if err == nil || !strings.Contains(err.Error(), "ingress.auth.url is required") {
+			t.Errorf("err = %v, want ingress.auth.url is required", err)
+		}
+	})
+	t.Run("a switch that is not a boolean is refused", func(t *testing.T) {
+		for _, v := range []string{`"false"`, `"no"`, "0", "[]", "{x: 1}"} {
+			values := writeValues(t, "ingress:\n  auth:\n    enabled: "+v+"\n")
+			for mode, args := range map[string][]string{"ingress on": ingressValues, "ingress off": nil} {
+				_, err := render(t, append([]string{"-f", values}, args...)...)
+				if err == nil || !strings.Contains(err.Error(), "ingress.auth.enabled must be true or false") {
+					t.Errorf("%s, %s: err = %v, want ingress.auth.enabled must be true or false", v, mode, err)
+				}
+			}
+		}
+	})
+	t.Run("an address without http or https is refused", func(t *testing.T) {
+		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
+			for _, v := range []string{"auth.example.internal/oauth2/auth", "ftp://auth.example.internal/oauth2/auth"} {
+				_, err := render(t, append(append([]string{}, ingressValues...), "--set", key+"="+v)...)
+				want := key + " must be an http or https address, got " + v
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want %q", err, want)
+				}
+			}
+		}
+	})
+	t.Run("an http auth-url and an upper-case HTTPS signin are accepted", func(t *testing.T) {
+		ing := find(t, mustRender(t, append(append([]string{}, ingressValues...),
+			"--set", "ingress.auth.url=http://auth.example.internal/oauth2/auth",
+			"--set", "ingress.auth.signin=HTTPS://auth.example.internal/oauth2/start")...), "Ingress", "")
+		if got := at(ing, "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-url"); got != "http://auth.example.internal/oauth2/auth" {
+			t.Errorf("auth-url = %v", got)
+		}
+		if got := at(ing, "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-signin"); got != "HTTPS://auth.example.internal/oauth2/start" {
+			t.Errorf("auth-signin = %v", got)
+		}
+	})
+	t.Run("a sign-in address while sign-in is off is refused", func(t *testing.T) {
+		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
+			for mode, args := range map[string][]string{"ingress on": signInOffValues, "ingress off": {"--set", "ingress.auth.enabled=false"}} {
+				_, err := render(t, append(append([]string{}, args...), "--set", key+"=https://auth.example.internal/oauth2/auth")...)
+				want := key + " must be empty while ingress.auth.enabled is false"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: err = %v, want %q", mode, err, want)
+				}
+			}
+		}
+	})
+	t.Run("user sign-in annotations are dropped while sign-in is off", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/auth-url: https://auth.example.internal/oauth2/auth\n    nginx.ingress.kubernetes.io/auth-signin: https://auth.example.internal/oauth2/start\n    nginx.ingress.kubernetes.io/auth-response-headers: X-Other\n    nginx.ingress.kubernetes.io/proxy-body-size: 8m\n")
+		out, err := run(t, append([]string{"template", "rel", chartDir, "-f", testValues, "-f", values, "--show-only", "templates/ingress.yaml"}, signInOffValues...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range signInKeys {
+			if strings.Contains(out, key+":") {
+				t.Errorf("%s rendered with sign-in off:\n%s", key, out)
+			}
+		}
+		if !strings.Contains(out, "nginx.ingress.kubernetes.io/proxy-body-size: 8m") {
+			t.Errorf("other user annotations were dropped:\n%s", out)
+		}
+	})
+	t.Run("the rest of the render does not depend on sign-in", func(t *testing.T) {
+		withoutIngress := func(docs []map[string]any) []map[string]any {
+			var out []map[string]any
+			for _, d := range docs {
+				if d["kind"] != "Ingress" {
+					out = append(out, d)
+				}
+			}
+			return out
+		}
+		on := withoutIngress(mustRender(t, ingressValues...))
+		off := withoutIngress(mustRender(t, signInOffValues...))
+		if !reflect.DeepEqual(on, off) {
+			t.Errorf("render with sign-in off differs beyond the Ingress:\non  %v\noff %v", kinds(on), kinds(off))
+		}
+	})
+	t.Run("the settings rendered with sign-in off load with the named header", func(t *testing.T) {
+		s := loadRendered(t, mustRender(t, append(append([]string{}, signInOffValues...), "--set", "token.header=X-Other")...))
+		if err := s.CheckService(); err != nil {
+			t.Fatalf("CheckService: %v", err)
+		}
+		if s.Token.Header != "X-Other" {
+			t.Errorf("header = %q, want X-Other", s.Token.Header)
+		}
+	})
+}
+
+// signInOffValues render an Ingress that signs no one in: a proxy outside
+// the cluster does.
+var signInOffValues = []string{"--set", "ingress.enabled=true", "--set", "ingress.host=sealift.example.internal",
+	"--set", "ingress.auth.enabled=false"}
+
+var signInKeys = []string{"nginx.ingress.kubernetes.io/auth-url", "nginx.ingress.kubernetes.io/auth-signin", "nginx.ingress.kubernetes.io/auth-response-headers"}
+
+// signInNotes is the notes' paragraph for sign-in at a proxy outside the cluster.
+func signInNotes(header string) string {
+	return "Sign-in: ingress.auth.enabled is false, so no Ingress annotation signs users in. The proxy in front of the cluster must sign users in and send the others to sign in, set the header " + header + " from the sign-in answer on every request, replacing any value the client sent, and pass the renewed session cookie to the browser on every answer, errors included, with a 16k buffer for the sign-in answer. The runbook's section Sign-in at a proxy outside the cluster shows how."
 }
 
 func TestChartNetworkPolicy(t *testing.T) {

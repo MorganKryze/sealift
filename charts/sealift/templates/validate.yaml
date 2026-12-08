@@ -6,3 +6,12 @@
 {{- fail (printf "%s must be an https address, got %s" $key $v) -}}
 {{- end -}}
 {{- end -}}
+{{- /* Sign-in runs at the Ingress unless the switch is false; then no sign-in address may be left. */ -}}
+{{- if not (include "sealift.signIn" .) -}}
+{{- $auth := default dict .Values.ingress.auth -}}
+{{- range $key := list "url" "signin" -}}
+{{- if get $auth $key -}}
+{{- fail (printf "ingress.auth.%s must be empty while ingress.auth.enabled is false" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `ingress.auth.enabled` in the import chart, true by default, for a proxy outside the cluster that signs users in. Set to the boolean false, it renders the Ingress with no sign-in annotation and refuses a value left in `ingress.auth.url` or `ingress.auth.signin`; any value other than true or false fails the render. The install notes then say what the proxy in front must do: sign users in, set the header `token.header` names on every request in place of the client's value, and pass the renewed session cookie to the browser, with a 16k buffer for the sign-in answer. The service still checks every token against the realm's keys. With sign-in on, the chart now refuses a sign-in address that does not start with `http://` or `https://`.
+
 ## [0.12.0] - 2026-12-08
 
 ### Added

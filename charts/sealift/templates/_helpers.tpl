@@ -12,6 +12,28 @@
 {{- $s -}}
 {{- end -}}
 
+{{/* sealift.address takes (list "<key>" <value>) and returns the value as sealift.value does, or fails when it is not an http or https address. */}}
+{{- define "sealift.address" -}}
+{{- $s := include "sealift.value" . -}}
+{{- if not (regexMatch "^(?i)https?://" $s) -}}
+{{- fail (printf "%s must be an http or https address, got %s" (index . 0) $s) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+
+{{/* sealift.signIn returns true unless ingress.auth.enabled is the boolean false. A null switch or a null auth block reads as true, since Helm drops a key set to null; any other value fails. */}}
+{{- define "sealift.signIn" -}}
+{{- $auth := default dict .Values.ingress.auth -}}
+{{- $on := true -}}
+{{- if not (kindIs "invalid" $auth.enabled) -}}
+{{- if not (kindIs "bool" $auth.enabled) -}}
+{{- fail "ingress.auth.enabled must be true or false" -}}
+{{- end -}}
+{{- $on = $auth.enabled -}}
+{{- end -}}
+{{- if $on }}true{{ end -}}
+{{- end -}}
+
 {{- define "sealift.name" -}}
 {{- .Chart.Name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
