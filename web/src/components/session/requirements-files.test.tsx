@@ -113,6 +113,14 @@ describe("RequirementsFiles", () => {
     expect(all).toHaveAttribute("aria-expanded", "true")
   })
 
+  it("breaks a long file name at its separators and lets the chip follow the text", () => {
+    renderFiles(info([file("requirements-claims-risk.txt", [pin("Django", 7, "4.2.11", "4.2.16", { hashes: "rewritten" })])]))
+    const toggle = fileToggle("requirements-claims-risk.txt")
+    const name = within(toggle).getByText((_, el) => el?.textContent === "requirements-claims-risk.txt" && el.classList.contains("font-mono"))
+    expect(name.querySelectorAll("wbr")).toHaveLength(3)
+    expect(name.parentElement?.contains(within(toggle).getByText("rewritten"))).toBe(true)
+  })
+
   it("marks --hash rewritten and --hash dropped per file", () => {
     renderFiles(
       info([

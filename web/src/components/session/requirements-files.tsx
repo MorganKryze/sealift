@@ -134,6 +134,16 @@ function Unchanged({ count }: { count: number }) {
   )
 }
 
+/** A file name with a break offered after each separator, so a narrow row breaks it there before any letter. */
+function breakable(name: string): ReactNode {
+  return name.split(/(?<=[-_./])/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ))
+}
+
 function HashChip({ tone, children }: { tone: "ok" | "warn"; children: ReactNode }) {
   const Icon = tone === "ok" ? Check : TriangleAlert
   return (
@@ -175,10 +185,11 @@ function FileItem({ file, href, open, onToggle, shown, whole, onWhole, written, 
     <li className="relative border-b border-rule">
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={onToggle} className="flex min-h-12 w-full items-center gap-3 px-4 py-2 text-left [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover">
         <FilePenLine aria-hidden="true" className="size-4 flex-none text-muted" />
+        {/* The chip flows after the text and wraps under it on a narrow screen, so the name keeps the row's width. */}
         <span className="min-w-0 flex-1 text-[13px] text-muted [overflow-wrap:anywhere]">
-          <span className="font-mono text-ink">{file.name}</span> {figure(count)} {file.constraints ? plural(count, "constraint", "constraints") : plural(count, "pin", "pins")} changed
+          <span className="font-mono text-ink">{breakable(file.name)}</span> {figure(count)} {file.constraints ? plural(count, "constraint", "constraints") : plural(count, "pin", "pins")} changed
+          {off > 0 ? <span className="ml-2 inline-block align-middle"><HashChip tone="warn">dropped</HashChip></span> : rewritten(file) ? <span className="ml-2 inline-block align-middle"><HashChip tone="ok">rewritten</HashChip></span> : null}
         </span>
-        {off > 0 ? <HashChip tone="warn">dropped</HashChip> : rewritten(file) ? <HashChip tone="ok">rewritten</HashChip> : null}
         {/* Room for the download link, which sits over the row beside the chevron. */}
         <span aria-hidden="true" className="w-8 flex-none" />
         {open ? <ChevronDown aria-hidden="true" className="size-4 flex-none text-muted" /> : <ChevronRight aria-hidden="true" className="size-4 flex-none text-muted" />}

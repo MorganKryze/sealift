@@ -253,6 +253,18 @@ function worstRequirements() {
   )
 }
 
+// A long file name whose hashes were rewritten, among many files: the chip must not squeeze the name on a phone.
+function longNamed() {
+  const pins = (file, n) => Array.from({ length: n }, (_, i) => moved(`${file}-lib-${i}`, 2 + i * 3, `1.${i}.0`, `1.${i}.1`))
+  return requirementsInfo(
+    [
+      changed("requirements/services/claims-risk-scoring-batch-eu-west-reporting.txt", [moved("opencv-python-headless", 4, "4.9.0.80", "4.10.0.84", { hashes: "rewritten", files: 6 }), ...pins("claims", 3)]),
+      ...["requirements.txt", "constraints.txt", "requirements-dev.txt", "requirements-ml.txt", "requirements-docs.txt", "requirements-test.txt", "requirements-airflow.txt"].map((name) => changed(name, pins(name.replace(/\.txt$/, ""), 2))),
+    ],
+    { unchanged: 2 },
+  )
+}
+
 // A null review is a manifest.json with none, as 0.7.0 wrote it.
 // With no requirements record, Sealed asks the zip's route: a 404 says nothing was rewritten, unread answers the
 // 500 an index that does not read gets.
@@ -299,6 +311,13 @@ export const states = [
   { path: PATH, name: "sealed, a pin's hashes rewritten", before: sealed({ requirements: REWRITTEN }), click: [button("Line 7 as written")], ready: /--hash=sha256:[0-9a-f]{64} \\$/ },
   { path: PATH, name: "sealed, a pin's hashes dropped", before: sealed({ requirements: DROPPED }), ready: "Update your requirements files" },
   { path: PATH, name: "sealed, requirements files past the archive's bound", before: sealed({ requirements: { ...REWRITTEN, inArchive: false } }), ready: "Update your requirements files" },
+  {
+    path: PATH,
+    name: "sealed, a long file name among many files",
+    before: sealed({ requirements: longNamed() }),
+    ready: "Update your requirements files",
+    widths: [390, 640, 1024, 1280],
+  },
   {
     path: PATH,
     name: "sealed, the requirements worst case",
