@@ -38,7 +38,7 @@ function info(files: RequirementsInfo["files"], more: Partial<RequirementsInfo> 
 const renderFiles = (value: RequirementsInfo, projectId = "billing-api", exportId = "20261126T092000Z") =>
   render(<RequirementsFiles projectId={projectId} exportId={exportId} info={value} />)
 const block = () => screen.getByRole("region", { name: "Update your requirements files" })
-const fileToggle = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name.replace(/\./g, "\\.")} `) })
+const fileToggle = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `) })
 const pinRows = (name: string) => within(screen.getByRole("region", { name: `Changed pins in ${name}` })).getAllByRole("row").filter((row) => row.querySelector("td"))
 
 describe("RequirementsFiles", () => {

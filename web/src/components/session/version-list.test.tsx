@@ -22,7 +22,7 @@ const onJump = vi.fn()
 function renderList(more: { jump?: VersionOption; chosen?: string } = {}) {
   render(<VersionList pin="Pillow" options={OPTIONS} jump={more.jump} chosen={more.chosen ?? "10.3.0"} onChoose={onChoose} onJump={onJump} />)
 }
-const radio = (version: string) => screen.getByRole("radio", { name: new RegExp(`^${version.replace(/\./g, "\\.")}\\b`) })
+const radio = (version: string) => screen.getByRole("radio", { name: new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) })
 const rowOf = (version: string) => radio(version).closest("label") as HTMLElement
 
 beforeEach(() => {
