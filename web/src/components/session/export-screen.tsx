@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, Check, LoaderCircle, RotateCcw } from "lucide-react"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 
-import { ApiError, ProblemError, send } from "@/api/client"
+import { ApiError, ProblemError } from "@/api/client"
 import { cancelExport, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
 import { EraseProject, useInstance } from "@/components/ephemeral"
 import { FailureBlock } from "@/components/failure-block"
@@ -16,6 +16,7 @@ import { RequirementsFiles, type RequirementsInfo } from "@/components/session/r
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { useJobEvents } from "@/hooks/use-job-events"
+import { useMovedPins } from "@/hooks/use-moved-pins"
 import { useReasons, useSelection } from "@/hooks/use-selection"
 import { timeLeft } from "@/lib/analysisEvents"
 import { crossingName, readSeal } from "@/lib/crossings"
@@ -299,30 +300,13 @@ const ADD_FILE = "sealift-add.txt"
 /**
  * What Sealed says of a pip seal's requirements files: the export's record, or, when the seal moved no pin and
  * so wrote none, the analysis's files as they stand. A pip export from before rewritten files moved no pin either.
- * The record is also absent when the export's index did not read, so a missing record asks the zip's route
- * first: its 404 means nothing was rewritten, any other failure carries the cause to show.
  */
 function useRequirements(project: Project, analysis: Analysis, exported: Export): { info?: RequirementsInfo; error?: ApiError } {
-  const probe = !exported.requirements && project.ecosystem === "pip" && Boolean(analysis.pipResult)
-  const zip = useQuery({
-    queryKey: ["requirements-zip", project.id, exported.id],
-    queryFn: async () => {
-      try {
-        await send(`/api/projects/${encodeURIComponent(project.id)}/exports/${encodeURIComponent(exported.id)}/requirements.zip`, undefined, (status, problem) => new ApiError(status, problem))
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return null
-        throw error
-      }
-      return null
-    },
-    enabled: probe,
-    retry: false,
-    staleTime: Infinity,
-  })
+  const moved = useMovedPins(project.id, exported, project.ecosystem === "pip" && Boolean(analysis.pipResult))
   if (exported.requirements) return { info: exported.requirements }
-  if (!probe || !analysis.pipResult) return {}
-  if (zip.error instanceof ApiError) return { error: zip.error }
-  if (!zip.isSuccess) return {}
+  if (moved.state === "unread") return { error: moved.error }
+  if (moved.state !== "none" && moved.state !== "files") return {}
+  if (!analysis.pipResult) return {}
   const unchanged = analysis.pipResult.files.filter((name) => name !== ADD_FILE).length
   return { info: { files: [], unchanged, inArchive: true, readAt: analysis.createdAt } }
 }

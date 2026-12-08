@@ -843,6 +843,16 @@ describe("a review on the proposed versions", () => {
     vi.unstubAllGlobals()
   })
 
+  it("keeps Seal closed while it reads what the last archive sealed", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})))
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    // The step bar also names a Seal step once an archive is sealed; the page's Seal comes last.
+    expect(screen.getAllByRole("button", { name: /^Seal/ }).at(-1)).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText("Reading what the last archive sealed")).toBeDefined()
+    vi.unstubAllGlobals()
+  })
+
   it("says what the Current row and the newer versions count", () => {
     renderReview(choosing)
     const versions = openVersions("Jinja2")

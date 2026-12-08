@@ -4,10 +4,11 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiFetch, ProblemError } from "@/api/client"
-import { cancelExport, getAnalysisLog, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
+import { cancelExport, checkReview, getAnalysisLog, getSelection, queueExport, resolveSelection, type Analysis, type Export, type Project } from "@/api/projects"
 import { getInstance, getSigningKey, type Instance } from "@/api/settings"
 import type { StepId } from "@/components/step-bar"
 import { ExportScreen } from "@/components/session/export-screen"
+import { PipReviewScreen } from "@/components/session/pip-review-screen"
 import { useJobEvents } from "@/hooks/use-job-events"
 import { initialAnalysisEventsState, type AnalysisEventsState } from "@/lib/analysisEvents"
 
@@ -21,7 +22,7 @@ vi.mock("@/api/settings", async () => {
 })
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), cancelExport: vi.fn(), getAnalysisLog: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), cancelExport: vi.fn(), getAnalysisLog: vi.fn(), checkReview: vi.fn(), getSelection: vi.fn(), resolveSelection: vi.fn() }
 })
 vi.mock("@/hooks/use-job-events", () => ({ useJobEvents: vi.fn() }))
 vi.mock("@tanstack/react-router", () => ({
@@ -401,6 +402,37 @@ const renderPip = (record: Export) => renderScreen(record, { of: pipAnalysis, on
 const follows = (first: Element, then: Element) => (first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
 describe("a pip crossing", () => {
+  it("reopens Review on the pins as written after Sealed read an export that moved none", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    vi.mocked(checkReview).mockResolvedValue({ ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] } })
+    vi.mocked(resolveSelection).mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
+    vi.mocked(getSelection).mockImplementation(async () => ({ key: "k1", selection: { django: "4.2.11" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
+    vi.mocked(getInstance).mockResolvedValue({ ...instance(false), policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: "reason" } } } as Instance)
+    serve(() => Promise.resolve(PIP_MANIFEST))
+    const django = { name: "django", version: "4.2.11", places: [{ file: "requirements.txt", line: 3 }], proposed: "4.2.16", candidates: [{ version: "4.2.16", uploaded: "2024-09-03", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: [] }] }
+    const rankedAnalysis = { ...pipAnalysis, pipResult: { ...pipAnalysis.pipResult, pins: [django] } } as Analysis
+    const record = pipRecord({})
+    const on = { ...pipProject, analyses: [rankedAnalysis], exports: [record] } as unknown as Project
+    const shared = client()
+    const sealed = render(
+      <QueryClientProvider client={shared}>
+        <ExportScreen project={on} analysis={rankedAnalysis} relatedExport={record} onChanged={() => {}} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(fetched).toHaveBeenCalled())
+    await waitFor(() => expect(shared.getQueryState(["requirements-zip", on.id, record.id])?.status).toBe("success"))
+    sealed.unmount()
+    render(
+      <QueryClientProvider client={shared}>
+        <PipReviewScreen project={on} analysis={rankedAnalysis} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].selection).toEqual({ django: ["4.2.11"] }))
+    expect(fetched).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
   it("names the wheels and the size on the pip archive line", async () => {
     serve(() => Promise.resolve(PIP_MANIFEST))
     renderPip(pipRecord({}))

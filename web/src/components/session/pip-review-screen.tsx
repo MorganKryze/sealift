@@ -3,8 +3,8 @@ import { useNavigate } from "@tanstack/react-router"
 import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield } from "lucide-react"
 import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
-import { ApiError, ProblemError, send } from "@/api/client"
-import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type Export, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
+import { ApiError, ProblemError } from "@/api/client"
+import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
@@ -20,6 +20,7 @@ import { VersionList, YourChoice, type VersionOption } from "@/components/sessio
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
+import { useMovedPins } from "@/hooks/use-moved-pins"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
@@ -231,33 +232,6 @@ function shippedBy(result: PipAnalysisResult, kept: PipSelection): PipAnalysisRe
  * major jump, a CVE with no fix and a yanked release need), then the set against its previous crossing.
  * A reason is written in a panel, or the files are replaced by a new crossing of the project.
  */
-/**
- * Whether the last done export moved no pin. Such an export writes no requirements record, and neither does one
- * whose record did not read, so a missing record asks the zip's route: its 404 means nothing was rewritten, any
- * other failure carries the cause to show.
- */
-function useMovedNone(project: Project, sealed: Export | undefined, isRanked: boolean): { known: boolean; error?: ApiError } {
-  const probe = Boolean(sealed && !sealed.requirements && isRanked)
-  const zip = useQuery({
-    queryKey: ["requirements-zip", project.id, sealed?.id],
-    queryFn: async () => {
-      try {
-        await send(`/api/projects/${encodeURIComponent(project.id)}/exports/${encodeURIComponent(sealed?.id ?? "")}/requirements.zip`, undefined, (status, problem) => new ApiError(status, problem))
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return "none"
-        throw error
-      }
-      return "files"
-    },
-    enabled: probe,
-    retry: false,
-    staleTime: Infinity,
-  })
-  if (!probe) return { known: false }
-  if (zip.error instanceof ApiError) return { known: false, error: zip.error }
-  return { known: zip.data === "none" }
-}
-
 export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReviewScreenProps) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -270,9 +244,9 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // Opened again, Review starts on the choice the last done export of this analysis sealed.
   const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
   const [chosen, setChosen] = useState<Record<string, string>>(() => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
-  const movedNone = useMovedNone(project, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
+  const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
   const [seeded, setSeeded] = useState(false)
-  if (movedNone.known && !seeded) {
+  if (moved.state === "none" && !seeded) {
     setSeeded(true)
     if (Object.keys(chosen).length === 0) setChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
   }
@@ -417,7 +391,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     ...(wheelless.length > 0 ? [`${andList(wheelless)} ${wheelless.length === 1 ? "has" : "have"} a wheel for the target`] : []),
     ...(absent.length > 0 ? [`${andList(absent)} ${absent.length === 1 ? "is" : "are"} not in the archive, with a reason`] : []),
   ]
-  const cause = toolsWait ? "Opens once its tools are ready." :
+  const cause = moved.state === "reading" ? "Reading what the last archive sealed" :
+    toolsWait ? "Opens once its tools are ready." :
     setCause ? setCause :
     waiting.noWheel.length > 0
       ? `Opens once ${blockedCause.join(" and ")}.`
@@ -499,9 +474,9 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         </p>
         )}
       </div>
-      {movedNone.error ? (
+      {moved.state === "unread" ? (
         <p role="alert" className="mb-3 rounded-lg border border-severity-critical/40 bg-severity-critical/5 p-4 text-sm text-ink">
-          {`The choice the last archive sealed did not read: ${movedNone.error.problem?.detail ?? movedNone.error.problem?.title ?? movedNone.error.message}. Review shows the proposal.`}
+          {`The choice the last archive sealed did not read: ${moved.error.problem?.detail ?? moved.error.problem?.title ?? moved.error.message}. Review shows the proposal.`}
         </p>
       ) : null}
       {ready ? <ReadySummary before={pinned ? totals.before : undefined} after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
