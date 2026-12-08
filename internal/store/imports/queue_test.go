@@ -877,3 +877,62 @@ func TestQueueKeepsTheArchiveForARetryWhenTheReviewCouldNotBeKept(t *testing.T) 
 		t.Errorf("after the retry kept %+v, archiveRemoved %v; want the review kept and the archive removed", got.Kept, got.ArchiveRemoved())
 	}
 }
+
+func TestQueueKeepsTheArchiveForARetryWhenTheRequirementsFilesCouldNotBeKept(t *testing.T) {
+	s, _ := openStore(t, testRoot(t))
+	imp := newImport(t, s, "alice")
+	// A file where the kept files' directory goes makes their keep fail.
+	blocked := filepath.Join(s.dir(imp.User, imp.ID), requirementsDir)
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := []archive.RequirementsFile{signedFile("requirements.txt", "requests==2.32.3\n")}
+	removed := make(chan int, 2)
+	ran := make(chan struct{}, 2)
+	run := func(_ context.Context, i Import, _ string, p importer.Progress) (importer.Report, Remover) {
+		defer func() { ran <- struct{}{} }()
+		p.Signed(signedReview(), "")
+		p.Requirements(files, "")
+		n := i.Attempts[len(i.Attempts)-1].N
+		return completeReport(), func(context.Context) *Removal {
+			removed <- n
+			return &Removal{Removed: true}
+		}
+	}
+	q := NewQueue(s, run, quietLog())
+	q.Submit(imp.User, imp.ID)
+	waitFor(t, ran, "the first attempt")
+	q.Close()
+
+	got, err := s.Get(imp.User, imp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-removed:
+		t.Errorf("attempt %d removed the archive, though the requirements files were not kept", n)
+	default:
+	}
+	want := &Removal{Reason: "could not store the signed requirements files; nothing was removed, see the service log"}
+	if got.Outcome() != importer.OutcomeComplete || got.Kept == nil || !got.Kept.Review || !reflect.DeepEqual(got.Attempts[0].Removal, want) || got.ArchiveRemoved() {
+		t.Errorf("outcome %q, kept %+v, removal %+v, archiveRemoved %v; want complete with the review kept and the archive kept with %+v",
+			got.Outcome(), got.Kept, got.Attempts[0].Removal, got.ArchiveRemoved(), want)
+	}
+
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Retry(imp.User, imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	q = NewQueue(s, run, quietLog())
+	q.Submit(imp.User, imp.ID)
+	if n := waitFor(t, removed, "the retry's removal"); n != 2 {
+		t.Errorf("attempt %d removed the archive, want the retry", n)
+	}
+	q.Close()
+	entries, problem, err := s.Requirements(imp.User, imp.ID)
+	if err != nil || problem != "" || len(entries) != 1 || entries[0].Name != "requirements.txt" {
+		t.Errorf("after the retry kept %+v, problem %q, err %v; want requirements.txt", entries, problem, err)
+	}
+}

@@ -4,10 +4,11 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiFetch, ProblemError } from "@/api/client"
-import { cancelExport, getAnalysisLog, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
+import { cancelExport, checkReview, getAnalysisLog, getSelection, queueExport, resolveSelection, type Analysis, type Export, type Project } from "@/api/projects"
 import { getInstance, getSigningKey, type Instance } from "@/api/settings"
 import type { StepId } from "@/components/step-bar"
 import { ExportScreen } from "@/components/session/export-screen"
+import { PipReviewScreen } from "@/components/session/pip-review-screen"
 import { useJobEvents } from "@/hooks/use-job-events"
 import { initialAnalysisEventsState, type AnalysisEventsState } from "@/lib/analysisEvents"
 
@@ -21,7 +22,7 @@ vi.mock("@/api/settings", async () => {
 })
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), cancelExport: vi.fn(), getAnalysisLog: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), cancelExport: vi.fn(), getAnalysisLog: vi.fn(), checkReview: vi.fn(), getSelection: vi.fn(), resolveSelection: vi.fn() }
 })
 vi.mock("@/hooks/use-job-events", () => ({ useJobEvents: vi.fn() }))
 vi.mock("@tanstack/react-router", () => ({
@@ -398,8 +399,40 @@ const PIP_MANIFEST = {
 }
 const PIP_REASONS = { "major-jump:django": "Moved to Django 5.1 in branch django-5", "yanked:requests": "  Client tests pin 2.32.0 " }
 const renderPip = (record: Export) => renderScreen(record, { of: pipAnalysis, on: pipProject })
+const follows = (first: Element, then: Element) => (first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
 describe("a pip crossing", () => {
+  it("reopens Review on the pins as written after Sealed read an export that moved none", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    vi.mocked(checkReview).mockResolvedValue({ ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] } })
+    vi.mocked(resolveSelection).mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
+    vi.mocked(getSelection).mockImplementation(async () => ({ key: "k1", selection: { django: "4.2.11" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
+    vi.mocked(getInstance).mockResolvedValue({ ...instance(false), policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: "reason" } } } as Instance)
+    serve(() => Promise.resolve(PIP_MANIFEST))
+    const django = { name: "django", version: "4.2.11", places: [{ file: "requirements.txt", line: 3 }], proposed: "4.2.16", candidates: [{ version: "4.2.16", uploaded: "2024-09-03", key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes: [] }] }
+    const rankedAnalysis = { ...pipAnalysis, pipResult: { ...pipAnalysis.pipResult, pins: [django] } } as Analysis
+    const record = pipRecord({})
+    const on = { ...pipProject, analyses: [rankedAnalysis], exports: [record] } as unknown as Project
+    const shared = client()
+    const sealed = render(
+      <QueryClientProvider client={shared}>
+        <ExportScreen project={on} analysis={rankedAnalysis} relatedExport={record} onChanged={() => {}} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(fetched).toHaveBeenCalled())
+    await waitFor(() => expect(shared.getQueryState(["requirements-zip", on.id, record.id])?.status).toBe("success"))
+    sealed.unmount()
+    render(
+      <QueryClientProvider client={shared}>
+        <PipReviewScreen project={on} analysis={rankedAnalysis} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].selection).toEqual({ django: ["4.2.11"] }))
+    expect(fetched).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
   it("names the wheels and the size on the pip archive line", async () => {
     serve(() => Promise.resolve(PIP_MANIFEST))
     renderPip(pipRecord({}))
@@ -481,6 +514,56 @@ describe("a pip crossing", () => {
     expect(screen.getByText("Opens once a download starts")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("link", { name: "Download packages_pip.tar.gz" }))
     expect(screen.getByRole("link", { name: "Done" })).toHaveAttribute("href", "/")
+  })
+
+  it("keeps Done on the archive's download alone", async () => {
+    serve(() => Promise.resolve(PIP_MANIFEST))
+    const requirements: Export["requirements"] = {
+      files: [{ name: "requirements.txt", sha256: "d".repeat(64), pins: [{ name: "Django", line: 3, from: "4.2.11", to: "4.2.16", before: ["Django==4.2.11"], after: ["Django==4.2.16"] }] }],
+      unchanged: 0,
+      inArchive: true,
+      readAt: pipAnalysis.createdAt,
+    }
+    renderPip(pipRecord({ requirements }))
+    await screen.findByRole("heading", { level: 1, name: "Sealed" })
+    const block = screen.getByRole("region", { name: "Update your requirements files" })
+    expect(follows(screen.getByRole("region", { name: /^Reports/ }), block)).toBe(true)
+    fireEvent.click(within(block).getByRole("link", { name: "Download requirements.txt" }))
+    fireEvent.click(within(block).getByRole("link", { name: "Download 1 file" }))
+    expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(screen.getByRole("link", { name: "Download packages_pip.tar.gz" }))
+    expect(screen.getByRole("link", { name: "Done" })).toHaveAttribute("href", "/")
+  })
+
+  it("reads the analysis's files unchanged when the seal moved no pin", async () => {
+    serve(() => Promise.resolve(PIP_MANIFEST))
+    const probe = vi.fn<(url: string) => Promise<Response>>(() => Promise.resolve(new Response(JSON.stringify({ title: "Not Found", status: 404 }), { status: 404 })))
+    vi.stubGlobal("fetch", probe)
+    renderPip(pipRecord({}))
+    await screen.findByRole("heading", { level: 1, name: "Sealed" })
+    expect((await screen.findByText(/requirements file unchanged$/)).closest("p")).toHaveTextContent(/^1 requirements file unchanged$/)
+    expect(probe.mock.calls[0][0]).toMatch(/\/requirements\.zip$/)
+    expect(screen.queryByRole("region", { name: "Update your requirements files" })).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("names why the requirements files did not read rather than calling them unchanged", async () => {
+    serve(() => Promise.resolve(PIP_MANIFEST))
+    const problem = { title: "Internal Server Error", status: 500, detail: "store: read requirements.json for e1: unexpected end of JSON input" }
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify(problem), { status: 500 }))))
+    renderPip(pipRecord({}))
+    await screen.findByRole("heading", { level: 1, name: "Sealed" })
+    expect(await screen.findByText(/unexpected end of JSON input/)).toBeInTheDocument()
+    expect(screen.queryByText(/unchanged/)).toBeNull()
+    expect(screen.getByRole("link", { name: "Download packages_pip.tar.gz" })).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it("shows no requirements files on an npm crossing", async () => {
+    serve()
+    renderScreen(exportRecord({}))
+    await screen.findByRole("heading", { name: "Sealed" })
+    expect(screen.queryByText(/requirements/i)).toBeNull()
   })
 
   it("does not open Done on Download all with no file to carry", async () => {

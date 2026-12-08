@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -588,6 +589,9 @@ type Import struct {
 	// QueueAhead How many attempts run or wait before the latest one in the service's queue, whoever started them. Present only while the latest attempt is queued in this service; never stored, so absent from every import read after it left the queue.
 	QueueAhead *int `json:"queueAhead,omitempty"`
 
+	// Requirements The requirements files the signed manifest carried, kept beside the import's record and answered on getImport only, to the import's user. Absent when the manifest carried none, and from an import written before this release.
+	Requirements *ImportRequirements `json:"requirements,omitempty"`
+
 	// Signature A MinIO object as it was when the import was created
 	Signature *Object `json:"signature,omitempty"`
 }
@@ -656,6 +660,26 @@ type ImportReport struct {
 
 	// SealedBy The sealift version that sealed the archive, as its manifest names it. Absent before the manifest was read.
 	SealedBy *string `json:"sealedBy,omitempty"`
+}
+
+// ImportRequirements The requirements files the signed manifest carried, kept beside the import's record and answered on getImport only, to the import's user. Absent when the manifest carried none, and from an import written before this release.
+type ImportRequirements struct {
+	// Files The files kept, by name; empty when a rule kept the list out. When notRead is set, the files found beside the record, which the import cannot serve.
+	Files []ImportRequirementsFile `json:"files"`
+
+	// NotRead Set when the files were kept but their index does not read back. The files stay on disk; absent otherwise.
+	NotRead *string `json:"notRead,omitempty"`
+
+	// Problem The rule the list broke, naming the field without repeating a value; absent when the files are kept.
+	Problem *string `json:"problem,omitempty"`
+}
+
+// ImportRequirementsFile defines model for ImportRequirementsFile.
+type ImportRequirementsFile struct {
+	Name string `json:"name"`
+
+	// Size Bytes of its text
+	Size int64 `json:"size"`
 }
 
 // LatestImport The newest import of the archive and manifest now in MinIO, matched by key and ETag; absent when an upload has replaced either since
@@ -1175,6 +1199,9 @@ type ServerInterface interface {
 	// CancelImport Cancel the latest attempt of an import
 	// (POST /imports/{importId}/cancel)
 	CancelImport(w http.ResponseWriter, r *http.Request, importId string)
+	// DownloadImportRequirement Download one requirements file an import kept
+	// (GET /imports/{importId}/requirements/{name})
+	DownloadImportRequirement(w http.ResponseWriter, r *http.Request, importId string, name string)
 	// RetryImport Add an attempt to an import
 	// (POST /imports/{importId}/retry)
 	RetryImport(w http.ResponseWriter, r *http.Request, importId string)
@@ -1326,6 +1353,41 @@ func (siw *ServerInterfaceWrapper) CancelImport(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CancelImport(w, r, importId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DownloadImportRequirement operation middleware
+func (siw *ServerInterfaceWrapper) DownloadImportRequirement(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "importId" -------------
+	var importId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "importId", r.PathValue("importId"), &importId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "importId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadImportRequirement(w, r, importId, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1535,6 +1597,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/imports", wrapper.ListImports)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/imports", wrapper.StartImport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/imports/{importId}", wrapper.GetImport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/imports/{importId}/requirements/{name}", wrapper.DownloadImportRequirement)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/imports/{importId}/retry", wrapper.RetryImport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/imports/{importId}/cancel", wrapper.CancelImport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/reports/{user}/{importId}", wrapper.GetReport)
@@ -1820,6 +1883,60 @@ func (response CancelImportdefaultApplicationProblemPlusJSONResponse) VisitCance
 	return err
 }
 
+type DownloadImportRequirementRequestObject struct {
+	ImportId string `json:"importId"`
+	Name     string `json:"name"`
+}
+
+type DownloadImportRequirementResponseObject interface {
+	VisitDownloadImportRequirementResponse(w http.ResponseWriter) error
+}
+
+type DownloadImportRequirement200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadImportRequirement200TextplainCharsetUtf8Response struct {
+	Body          io.Reader
+	Headers       DownloadImportRequirement200ResponseHeaders
+	ContentLength int64
+}
+
+func (response DownloadImportRequirement200TextplainCharsetUtf8Response) VisitDownloadImportRequirementResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type DownloadImportRequirementdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadImportRequirementdefaultApplicationProblemPlusJSONResponse) VisitDownloadImportRequirementResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RetryImportRequestObject struct {
 	ImportId string `json:"importId"`
 	Body     *RetryImportJSONRequestBody
@@ -1972,6 +2089,9 @@ type StrictServerInterface interface {
 	// CancelImport Cancel the latest attempt of an import
 	// (POST /imports/{importId}/cancel)
 	CancelImport(ctx context.Context, request CancelImportRequestObject) (CancelImportResponseObject, error)
+	// DownloadImportRequirement Download one requirements file an import kept
+	// (GET /imports/{importId}/requirements/{name})
+	DownloadImportRequirement(ctx context.Context, request DownloadImportRequirementRequestObject) (DownloadImportRequirementResponseObject, error)
 	// RetryImport Add an attempt to an import
 	// (POST /imports/{importId}/retry)
 	RetryImport(ctx context.Context, request RetryImportRequestObject) (RetryImportResponseObject, error)
@@ -2179,6 +2299,33 @@ func (sh *strictHandler) CancelImport(w http.ResponseWriter, r *http.Request, im
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CancelImportResponseObject); ok {
 		if err := validResponse.VisitCancelImportResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadImportRequirement operation middleware
+func (sh *strictHandler) DownloadImportRequirement(w http.ResponseWriter, r *http.Request, importId string, name string) {
+	var request DownloadImportRequirementRequestObject
+
+	request.ImportId = importId
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadImportRequirement(ctx, request.(DownloadImportRequirementRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadImportRequirement")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadImportRequirementResponseObject); ok {
+		if err := validResponse.VisitDownloadImportRequirementResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

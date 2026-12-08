@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { DependencyResult, Signal } from "@/api/projects"
-import { afterVectorOf, cveFix, distinctCves, groupDependencies, groupOf, jumpKind, reasonFor } from "@/lib/reviewGroups"
+import { afterVectorOf, cveFix, distinctCves, groupDependencies, groupOf, jumpKind, npmJump, npmOptions, reasonFor } from "@/lib/reviewGroups"
 
 function candidate(version: string, overrides: Partial<DependencyResult["candidates"][number]> = {}) {
   return {
@@ -171,5 +171,65 @@ describe("distinctCves", () => {
       { id: "CVE-2020-8203", severity: "HIGH", package: "lodash@4.17.20", fixedIn: "4.17.19" },
     ]
     expect(distinctCves(cves)).toEqual([cves[0], cves[2]])
+  })
+})
+
+describe("npmOptions", () => {
+  const now = new Date("2026-12-05T10:00:00Z")
+  const blocking = (name: string): Signal => ({ name, evidence: name, blocking: true })
+
+  it("builds npm's version options with the proposed one", () => {
+    const express = dependency({
+      name: "express",
+      current: "4.18.2",
+      best: "4.21.2",
+      vector: [0, 1, 0, 0, 0],
+      jump: "5.1.0",
+      candidates: [
+        candidate("4.19.2", { vector: [0, 0, 0, 1, 0], published: "2024-03-25T14:00:00Z" }),
+        candidate("4.20.0", { key: false }),
+        candidate("4.21.2", { key: false, published: "2024-12-05T10:00:00Z" }),
+        candidate("4.21.3", { key: false, resolved: false, vector: [0, 0, 0, 0, 0] }),
+        candidate("5.1.0", { leavesLine: true }),
+      ],
+    })
+    const options = npmOptions(express, now)
+    expect(options.map((o) => [o.version, o.label, o.key])).toEqual([
+      ["4.18.2", "Current", true],
+      ["4.19.2", undefined, true],
+      ["4.20.0", undefined, false],
+      ["4.21.2", "Proposed", true],
+      ["4.21.3", undefined, true],
+    ])
+    expect(options[0]).toMatchObject({ analysed: true, counts: [0, 1, 0, 0, 0] })
+    expect(options[1]).toMatchObject({ analysed: true, counts: [0, 0, 0, 1, 0], age: "3 years" })
+    expect(options[3].age).toBe("2 years")
+    expect(options[4]).toMatchObject({ analysed: false })
+    expect(npmJump(express, now)).toMatchObject({ version: "5.1.0", analysed: true, counts: [0, 0, 0, 0, 0] })
+  })
+
+  it("lists a proposal outside the line and gives no jump the proposal takes", () => {
+    const wide = dependency({ current: "1.0.0", best: "2.0.0", jump: "2.0.0", candidates: [candidate("1.0.1"), candidate("2.0.0", { leavesLine: true })] })
+    expect(npmOptions(wide, now).map((o) => [o.version, o.label])).toEqual([["1.0.0", "Current"], ["1.0.1", undefined], ["2.0.0", "Proposed"]])
+    expect(npmJump(wide, now)).toBeUndefined()
+  })
+
+  it("marks npm's blocked candidates with their badge", () => {
+    const left = dependency({
+      candidates: [
+        candidate("1.0.1", { resolved: false, signals: [blocking("does-not-resolve")] }),
+        candidate("1.1.0", { signals: [{ name: "publisher-changed", evidence: "new maintainer", blocking: false }, blocking("too-recent")] }),
+        candidate("1.2.0", { signals: [blocking("node-mismatch")] }),
+        candidate("1.3.0", { signals: [blocking("deprecated")] }),
+        candidate("1.4.0", { signals: [{ name: "publisher-changed", evidence: "new maintainer", blocking: false }] }),
+      ],
+    })
+    expect(npmOptions(left, now).slice(1).map((o) => [o.version, o.blocked])).toEqual([
+      ["1.0.1", "Does not resolve"],
+      ["1.1.0", "Too recent"],
+      ["1.2.0", "Node mismatch"],
+      ["1.3.0", "Deprecated"],
+      ["1.4.0", undefined],
+    ])
   })
 })

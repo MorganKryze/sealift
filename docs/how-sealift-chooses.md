@@ -57,6 +57,20 @@ sealift proposes only inside the line, since a move inside it should not break t
 
 A dependency with a newer line names its jump: the first candidate outside the line, in the order a proposal is taken. That is the fewest CVEs, then the smallest jump, then the lowest version. A blocked candidate is never a jump. A jump may carry more CVEs than the current version: it shows where the next line stands, and sealift never selects it for you.
 
+## Python pins
+
+A pip pin's candidates are the releases newer than its pin that the index lists. A candidate can be proposed or chosen only with a wheel for the target, unyanked, and past the minimum release age. Each candidate is resolved with uv and scanned with Trivy, as an npm candidate is with pnpm. The key versions go first, then the pin's major from the newest down: 30 candidates per pin and 1,500 per analysis. A candidate past that bound reads Not analysed in Review, and you can still choose it.
+
+A pin's line is its major: the epoch and the first release segment, so Django 4.2.16 stays inside 4. A version whose first segment is 1000 or more reads as a date, such as 2023.7.22, and never jumps. sealift proposes inside the line by the same ranking as npm: fewest CVEs, then the smallest jump, then the lowest version. The jump is the best candidate outside the line.
+
+A version that cannot be proposed shows why in its row: No wheel for the target, Too recent, Yanked, or Does not resolve, when uv cannot resolve it with the pin alone. Such a version cannot be chosen.
+
+The analysis then resolves the proposed set whole. When two proposals conflict, it takes back the one uv names, one at a time, to the next version of its major, and the analysis log says `took back`. A proposed set always installs.
+
+A package that no file pins follows the resolution. It moves with the pins that pull it in, lists under packages pulled in with that pin, and asks no major-jump reason.
+
+A CVE fixed only in a release with no wheel for the target counts as a CVE with no fix. Review lists it in the band known CVEs with no fix for the target, with fixed in 2.0.1, no wheel for the target, and it asks the reason a CVE with no fix asks.
+
 ## Families
 
 Some jumps cannot happen alone. react-dom 19.2.0 declares the peer dependency `react ^19.2.0`, which excludes react 18.3.1 and admits react 19.2.0: react-dom cannot jump to 19 unless react does. sealift groups such dependencies into a family. Two dependencies with jumps join when one of these holds:

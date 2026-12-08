@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Circle, CircleAlert, Diamond, EyeOff, FileText, FileUp, Info, Package, PackageX, Triangle, TriangleAlert, Wrench } from "lucide-react"
+import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Circle, CircleAlert, CircleX, Diamond, EyeOff, FileText, FileUp, Info, Package, PackageX, Triangle, TriangleAlert, Wrench } from "lucide-react"
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 
 import type { DependencyResult, ReasonNeed } from "@/api/projects"
@@ -896,10 +896,22 @@ function PipPlaceFacts({ pkg }: { pkg: PipPackage }) {
   )
 }
 
+type PipTarget = components["schemas"]["PipTarget"]
+type NoWheelFix = NonNullable<PipFinding["noWheelFix"]>
+
+/** What the index publishes for a fixing release the target cannot install. */
+const PUBLISHES: Record<NoWheelFix["publishes"], string> = {
+  "source-only": "its source only",
+  "other-platforms": "wheels for other platforms only",
+  "no-files": "no file",
+}
+
 interface PipDecidePanelProps {
   pkg: PipPackage
   kind: "cve-without-fix" | "yanked"
   advisories?: Advisories
+  /** The deployment's target, said beside a fix that publishes nothing it installs. */
+  target?: PipTarget
   reason: string
   onRecord: (reason: string) => void
   onReplace: () => void
@@ -910,9 +922,10 @@ interface PipDecidePanelProps {
  * A pip package that keeps a CVE no version fixes, or whose release the index yanked: a reason, or new
  * files. A pip export carries the whole set, so there is no Carry or Leave out.
  */
-export function PipDecidePanel({ pkg, kind, advisories, reason, onRecord, onReplace, onClose }: PipDecidePanelProps) {
+export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord, onReplace, onClose }: PipDecidePanelProps) {
   const [text, setText] = useState(reason)
   const cves = pkg.cves.filter(withoutFix).map(pipCve)
+  const fixes = kind === "cve-without-fix" ? [...new Map(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [[cve.noWheelFix.version, cve.noWheelFix] as const] : []))).values()] : []
   const cause = reasonCause(text)
   const indexReason = pkg.yanked?.reason.trim() ?? ""
 
@@ -934,6 +947,12 @@ export function PipDecidePanel({ pkg, kind, advisories, reason, onRecord, onRepl
         ) : (
           <SeverityCounts vector={pipVector(pkg.cves.filter(withoutFix))} />
         )}
+        {fixes.length > 0 ? (
+          <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-bad-line bg-bad-tint px-2.5 text-[13px] font-semibold text-bad">
+            <CircleX aria-hidden="true" className="size-3.5" />
+            Fix has no wheel for the target
+          </span>
+        ) : null}
         <span className="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-rule-2 px-2.5 text-[13px] text-ink-2">
           <FileText aria-hidden="true" className="size-3.5 flex-none" />
           <PinnedIn pkg={pkg} className="font-sans" />
@@ -947,6 +966,21 @@ export function PipDecidePanel({ pkg, kind, advisories, reason, onRecord, onRepl
           <>
             <CveList cves={cves} />
             <FlawFact cves={pkg.cves.filter(withoutFix)} advisories={advisories} />
+            {fixes.map((fix) => (
+              <Fact key={fix.version} label="Fixed in" className="border-t border-rule">
+                <span>{`${fix.version} and later; the index publishes ${PUBLISHES[fix.publishes]}${fix.files?.length ? ":" : "."}`}</span>
+                {(fix.files ?? []).map((file) => (
+                  <span key={file} className="mt-1 block font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">
+                    {file}
+                  </span>
+                ))}
+              </Fact>
+            ))}
+            {fixes.length > 0 && target ? (
+              <Fact label="Target" className="border-t border-rule">
+                Python <span className="figure font-semibold">{target.python}</span> · {target.os} {target.cpu} · glibc <span className="figure font-semibold">{target.glibc}</span>
+              </Fact>
+            ) : null}
           </>
         )}
         <Fact label="Wheel" className="border-t border-rule">
@@ -962,28 +996,38 @@ export function PipDecidePanel({ pkg, kind, advisories, reason, onRecord, onRepl
   )
 }
 
+/** A ranked pin's jump out of its major: the version it keeps, the one it would take, and their known CVEs. */
+export type PinJump = { keep: string; to: string; age?: string; before: number[]; after: number[]; onKeep: () => void }
+
 interface PipJumpPanelProps {
   pkg: PipPackage
   reason: string
+  /** For a ranked pin, Keep or Jump to its jump; absent for a pin the files moved out of its major. */
+  choice?: PinJump
   onRecord: (reason: string) => void
   onReplace: () => void
   onClose: () => void
 }
 
-/** A pin that left its major since the previous crossing: a reason, or new files. The version comes from the files, so there is no Keep or Jump. */
-export function PipJumpPanel({ pkg, reason, onRecord, onReplace, onClose }: PipJumpPanelProps) {
+/**
+ * A pin out of its major: a reason, or new files when the files moved it since the previous crossing; Keep
+ * or Jump to, with a reason for the jump, when the ranking found it.
+ */
+export function PipJumpPanel({ pkg, reason, choice, onRecord, onReplace, onClose }: PipJumpPanelProps) {
   const [text, setText] = useState(reason)
-  const before = pipVector(pkg.previous?.cves ?? [])
-  const after = pipVector(pkg.cves)
+  const [move, setMove] = useState<"keep" | "jump">("jump")
+  const before = choice?.before ?? pipVector(pkg.previous?.cves ?? [])
+  const after = choice?.after ?? pipVector(pkg.cves)
   const sum = (v: number[]) => v.reduce((a, b) => a + b, 0)
-  const age = releaseAge(pkg.wheel?.uploadedAt)
-  const cause = reasonCause(text)
+  const age = choice ? choice.age : releaseAge(pkg.wheel?.uploadedAt)
+  const jumping = !choice || move === "jump"
+  const cause = jumping ? reasonCause(text) : undefined
 
   return (
     <Panel open onClose={onClose} tone="info" heading="Major jump" icon={ArrowUpRight}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p className="text-[22px] font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">{pipName(pkg)}</p>
-        <VersionChange before={pkg.previous?.version ?? pkg.version} after={pkg.version} className="text-[15px]" />
+        <VersionChange before={choice?.keep ?? pkg.previous?.version ?? pkg.version} after={choice?.to ?? pkg.version} className="text-[15px]" />
         <Term id="major-jump" />
       </div>
 
@@ -998,13 +1042,32 @@ export function PipJumpPanel({ pkg, reason, onRecord, onReplace, onClose }: PipJ
           </span>
         </Fact>
         <div className="border-t border-rule sm:col-span-2">
-          <PipPlaceFacts pkg={pkg} />
+          {choice ? (
+            <Fact label="Pinned in">
+              <PinnedIn pkg={pkg} />
+            </Fact>
+          ) : (
+            <PipPlaceFacts pkg={pkg} />
+          )}
         </div>
       </div>
 
-      <ReasonField value={text} onChange={setText} help={help} />
-      <RecordAction cause={cause} onRecord={() => onRecord(text.trim())}>
-        <ReplaceFiles onReplace={onReplace} />
+      {choice ? (
+        <div className="mt-5">
+          <Segmented
+            label={`What to do with ${pipName(pkg)}`}
+            value={move}
+            onChange={setMove}
+            options={[
+              { value: "keep", label: `Keep ${choice.keep}` },
+              { value: "jump", label: `Jump to ${choice.to}` },
+            ]}
+          />
+        </div>
+      ) : null}
+      {jumping ? <ReasonField value={text} onChange={setText} help={help} /> : null}
+      <RecordAction cause={cause} onRecord={() => (jumping ? onRecord(text.trim()) : choice?.onKeep())}>
+        {choice ? null : <ReplaceFiles onReplace={onReplace} />}
       </RecordAction>
     </Panel>
   )

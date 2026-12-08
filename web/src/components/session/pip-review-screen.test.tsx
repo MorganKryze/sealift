@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, getProject, queueAnalysis, queueExport, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
+import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -63,7 +63,7 @@ const WRITTEN = {
   "yanked:requests": "Our client tests run on 2.32.0; the move to 2.32.3 is #214",
 }
 
-function renderReview(result: PipAnalysisResult, reasons?: Record<string, string>, yankedRule?: "reason" | "refuse") {
+function renderReview(result: PipAnalysisResult, reasons?: Record<string, string>, yankedRule?: "reason" | "refuse", exports: Export[] = []) {
   const analysis = analysisOf(result)
   if (reasons) sessionStorage.setItem(`sealift:reasons:${analysis.id}`, JSON.stringify(reasons))
   const onNavigateStep = vi.fn()
@@ -71,7 +71,7 @@ function renderReview(result: PipAnalysisResult, reasons?: Record<string, string
   if (yankedRule) client.setQueryData(["instance"], { policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: yankedRule } } })
   render(
     <QueryClientProvider client={client}>
-      <PipReviewScreen project={projectOf(analysis)} analysis={analysis} onNavigateStep={onNavigateStep} />
+      <PipReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
     </QueryClientProvider>,
   )
   return { onNavigateStep }
@@ -88,6 +88,9 @@ beforeEach(() => {
   vi.mocked(getProject).mockReset()
   vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
   vi.mocked(queueAnalysis).mockReset()
+  vi.mocked(resolveSelection).mockReset().mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
+  // Resolved at the first read, with no set of its own, so the review reads the proposal's set.
+  vi.mocked(getSelection).mockReset().mockImplementation(async () => ({ key: "k1", selection: { jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
 })
 
 function checked(more: Partial<ReviewCheck> = {}): ReviewCheck {
@@ -679,5 +682,348 @@ describe("signals on a pip update", () => {
     fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "The project added a release account." } })
     fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
     await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)![2].reasons).toContainEqual({ kind: "signal", dependencies: ["attrs@24.2.0"], text: "The project added a release account." }))
+  })
+})
+
+// A ranked update with public packages and invented counts: django, certifi and jinja2 move inside their
+// line, urllib3 stays on 1.26 with 2.5.0 as its jump, idna and requests have nothing better, orjson keeps
+// a CVE whose fix has no wheel for the target, and requests pulls in charset-normalizer, which moves.
+describe("a review on the proposed versions", () => {
+  type Pin = NonNullable<PipAnalysisResult["pins"]>[number]
+  const placed = (name: string, version: string, file: string, line: number, more: Partial<PipPackage> = {}) => pkg(name, version, { files: [file], pinnedAt: at(file, line), ...more })
+  const ORJSON = { ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: { version: "3.9.15", publishes: "other-platforms" as const } }
+  const URLLIB3 = [finding("CVE-2025-50181", "HIGH", ["2.5.0"])]
+  const written = [
+    placed("certifi", "2023.7.22", "constraints.txt", 4, { cves: [finding("CVE-2024-39689", "LOW", ["2024.7.4"])] }),
+    pkg("charset-normalizer", "2.0.12", { files: [] }),
+    placed("django", "4.2.11", "requirements.txt", 2, { declared: "Django", cves: [finding("CVE-2024-45230", "HIGH", ["4.2.16"]), finding("CVE-2024-42005", "CRITICAL", ["4.2.15"])] }),
+    placed("idna", "3.7", "constraints.txt", 3),
+    placed("jinja2", "3.0.3", "requirements.txt", 4, { declared: "Jinja2", cves: [finding("CVE-2024-56201", "MEDIUM", ["3.1.5"]), finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] }),
+    placed("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON] }),
+    placed("requests", "2.32.4", "requirements.txt", 3),
+    placed("urllib3", "1.26.20", "requirements.txt", 5, { cves: URLLIB3 }),
+  ]
+  const proposedSet = [
+    placed("certifi", "2024.7.4", "constraints.txt", 4),
+    pkg("charset-normalizer", "3.4.2", { files: [], via: ["requests"] }),
+    placed("django", "4.2.16", "requirements.txt", 2, { declared: "Django" }),
+    placed("idna", "3.7", "constraints.txt", 3),
+    placed("jinja2", "3.1.6", "requirements.txt", 4, { declared: "Jinja2" }),
+    placed("orjson", "3.9.10", "requirements.txt", 6, { cves: [ORJSON] }),
+    placed("requests", "2.32.4", "requirements.txt", 3),
+    placed("urllib3", "1.26.20", "requirements.txt", 5, { cves: URLLIB3 }),
+  ]
+  const pin = (name: string, version: string, file: string, line: number, more: Partial<Pin> = {}): Pin => ({ name, version, places: at(file, line), candidates: [], ...more })
+  const analysed = (version: string, uploaded: string, fixes: string[]) => ({ version, uploaded, key: true, analysed: true, vector: [0, 0, 0, 0, 0], fixes })
+  const pins: Pin[] = [
+    pin("certifi", "2023.7.22", "constraints.txt", 4, { proposed: "2024.7.4", candidates: [analysed("2024.7.4", "2024-07-04", ["CVE-2024-39689"])] }),
+    pin("django", "4.2.11", "requirements.txt", 2, { proposed: "4.2.16", candidates: [analysed("4.2.16", "2024-09-03", ["CVE-2024-42005", "CVE-2024-45230"])] }),
+    pin("idna", "3.7", "constraints.txt", 3),
+    pin("jinja2", "3.0.3", "requirements.txt", 4, { proposed: "3.1.6", candidates: [analysed("3.1.6", "2025-03-05", ["CVE-2024-56201", "CVE-2025-27516"])] }),
+    pin("orjson", "3.9.10", "requirements.txt", 6, { candidates: [{ version: "3.9.15", blocks: ["no-wheel"] }] }),
+    pin("requests", "2.32.4", "requirements.txt", 3),
+    pin("urllib3", "1.26.20", "requirements.txt", 5, { jump: "2.5.0", candidates: [analysed("2.5.0", "2025-06-18", ["CVE-2025-50181"])] }),
+  ]
+  const proposal = resultOf(written, { previous: undefined, pins, proposed: { packages: proposedSet } })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-05T10:00:00Z") })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("opens on the proposal with the title Known CVEs before and after", () => {
+    renderReview(proposal)
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeDefined()
+    const known = document.querySelector("[data-known-cves]") as HTMLElement
+    // Before: the set the files pin, as no crossing came before; after: the proposed set.
+    expect(known.textContent).toMatch(/Known CVEs\s*7\s*to\s*2/)
+    const updated = screen.getByRole("button", { name: /^3 pins updated/ })
+    expect(updated).toHaveAttribute("aria-expanded", "true")
+    const django = screen.getByRole("row", { name: /^Django/ })
+    expect(within(django).getByText("requirements.txt:2")).toBeDefined()
+    expect(django.querySelector("[data-version-change]")?.textContent).toMatch(/4\.2\.11\s*to\s*4\.2\.16/)
+    expect(within(django).getByText("1 critical")).toBeDefined()
+    expect(within(django).getByText("2 years")).toBeDefined()
+  })
+
+  it("sends the proposed versions of the pins it moves", async () => {
+    renderReview(proposal, { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" })
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    const request = vi.mocked(checkReview).mock.calls.at(-1)?.[2]
+    expect(request?.selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })
+    expect(request?.reasons).toEqual([{ kind: "cve-without-fix", dependencies: ["orjson"], text: "No wheel for glibc 2.28; JSON input is our own" }])
+  })
+
+  it("shows the reasons block before the groups", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    expect(within(reasons).getByText("orjson")).toBeDefined()
+    expect(within(reasons).getByText(/with no fix for the target/)).toBeDefined()
+    const groups = screen.getByRole("button", { name: /^3 pins updated/ })
+    expect(reasons.compareDocumentPosition(groups) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole("row", { name: /^orjson/ })).toBeNull()
+  })
+
+  it("names the pin's place and the release that fixes it with no wheel on a reason row", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    const row = within(reasons).getByText("orjson").closest("li") as HTMLElement
+    expect(within(row).getByText("requirements.txt:6")).toBeDefined()
+    expect(row.textContent).toMatch(/fixed in 3\.9\.15, no wheel for the target/)
+  })
+
+  it("explains the wheel beside the head of CVEs with no fix for the target", () => {
+    renderReview(proposal)
+    const reasons = screen.getByRole("region", { name: "Reasons" })
+    expect(within(reasons).getByRole("button", { name: "What a wheel is" })).toBeDefined()
+  })
+
+  it("keeps a pin's place on one line, its full text on hover", () => {
+    renderReview(proposal)
+    const place = within(screen.getByRole("row", { name: /^Django/ })).getByText("requirements.txt:2")
+    expect(place).toHaveClass("truncate")
+    expect(place).toHaveAttribute("title", "requirements.txt:2")
+  })
+
+  // jinja2 also offers 3.1.5, which fixes one of its two CVEs, and 3.1.0, which fixes none.
+  const choosing = { ...proposal, pins: pins.map((p) => (p.name === "jinja2" ? { ...p, candidates: [...p.candidates, analysed("3.1.5", "2024-12-21", ["CVE-2024-56201"]), analysed("3.1.0", "2022-04-28", [])] } : p)) }
+  const openVersions = (name: string) => {
+    const toggle = screen.getByRole("button", { name: `Versions of ${name}` })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    return screen.getByRole("radiogroup", { name: `Version of ${name}` })
+  }
+  const lastSelection = () => vi.mocked(checkReview).mock.calls.at(-1)?.[2].selection
+
+  it("marks a different pick Your choice and moves the counts", async () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    expect(within(versions).getByRole("radio", { name: /^3\.1\.6\b/ })).toBeChecked()
+    fireEvent.click(within(versions).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(jinja2).getByText("3.1.6")).toBeDefined()
+    expect(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    expect((document.querySelector("[data-known-cves]") as HTMLElement).textContent).toMatch(/Known CVEs\s*7\s*to\s*3/)
+    expect(screen.getByRole("button", { name: /^3 pins updated\s*4 known CVEs fixed$/ })).toBeDefined()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("opens again on the choice its last export sealed", async () => {
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z", requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: [{ name: "Jinja2", line: 4, from: "3.0.3", to: "3.1.5", before: [], after: [] }, { name: "django", line: 2, from: "4.2.11", to: "4.2.16", before: [], after: [] }] }], unchanged: 1, inArchive: true, readAt: "2026-12-05T14:41:00Z" } } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    // certifi's proposal is not in the sealed files: the export kept its pinned version.
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("opens again on the pins as written after an export that moved none", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.11"], jinja2: ["3.0.3"] }))
+    expect(fetched).toHaveBeenCalledWith("/api/projects/ledger-service/exports/20261205T144132Z/requirements.zip", undefined)
+    expect(screen.queryByText(/did not read/)).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("says the sealed choice did not read and never shows the proposal as sealed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ title: "requirements index damaged" }), { status: 500 })))
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    expect(await screen.findByText("The choice the last archive sealed did not read: requirements index damaged. Review shows the proposal.")).toBeDefined()
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).queryByText("Your choice")).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps Seal closed while it reads what the last archive sealed", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})))
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    // The step bar also names a Seal step once an archive is sealed; the page's Seal comes last.
+    expect(screen.getAllByRole("button", { name: /^Seal/ }).at(-1)).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText("Reading what the last archive sealed")).toBeDefined()
+    vi.unstubAllGlobals()
+  })
+
+  it("says what the Current row and the newer versions count", () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    const note = versions.parentElement?.querySelector("[data-counted]") as HTMLElement
+    expect(note.textContent).toBe("Current counts the CVEs of the pinned package alone. A newer version counts those of every package it resolves with.")
+  })
+
+  it("keeps a picked pin in its place among the updated ones", () => {
+    renderReview(choosing)
+    const order = () => screen.getAllByRole("button", { name: /^Versions of / }).map((b) => b.getAttribute("aria-label"))
+    const before = order()
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.0\b/ }))
+    // Fixing nothing now, jinja2 would sort after certifi; the row stays under the pointer instead.
+    expect(order()).toEqual(before)
+  })
+
+  it("keeps what fixes the rest of a picked pin on one line", () => {
+    renderReview(choosing)
+    const versions = openVersions("Jinja2")
+    fireEvent.click(within(versions).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    const fixed = within(jinja2).getByText("3.1.6").parentElement as HTMLElement
+    expect(fixed.className).toMatch(/\bwhitespace-nowrap\b/)
+  })
+
+  it("keeps the pin as written when the pinned version is chosen", async () => {
+    renderReview(choosing)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.0\.3\b/ }))
+    expect(screen.queryByText("Your choice")).toBeNull()
+    expect(screen.getByRole("button", { name: /^2 pins updated/ })).toBeDefined()
+    expect((document.querySelector("[data-known-cves]") as HTMLElement).textContent).toMatch(/Known CVEs\s*7\s*to\s*4/)
+    // The pin stays open where it went, so the developer can take the proposal back.
+    expect(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.0\.3\b/ })).toBeChecked()
+    // Named at its pinned version, since a pin the selection leaves out moves as the proposal does.
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.0.3"] }))
+  })
+
+  it("clears Your choice when the proposal is picked again and keeps the proposal's order", async () => {
+    renderReview(choosing)
+    const order = () => screen.getAllByRole("button", { name: /^Versions of / }).map((b) => b.getAttribute("aria-label"))
+    const before = order()
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.0\b/ }))
+    expect(screen.getByText("Your choice")).toBeDefined()
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Version of Jinja2" })).getByRole("radio", { name: /^3\.1\.6\b/ }))
+    expect(screen.queryByText("Your choice")).toBeNull()
+    expect(order()).toEqual(before)
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    expect(resolveSelection).not.toHaveBeenCalled()
+  })
+
+  it("gives the current version its release age", () => {
+    const aged = { ...choosing, packages: choosing.packages.map((p) => (p.name === "jinja2" ? { ...p, wheel: { ...wheel("jinja2", "3.0.3"), uploadedAt: "2021-11-09T15:00:00Z" } } : p)) }
+    renderReview(aged)
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.0\.3, .*, 5 years, Current$/ })).toBeDefined()
+  })
+
+  const ORJSON_REASON = { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" }
+  const kept = (state: string, more: object = {}) => ({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state, started: "2026-12-05T10:00:00Z", ...more })
+
+  it("says Checking the set with your choices and keeps Seal disabled until resolved", async () => {
+    const set = { packages: proposedSet.map((p) => (p.name === "jinja2" ? { ...p, version: "3.1.5", cves: [finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] } : p)) }
+    vi.mocked(getSelection).mockResolvedValue(kept("resolved", { set }))
+    renderReview(choosing, ORJSON_REASON)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    const cause = screen.getByText("Checking the set with your choices")
+    expect(cause.closest("[aria-live=polite]")).not.toBeNull()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    await waitFor(() => expect(resolveSelection).toHaveBeenCalledWith("ledger-service", ID, { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }))
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(screen.queryByText("Checking the set with your choices")).toBeNull()
+    expect(screen.getByText("Your choice")).toBeDefined()
+  })
+
+  it("shows uv's cause and marks the pins it names", async () => {
+    const uv = "Because jinja2==3.1.5 depends on markupsafe>=2.0 and you require markupsafe==1.1.1, we can conclude that your requirements are unsatisfiable."
+    vi.mocked(resolveSelection).mockResolvedValue(kept("failed", { cause: uv, pins: ["jinja2"], ended: "2026-12-05T10:00:05Z" }))
+    renderReview(choosing, ORJSON_REASON)
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    await waitFor(() => expect(screen.getByText((text) => text.includes(`does not resolve: ${uv}`))).toBeDefined())
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+    const jinja2 = screen.getByRole("row", { name: /^Jinja2/ })
+    expect(within(jinja2).getByText("Does not resolve")).toBeDefined()
+    expect(within(jinja2).getByText("Your choice")).toBeDefined()
+    expect(within(screen.getByRole("row", { name: /^Django/ })).queryByText("Does not resolve")).toBeNull()
+  })
+
+  const pulling = {
+    ...proposal,
+    packages: [...written, pkg("asgiref", "3.8.1", { files: [] }), pkg("sqlparse", "0.5.0", { files: [] })],
+    proposed: { packages: [...proposedSet, pkg("asgiref", "3.8.1", { files: [], via: ["django"] }), pkg("sqlparse", "0.5.3", { files: [], via: ["django"] })] },
+  }
+
+  it("lists pulled-in packages changed first with via", () => {
+    renderReview(pulling)
+    const toggle = screen.getByRole("button", { name: /^3 packages pulled in/ })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    const list = screen.getByRole("table", { name: "Packages pulled in" })
+    const rows = within(list).getAllByRole("row").slice(1)
+    expect(rows.map((row) => row.querySelector("[data-pulled-name]")?.textContent)).toEqual(["charset-normalizer", "sqlparse", "asgiref"])
+    expect(rows[0].textContent).toMatch(/2\.0\.12\s*to\s*3\.4\.2/)
+    expect(within(rows[0]).getByText("via requests")).toBeDefined()
+    expect(within(rows[2]).getByText("via django")).toBeDefined()
+    expect(within(rows[2]).getByText("3.8.1")).toBeDefined()
+  })
+
+  it("asks no reason for a pulled-in package across its major", async () => {
+    renderReview(pulling, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    expect(within(screen.getByRole("region", { name: "Reasons" })).queryByText("charset-normalizer")).toBeNull()
+    expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].reasons?.map((r) => r.dependencies[0])).toEqual(["orjson"])
+  })
+
+  it("opens Jump from a version outside the major and sends its reason", async () => {
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, needs: [{ kind: "major-jump", dependencies: ["urllib3"], version: "2.5.0", from: "1.26.20", covered: false }] }))
+    renderReview(proposal, ORJSON_REASON)
+    fireEvent.click(screen.getByRole("button", { name: /^1 pin kept on its major/ }))
+    openVersions("urllib3")
+    fireEvent.click(screen.getByRole("button", { name: "Jump urllib3 to 2.5.0" }))
+    const dialog = screen.getByRole("dialog")
+    expect(within(dialog).getByRole("radio", { name: "Jump to 2.5.0" })).toHaveAttribute("aria-checked", "true")
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "urllib3 2 runs in our client tests since PR #301" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Record" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"], urllib3: ["2.5.0"] }))
+    await waitFor(() => expect(vi.mocked(checkReview).mock.calls.at(-1)?.[2].reasons).toContainEqual({ kind: "major-jump", dependencies: ["urllib3"], text: "urllib3 2 runs in our client tests since PR #301" }))
+  })
+
+  it("leaves room for a version change of two calendar versions on one line", () => {
+    renderReview(proposal)
+    const header = screen.getAllByRole("columnheader", { name: "Version" })[0]
+    expect(header.className).toMatch(/min-w-/)
+  })
+
+  it("lists ten packages pulled in, then Show all", () => {
+    const more = Array.from({ length: 11 }, (_, i) => pkg(`pulled-${String(i).padStart(2, "0")}`, "1.0.0", { files: [], via: ["django"] }))
+    renderReview({ ...proposal, proposed: { packages: [...proposedSet, ...more] } })
+    fireEvent.click(screen.getByRole("button", { name: /^12 packages pulled in/ }))
+    const rows = () => within(screen.getByRole("table", { name: "Packages pulled in" })).getAllByRole("row").slice(1)
+    expect(rows()).toHaveLength(10)
+    fireEvent.click(screen.getByRole("button", { name: "Show all 12 packages" }))
+    expect(rows()).toHaveLength(12)
+    expect(screen.queryByRole("button", { name: "Show all 12 packages" })).toBeNull()
+  })
+
+  it("sends no check while the set with your choices resolves", async () => {
+    vi.mocked(getSelection).mockResolvedValue(kept("running"))
+    renderReview(choosing, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    await waitFor(() => expect(getSelection).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(screen.getByText("Checking the set with your choices")).toBeDefined()
+    expect(vi.mocked(checkReview).mock.calls.map((call) => call[2].selection?.jinja2)).not.toContainEqual(["3.1.5"])
+  })
+
+  it("asks no reason the check names for a package the set no longer ships", async () => {
+    vi.mocked(checkReview).mockResolvedValue(checked({ ready: false, needs: [{ kind: "cve-without-fix", dependencies: ["markupsafe"], version: "1.1.1", covered: false }] }))
+    renderReview(proposal, ORJSON_REASON)
+    await waitFor(() => expect(checkReview).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(screen.getByRole("region", { name: "Reasons" })).queryByText("markupsafe")).toBeNull()
+    expect(screen.queryByText(/markupsafe/)).toBeNull()
+  })
+
+  it("shows each group's count with 0", () => {
+    renderReview(proposal)
+    expect(screen.getByRole("button", { name: /^3 pins updated\s*5 known CVEs fixed$/ })).toBeDefined()
+    expect(screen.getByRole("button", { name: /^1 pin kept on its major\s*1 high\s*left$/ })).toBeDefined()
+    expect(screen.getByRole("button", { name: /^2 pins unchanged\s*0 known CVEs$/ })).toBeDefined()
+    expect(document.querySelector("[data-group=pulled-in]")?.textContent).toMatch(/^1 package pulled in\s*1 changed · 0 known CVEs$/)
   })
 })

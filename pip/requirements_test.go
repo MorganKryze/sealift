@@ -530,3 +530,20 @@ func TestParseFilesJoinsALineWhoseCommentEndsInABackslash(t *testing.T) {
 		})
 	}
 }
+
+func TestConstraintFilesNamesEveryFileReachedThroughC(t *testing.T) {
+	files := []File{
+		{Name: "requirements.txt", Data: []byte("-r dev.txt\n-c constraints.txt\nattrs==23.1.0\n")},
+		{Name: "dev.txt", Data: []byte("pytest==8.3.4\n")},
+		{Name: "constraints.txt", Data: []byte("-r shared.txt\nzipp==3.19.0\n")},
+		{Name: "shared.txt", Data: []byte("idna==3.7\n")},
+	}
+	got := ConstraintFiles(files)
+	want := map[string]bool{"constraints.txt": true, "shared.txt": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ConstraintFiles = %v, want %v", got, want)
+	}
+	if got := ConstraintFiles(one("attrs==23.1.0\n")); len(got) != 0 {
+		t.Errorf("ConstraintFiles without -c = %v, want none", got)
+	}
+}

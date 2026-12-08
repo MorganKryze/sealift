@@ -1,4 +1,5 @@
-import type { AnalysisResult, DependencyResult, ExportRequest } from "@/api/projects"
+import type { AnalysisResult, DependencyResult, ExportRequest, ReasonNeed } from "@/api/projects"
+import type { PipNeededReason } from "@/lib/pipReview"
 
 type Cve = DependencyResult["cves"][number]
 
@@ -157,4 +158,16 @@ export function reasonsToSend(needed: NeededReason[], reasons: Record<string, st
  */
 export function pinReasons(result: AnalysisResult): Reason[] {
   return (result.pins ?? []).map((pin) => ({ kind: "pin", dependencies: [pin.name], text: pin.reason.trim() }))
+}
+
+const PIP_KINDS: string[] = ["major-jump", "cve-without-fix", "yanked"]
+
+/**
+ * The reasons a pip review's set asks, as the export's own check names them: one per kind and package, of
+ * the kinds a reason covers. A set not resolved asks none, and signals and left-out pins have their own rows.
+ */
+export function pipCheckedNeeds(needs: ReasonNeed[]): PipNeededReason[] {
+  return needs.flatMap((need) =>
+    PIP_KINDS.includes(need.kind) ? need.dependencies.map((name) => ({ kind: need.kind as PipNeededReason["kind"], name, key: `${need.kind}:${name}` })) : [],
+  )
 }

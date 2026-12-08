@@ -208,6 +208,10 @@ const reasonPanic = "the import stopped on an internal error; see the service lo
 // review left the archive in place.
 const reasonUnkept = "could not store the signed review; nothing was removed, see the service log"
 
+// reasonUnkeptRequirements is why a complete attempt that could not store
+// the signed requirements files left the archive in place.
+const reasonUnkeptRequirements = "could not store the signed requirements files; nothing was removed, see the service log"
+
 func (q *Queue) process(c *current) {
 	it := c.queued
 	logf := func(what string, err error) {
@@ -240,13 +244,21 @@ func (q *Queue) process(c *current) {
 		abandon("the import could not be read; see the service log")
 		return
 	}
-	var unkept atomic.Bool
+	var unkept, unkeptRequirements atomic.Bool
 	progress := importer.Progress{
 		Cancelled: c.cancel,
 		Signed: func(review *archive.Review, problem string) {
 			if err := q.s.Keep(it.user, it.id, n, review, problem); err != nil {
 				unkept.Store(true)
 				logf("could not keep the signed review; the archive stays for a retry", err)
+			}
+		},
+		// A list that breaks a rule is kept as its problem and imports as
+		// before; only files the store could not write keep the archive.
+		Requirements: func(files []archive.RequirementsFile, problem string) {
+			if err := q.s.KeepRequirements(it.user, it.id, files, problem); err != nil {
+				unkeptRequirements.Store(true)
+				logf("could not keep the signed requirements files; the archive stays for a retry", err)
 			}
 		},
 		Listed: func(rep importer.Report) {
@@ -294,11 +306,16 @@ func (q *Queue) process(c *current) {
 			}
 		}
 	}
-	// A review the record could not keep survives only in the manifest
-	// beside the archive, so both stay for a retry to keep it.
+	// A review or files the record could not keep survive only in the
+	// manifest beside the archive, so both stay for a retry to keep them.
 	var kept *Removal
-	if unkept.Load() && remove != nil {
-		remove, kept = nil, &Removal{Reason: reasonUnkept}
+	if remove != nil {
+		switch {
+		case unkept.Load():
+			remove, kept = nil, &Removal{Reason: reasonUnkept}
+		case unkeptRequirements.Load():
+			remove, kept = nil, &Removal{Reason: reasonUnkeptRequirements}
+		}
 	}
 	if rep.Packages == nil {
 		rep.Packages = []importer.Result{}

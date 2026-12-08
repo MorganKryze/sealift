@@ -48,18 +48,38 @@ const PIP_DOING: Record<string, string> = {
   resolve: "Resolving the set",
   "choose-wheels": "Choosing a wheel per package",
   scan: "Scanning for known CVEs",
+  "list-candidates": "Listing newer versions",
+  "resolve-candidates": "Trying newer versions",
+  "scan-candidates": "Scanning the newer versions",
+  rank: "Ranking the versions",
+  "resolve-proposal": "Resolving the proposal as one set",
   "read-signals": "Reading the supply-chain signals",
 }
 const PIP_ORDER = Object.keys(PIP_DOING)
+// An add ranks nothing, so its signals follow the scan.
+const PIP_RANKING = ["list-candidates", "resolve-candidates", "scan-candidates", "rank", "resolve-proposal"]
+const PIP_ADD_ORDER = PIP_ORDER.filter((step) => !PIP_RANKING.includes(step))
+// What a pip step's progress counts; a step not named here says what it does instead.
+const PIP_COUNTS: Record<string, string> = {
+  "check-pins": "index pages read",
+  "choose-wheels": "index pages read",
+  "list-candidates": "index pages read",
+  "resolve-candidates": "newer versions tried",
+}
 
 const doing = (step: string | undefined, pip = false) => (step ? ((pip ? PIP_DOING : DOING)[step] ?? `Running ${step}`) : "Finishing the analysis")
 
-/** The pip step running now: a step reports itself when it ends, so the one running is the next one. */
-function pipStep(steps: AnalysisEventsState["steps"]): string | undefined {
-  const last = steps.at(-1)
-  if (!last) return PIP_ORDER[0]
-  if (last.state !== "done") return last.name
-  return PIP_ORDER[PIP_ORDER.indexOf(last.name) + 1]
+/**
+ * The pip step running now: a step reports itself when it ends, so the one running is the next one, or a
+ * later one whose progress already came, as when an update with no ranked pin skips the ranking.
+ */
+function pipStep(state: AnalysisEventsState, add: boolean): string | undefined {
+  const order = add ? PIP_ADD_ORDER : PIP_ORDER
+  const last = state.steps.at(-1)
+  if (last && last.state !== "done") return last.name
+  const next = last ? order.indexOf(last.name) + 1 : 0
+  const reported = order.slice(next).reverse().find((step) => state.progressByStep[step] !== undefined)
+  return reported ?? order[next]
 }
 
 /** What the index says of a version with no wheel for the target, by the kind the analysis records. */
@@ -415,13 +435,13 @@ export function AnalysisScreen({ projectId, project, analysis, onChanged, onNavi
   if (queued) {
     body = <QueuedAnalysis analysis={analysis} cancel={cancel({ lost: `It leaves the queue. ${files}`, keep: "Keep its place" })} />
   } else if (running && pip) {
-    // No estimate for pip: the step in words, and the index pages read where the step reads them.
-    const step = pipStep(events.steps)
+    // No estimate for pip: the step in words, and what its progress counts where it counts one.
+    const step = pipStep(events, analysis.add !== undefined)
     const pages = step ? events.progressByStep[step] : undefined
     body = (
       <JobProgress
         title={doing(step, true)}
-        counted={(step && triedOf(events, step, "index pages read")) || doing(step, true)}
+        counted={(step && PIP_COUNTS[step] && triedOf(events, step, PIP_COUNTS[step])) || doing(step, true)}
         progress={pages ? { done: pages.done, total: pages.total } : undefined}
         estimating={!pages}
         log={events.log}

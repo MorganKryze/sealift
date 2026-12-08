@@ -80,6 +80,10 @@ const checking = live(IDS.running, (_, a) => {
 const ranked = live(IDS.queued, (imp) => {
   imp.queueAhead = 1
 })
+// A pip import whose signed list broke a rule: the store keeps no file and names the rule.
+const requirementsKeptOut = live(IDS.pipComplete, (imp) => {
+  imp.requirements = { files: [], problem: "requirements[1].sha256 is not the sha256 of its text" }
+})
 // A cancel the server never answers, so Cancelling stays on screen.
 const holdCancel = async (page) => {
   await page.route((url) => url.pathname === `/api/imports/${IDS.running}/cancel`, () => new Promise(() => {}))
@@ -216,6 +220,7 @@ export const IMPORT = {
     // Two complete imports of 0.7.0, whose manifests name no crossing: a 1,024-byte key, then pip.
     { path: `/imports/${IDS.longKey}`, user: "alice", ready: "30 packages in Nexus" },
     { path: `/imports/${IDS.pipComplete}`, user: "alice", ready: "3 packages in Nexus" },
+    { path: `/imports/${IDS.pipComplete}`, user: "alice", before: requirementsKeptOut, name: "requirements kept out", ready: "None kept: requirements[1].sha256 is not the sha256 of its text." },
     { path: "/imports/missing-import", user: "alice", ready: "No such import" },
     { path: "/imports", user: "bob", ready: "No import yet" },
     { path: "/imports", user: "frank", ready: "Your archives in MinIO are untouched." },
@@ -316,6 +321,12 @@ function pipRecord() {
     nexus: { url: "http://127.0.0.1:18093", repository: "pypi-gate" },
   }
   return record(IDS.pipComplete, "2026-10-20-data-tools/", [ended(1, createdAt, "complete", wheels, over, { removed: true, reason: "" })], { root: PIP_FOLDER, archive: PIP_ARCHIVE })
+}
+
+// The requirements files the pip import keeps, as the store writes them: the files under requirements/, the index beside it.
+const PIP_REQUIREMENTS = {
+  "requirements.txt": "six==1.16.0 \\\n    --hash=sha256:" + sha("six") + "\nidna==3.10 \\\n    --hash=sha256:" + sha("idna") + "\n-c constraints.txt\n",
+  "constraints.txt": "markupsafe==2.1.5\n",
 }
 
 const REVIEW = { updated: 17, cvesBefore: [2, 8, 10, 5], cvesAfter: [0, 0, 2, 0], carried: 1, jumps: 3 }
@@ -690,6 +701,12 @@ export async function startImportFixtures(dir) {
         mkdirSync(folder, { recursive: true })
         // A field set to undefined is left out of the JSON, as an old record lacks it.
         writeFileSync(join(folder, "import.json"), `${JSON.stringify(rec, null, 2)}\n`)
+        if (rec.id === IDS.pipComplete) {
+          mkdirSync(join(folder, "requirements"), { recursive: true })
+          const files = Object.entries(PIP_REQUIREMENTS).sort(([a], [b]) => a.localeCompare(b))
+          for (const [name, text] of files) writeFileSync(join(folder, "requirements", name), text)
+          writeFileSync(join(folder, "requirements.json"), JSON.stringify({ files: files.map(([name, text]) => ({ name, size: Buffer.byteLength(text) })) }))
+        }
       }
       // The folder exists but cannot be listed, so the list answers 500.
       mkdirSync(folderOf("frank"), { recursive: true })

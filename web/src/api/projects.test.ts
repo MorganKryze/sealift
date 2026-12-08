@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { queueAnalysis } from "./projects"
+import { getSelection, queueAnalysis, resolveSelection } from "./projects"
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -31,5 +31,19 @@ describe("queueAnalysis", () => {
     await queueAnalysis("p1", "a1", undefined, [{ name: "tar-fs", version: "2.1.3", reason: "Held until tarfs-maint is confirmed" }])
     expect(call()[0]).toContain("/projects/p1/analyses?retry=a1")
     expect(JSON.parse(String(call()[1]?.body))).toEqual({ pins: [{ name: "tar-fs", version: "2.1.3", reason: "Held until tarfs-maint is confirmed" }] })
+  })
+})
+
+describe("a chosen set", () => {
+  it("posts the moved pins and reads the kept set", async () => {
+    const kept = { key: "ab12", selection: { jinja2: "3.1.5" }, state: "running", started: "2026-12-05T10:00:00Z" }
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(kept), { status: 202, headers: { "Content-Type": "application/json" } }))
+    expect(await resolveSelection("p1", "a1", { jinja2: "3.1.5" })).toEqual(kept)
+    expect(fetch.mock.calls[0][0]).toContain("/projects/p1/analyses/a1/selections")
+    expect(fetch.mock.calls[0][1]?.method).toBe("POST")
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ selection: { jinja2: "3.1.5" } })
+    expect(await getSelection("p1", "a1", "ab12")).toEqual(kept)
+    expect(fetch.mock.calls[1][0]).toContain("/projects/p1/analyses/a1/selections/ab12")
+    expect(fetch.mock.calls[1][1]?.method ?? "GET").toBe("GET")
   })
 })

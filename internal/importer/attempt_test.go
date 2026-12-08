@@ -1297,3 +1297,51 @@ func TestAttemptImportsAPipArchiveWhoseReviewSignsAChosenSetsRead(t *testing.T) 
 		t.Errorf("chosenChecked = %+v, want the set's own read", c)
 	}
 }
+
+func TestAttemptGivesTheSignedRequirementsFilesToTheProgress(t *testing.T) {
+	const text = "requests==2.32.3\n"
+	sum := sha256.Sum256([]byte(text))
+	file := map[string]any{"name": "requirements.txt", "sha256": hex.EncodeToString(sum[:]), "text": text}
+	run := func(t *testing.T, files []any) (got [][]archive.RequirementsFile, problems []string, rep Report) {
+		p := newPipFixture(t)
+		b, err := os.ReadFile(p.files.Manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["requirements"] = files
+		if b, err = json.Marshal(doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p.files.Manifest, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signManifest(t, p.files.Manifest)
+		rep, _ = p.attempt(t, archive.Pip, func(a *Attempt) {
+			a.Progress.Requirements = func(files []archive.RequirementsFile, problem string) {
+				got, problems = append(got, files), append(problems, problem)
+			}
+		})
+		return got, problems, rep
+	}
+	got, problems, rep := run(t, []any{file})
+	want := []archive.RequirementsFile{{Name: "requirements.txt", SHA256: file["sha256"].(string), Text: text}}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) || problems[0] != "" {
+		t.Errorf("Requirements got %+v, %q; want one call with the signed file", got, problems)
+	}
+	if rep.Outcome != OutcomeComplete {
+		t.Errorf("outcome = %q, want complete", rep.Outcome)
+	}
+
+	broken := map[string]any{"name": "requirements.txt", "sha256": file["sha256"], "text": "requests==2.32.4\n"}
+	got, problems, rep = run(t, []any{broken})
+	if len(got) != 1 || got[0] != nil || problems[0] != "requirements[0].sha256 is not the sha256 of its text" {
+		t.Errorf("Requirements got %+v, %q; want none with the sha256 rule", got, problems)
+	}
+	if rep.Outcome != OutcomeComplete {
+		t.Errorf("a broken list gave the outcome %q, want the archive imported as before", rep.Outcome)
+	}
+}

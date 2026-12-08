@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,21 +35,26 @@ func (s *Store) Sweep() (marked int, err error) {
 			if !d.IsDir() || !ValidID(d.Name()) {
 				continue
 			}
-			n, err := s.sweepOne(u.Name(), d.Name())
-			if err != nil {
-				s.log.Warn("skipping an import in the sweep", "user", u.Name(), "id", d.Name(), "err", err)
-				continue
-			}
+			n, wrote, err := s.sweepOne(u.Name(), d.Name())
+			// A record already rewritten counts, even when its leftovers stay.
 			marked += n
+			switch {
+			case err != nil && wrote:
+				s.log.Warn("the sweep marked an import but left files behind", "user", u.Name(), "id", d.Name(), "marked", n, "err", err)
+			case err != nil:
+				s.log.Warn("skipping an import in the sweep", "user", u.Name(), "id", d.Name(), "err", err)
+			}
 		}
 	}
 	return marked, nil
 }
 
-func (s *Store) sweepOne(user, id string) (int, error) {
+// sweepOne returns the attempts it marked and whether it rewrote the
+// record, which stays rewritten when a later step fails.
+func (s *Store) sweepOne(user, id string) (int, bool, error) {
 	imp, err := s.read(user, id)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	marked, changed := 0, false
 	now := s.clock()
@@ -74,19 +80,41 @@ func (s *Store) sweepOne(user, id string) (int, error) {
 	// sweep removes them.
 	if changed {
 		if err := s.write(imp); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	entries, err := os.ReadDir(s.dir(user, id))
 	if err != nil {
-		return marked, err
+		return marked, changed, err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" || e.Name() == reviewFile+".tmp" {
+		if strings.HasPrefix(e.Name(), workPrefix) || e.Name() == recordFile+".tmp" || e.Name() == reviewFile+".tmp" || e.Name() == requirementsIndex+".tmp" {
 			if err := os.RemoveAll(filepath.Join(s.dir(user, id), e.Name())); err != nil {
-				return marked, err
+				return marked, changed, err
 			}
 		}
 	}
-	return marked, nil
+	return marked, changed, s.sweepRequirements(user, id)
+}
+
+// sweepRequirements removes the temporary files KeepRequirements leaves in
+// requirements/ when it stops between a create and its rename. A kept name
+// never starts with a dot, so only those names go.
+func (s *Store) sweepRequirements(user, id string) error {
+	dir := filepath.Join(s.dir(user, id), requirementsDir)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), ".tmp") {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

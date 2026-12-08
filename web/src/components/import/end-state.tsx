@@ -492,6 +492,60 @@ function ArchiveRow({ imp }: { imp: Import }) {
   )
 }
 
+/** The requirements files the signed manifest carried, kept for the developer beside the PR comment. */
+function RequirementsFiles({ imp }: { imp: Import }) {
+  const id = useId()
+  const kept = imp.requirements
+  if (!kept) {
+    return null
+  }
+  return (
+    <section aria-labelledby={id} className="mt-3 overflow-hidden rounded-xl border border-rule-2 bg-bg">
+      <div className="flex flex-wrap items-center gap-x-1.5 bg-canvas px-4 py-2.5 text-sm">
+        <FileText aria-hidden="true" className="size-4 flex-none text-ink-2" />
+        <h2 id={id} className="font-semibold text-ink">
+          Requirements files
+        </h2>
+        {kept.files.length > 0 && !kept.notRead ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-muted">{`${plural(kept.files.length, "file")} signed in the archive's manifest`}</span>
+          </>
+        ) : null}
+      </div>
+      {kept.notRead ? (
+        <>
+          <p className="border-t border-rule px-4 py-3 text-sm text-ink-2 [overflow-wrap:anywhere]">{`Not read: ${kept.notRead}. The files stay beside the import. The packages imported as they would without them.`}</p>
+          {kept.files.length > 0 ? (
+            <ul className="border-t border-rule">
+              {kept.files.map((f) => (
+                <li key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rule px-4 py-2.5 text-sm first:border-t-0">
+                  <span className="mr-auto font-mono text-xs text-ink [overflow-wrap:anywhere]">{f.name}</span>
+                  <span className="text-muted tabular-nums">{formatBytes(f.size)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : kept.files.length > 0 ? (
+        <ul className="border-t border-rule">
+          {kept.files.map((f) => (
+            <li key={f.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rule px-4 py-2.5 text-sm first:border-t-0">
+              <span className="mr-auto font-mono text-xs text-ink [overflow-wrap:anywhere]">{f.name}</span>
+              <span className="text-muted tabular-nums">{formatBytes(f.size)}</span>
+              <a href={`/api/imports/${encodeURIComponent(imp.id)}/requirements/${encodeURIComponent(f.name)}`} download={f.name} aria-label={`Download ${f.name}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                Download
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="border-t border-rule px-4 py-3 text-sm text-ink-2 [overflow-wrap:anywhere]">{`None kept: ${kept.problem ?? "Not recorded"}. The packages imported as they would without them.`}</p>
+      )}
+    </section>
+  )
+}
+
 /** Every package is in Nexus: the total as the title, what went in and what was checked, the comment for the review, then Done. */
 function DoneEnd({ imp }: { imp: Import }) {
   const brand = useBrand()
@@ -542,6 +596,7 @@ function DoneEnd({ imp }: { imp: Import }) {
         <Checks publicKeySha256={a.report.publicKeySha256} archiveSha256={a.report.archive.sha256} packages={{ checked: inNexus, total: c.total }} />
       </div>
       <PrComment markdown={markdown} />
+      <RequirementsFiles imp={imp} />
       <div className="mt-7 flex flex-wrap justify-end gap-3">
         {user ? (
           <Link to="/reports/$user/$importId" params={{ user, importId: imp.id }} className={buttonVariants({ variant: "ghost", size: "page" })}>

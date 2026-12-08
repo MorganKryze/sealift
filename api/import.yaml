@@ -128,6 +128,41 @@ paths:
                 $ref: "#/components/schemas/Import"
         default:
           $ref: "#/components/responses/Problem"
+  /imports/{importId}/requirements/{name}:
+    get:
+      operationId: downloadImportRequirement
+      tags:
+        - imports
+      summary: Download one requirements file an import kept
+      description: >
+        Serves the file as a plain text attachment under its own name. A
+        name the import did not keep, and another user's id, answer 404
+        like a missing one.
+      parameters:
+        - name: importId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+      responses:
+        "200":
+          description: The kept file
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            text/plain; charset=utf-8:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
   /imports/{importId}/retry:
     post:
       operationId: retryImport
@@ -643,6 +678,8 @@ components:
             a service older than this field. Never stored. It drives the
             screens only: startImport and retryImport accept the same files
             either way.
+        requirements:
+          $ref: "#/components/schemas/ImportRequirements"
       required:
         - id
         - createdAt
@@ -652,6 +689,46 @@ components:
         - outcome
         - archiveRemoved
         - attempts
+    ImportRequirements:
+      type: object
+      description: >
+        The requirements files the signed manifest carried, kept beside the
+        import's record and answered on getImport only, to the import's user.
+        Absent when the manifest carried none, and from an import written
+        before this release.
+      properties:
+        files:
+          type: array
+          description: >
+            The files kept, by name; empty when a rule kept the list out.
+            When notRead is set, the files found beside the record, which
+            the import cannot serve.
+          items:
+            $ref: "#/components/schemas/ImportRequirementsFile"
+        problem:
+          type: string
+          description: >
+            The rule the list broke, naming the field without repeating a
+            value; absent when the files are kept.
+        notRead:
+          type: string
+          description: >
+            Set when the files were kept but their index does not read
+            back. The files stay on disk; absent otherwise.
+      required:
+        - files
+    ImportRequirementsFile:
+      type: object
+      properties:
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+          description: Bytes of its text
+      required:
+        - name
+        - size
     Attempt:
       type: object
       properties:

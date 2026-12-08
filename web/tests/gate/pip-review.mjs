@@ -3,7 +3,7 @@
 // pip-result.json holds it: the fields this branch records (pinnedAt, yanked, previous, uploadedAt,
 // the previous crossing, removed, advisories) on new analyses, none of them on the one 0.7.0 wrote. A
 // running analysis' event stream carries the events the pip analysis emits (a step event as each step
-// ends, progress while check-pins and choose-wheels read index pages, uv's lines), and a stopped one's
+// ends, progress while a step counts, uv's lines), and a stopped one's
 // log is log.txt's lines.
 
 const ID = "ledger-service"
@@ -122,6 +122,159 @@ const LEGACY = {
   warnings: ["requests==2.32.0 is yanked on the index: Yanked due to conflicts with CVE-2024-35195 mitigation"],
 }
 
+// A ranked update as pip-result.json holds it: `pins` with each pin's newer releases (upload day, blocks,
+// key mark, counts over what each resolves alone, the pin's own CVE ids it fixes) and `proposed`, the set
+// every proposed version resolves to, with "via" on each package no file pins. Public packages, invented
+// counts. The mockup's proposal: six pins updated, urllib3 kept on 1.26 with its jump, six unchanged,
+// orjson's fix with no wheel for the target, 23 packages pulled in with one changed.
+const cves = (prefix, counts, fixedIn) =>
+  ["CRITICAL", "HIGH", "MEDIUM", "LOW"].flatMap((severity, s) => Array.from({ length: counts[s] ?? 0 }, (_, i) => finding(`CVE-${prefix}${s}${String(i).padStart(2, "0")}`, severity, [fixedIn])))
+// A GHSA id in its own alphabet, one per number.
+const ghsa = (n) => `GHSA-${String(n).padStart(4, "0").replace(/\d/g, (d) => "23456789cf"[d])}-q9xm-c4mp`
+const candidate = (version, uploaded, more = {}) => ({ version, uploaded, ...more })
+const scanned = (version, uploaded, fixes, vector = [0, 0, 0, 0, 0], more = {}) => candidate(version, uploaded, { key: true, analysed: true, vector, ...(fixes.length > 0 ? { fixes } : {}), ...more })
+const ids = (list) => list.map((cve) => cve.id)
+const placedPkg = (name, version, file, line, more = {}) => pkg(name.toLowerCase(), version, { files: [file], pinnedAt: at(file, line), ...(name !== name.toLowerCase() ? { declared: name } : {}), ...more })
+
+const ORJSON_FIX = { version: "3.9.15", publishes: "other-platforms", files: ["orjson-3.9.15-cp311-cp311-manylinux_2_34_x86_64.musllinux_1_2_x86_64.manylinux_2_17.whl"] }
+const MOVES = [
+  ["Django", "4.2.11", "4.2.16", "requirements.txt", 2, [1, 4, 3, 2], "2024-09-03"],
+  ["Pillow", "10.0.1", "10.3.0", "requirements.txt", 5, [0, 1, 1], "2024-04-01"],
+  ["Jinja2", "3.0.3", "3.1.6", "requirements.txt", 4, [0, 0, 5], "2025-03-05"],
+  ["requests", "2.26.0", "2.32.4", "requirements.txt", 3, [0, 0, 3], "2025-06-09"],
+  ["idna", "3.6", "3.7", "constraints.txt", 3, [0, 0, 1], "2024-04-11"],
+  ["certifi", "2023.7.22", "2024.7.4", "constraints.txt", 4, [0, 0, 0, 1], "2024-07-04"],
+]
+const STILL = [["click", "8.1.8"], ["itsdangerous", "2.2.0"], ["MarkupSafe", "3.0.2"], ["gunicorn", "23.0.0"], ["python-dateutil", "2.9.0.post0"], ["six", "1.17.0"]]
+const PULLED = ["blinker", "cffi", "colorama", "cryptography", "greenlet", "h11", "packaging", "pycparser", "pytz", "sqlparse", "tzdata", "typing-extensions", "wrapt", "zipp", "asgiref", "attrs", "frozenlist", "multidict", "propcache", "yarl", "aiosignal", "anyio"]
+
+// The newer releases of three moved pins as the index lists them, newest first, each with the pin's own CVE
+// ids it fixes: Pillow's line with 11.0.0 outside it, fourteen of requests with 2.32.0 yanked, Jinja2's
+// four. Release days are the index's; counts are invented. The other pins list their proposed version.
+function ladder(name, to, day, own) {
+  const fixing = (n) => ids(own.slice(0, n))
+  const medium = (n) => [0, 0, n, 0, 0]
+  if (name === "pillow") {
+    return [
+      scanned("11.0.0", "2024-10-15", ids(own)),
+      scanned("10.4.0", "2024-07-01", ids(own)),
+      scanned(to, day, ids(own)),
+      scanned("10.2.0", "2024-01-02", fixing(1), medium(1)),
+      candidate("10.1.0", "2023-10-15", { analysed: true, vector: [0, 1, 1, 0, 0] }),
+    ]
+  }
+  if (name === "requests") {
+    const old = [["2.27.0", "2022-01-03"], ["2.27.1", "2022-01-05"], ["2.28.0", "2022-06-09"], ["2.28.1", "2022-06-29"], ["2.28.2", "2023-01-12"], ["2.29.0", "2023-04-26"], ["2.30.0", "2023-05-03"]]
+    return [
+      candidate("2.32.5", "2025-08-18", { key: true, analysed: true, vector: medium(0), fixes: ids(own) }),
+      scanned(to, day, ids(own)),
+      ...[["2.32.3", "2024-05-29"], ["2.32.2", "2024-05-21"], ["2.32.1", "2024-05-20"]].map(([v, d], i) => candidate(v, d, { key: i === 2, analysed: true, vector: medium(1), fixes: fixing(2) })),
+      candidate("2.32.0", "2024-05-20", { blocks: ["yanked"] }),
+      scanned("2.31.0", "2023-05-22", fixing(1), medium(2)),
+      ...old.reverse().map(([v, d]) => candidate(v, d, { analysed: true, vector: medium(3) })),
+    ]
+  }
+  if (name === "jinja2") {
+    return [scanned(to, day, ids(own)), scanned("3.1.5", "2024-12-21", fixing(4), medium(1)), scanned("3.1.4", "2024-05-05", fixing(2), medium(3)), scanned("3.1.3", "2024-01-10", fixing(1), medium(4))]
+  }
+  return [scanned(to, day, ids(own)), candidate(`${to}.post1`, "2026-12-01", { blocks: ["too-recent"] })].reverse()
+}
+
+function proposal() {
+  const own = MOVES.map(([name, from, , , , counts]) => [name.toLowerCase(), cves(`2024-${from.replace(/\D/g, "").slice(0, 3)}`, counts, "")])
+  const ownOf = Object.fromEntries(own)
+  const urllib3 = cves("2025-501", [0, 2, 1], "2.5.0")
+  const orjson = [{ ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: ORJSON_FIX }]
+  const pinsWritten = [
+    ...MOVES.map(([name, from, , file, line], i) => placedPkg(name, from, file, line, { wheel: wheel(name.toLowerCase(), from, "py3-none-any", 200 + i), cves: ownOf[name.toLowerCase()].map((cve) => ({ ...cve, fixedVersions: [MOVES[i][2]] })) })),
+    placedPkg("urllib3", "1.26.20", "requirements.txt", 7, { cves: urllib3 }),
+    placedPkg("orjson", "3.9.10", "requirements.txt", 6, { wheel: wheel("orjson", "3.9.10", MANYLINUX, 220), cves: orjson }),
+    ...STILL.map(([name, version], i) => placedPkg(name, version, "requirements.txt", 8 + i)),
+  ]
+  const pulled = (version) => PULLED.map((name, i) => pkg(name, version(i), { files: [], via: [i % 3 ? "Django" : "requests"].map((n) => n.toLowerCase()) }))
+  const written = [...pinsWritten, pkg("charset-normalizer", "2.0.12", { files: [] }), ...pulled((i) => `1.${i}.0`).map(({ via, ...rest }) => rest)]
+  const proposedSet = [
+    ...MOVES.map(([name, , to, file, line], i) => placedPkg(name, to, file, line, { wheel: { ...wheel(name.toLowerCase(), to, "py3-none-any", 230 + i), uploadedAt: `${MOVES[i][6]}T12:00:00Z` } })),
+    placedPkg("urllib3", "1.26.20", "requirements.txt", 7, { cves: urllib3 }),
+    placedPkg("orjson", "3.9.10", "requirements.txt", 6, { wheel: wheel("orjson", "3.9.10", MANYLINUX, 220), cves: orjson }),
+    ...STILL.map(([name, version], i) => placedPkg(name, version, "requirements.txt", 8 + i)),
+    pkg("charset-normalizer", "3.4.2", { files: [], via: ["requests"], wheel: wheel("charset-normalizer", "3.4.2", MANYLINUX, 240) }),
+    ...pulled((i) => `1.${i}.0`),
+  ]
+  const byName = (a, b) => a.name.localeCompare(b.name)
+  const pins = [
+    ...MOVES.map(([name, from, to, file, line, , day]) => ({
+      name: name.toLowerCase(),
+      version: from,
+      places: at(file, line),
+      candidates: ladder(name.toLowerCase(), to, day, ownOf[name.toLowerCase()]),
+      proposed: to,
+      ...(name === "Pillow" ? { jump: "11.0.0" } : {}),
+    })),
+    { name: "urllib3", version: "1.26.20", places: at("requirements.txt", 7), candidates: [scanned("2.5.0", "2025-06-18", ids(urllib3)), candidate("2.4.0", "2025-04-10", { key: true, analysed: true, vector: [0, 1, 0, 0, 0] })], jump: "2.5.0" },
+    { name: "orjson", version: "3.9.10", places: at("requirements.txt", 6), candidates: [candidate("3.9.15", undefined, { blocks: ["no-wheel"] })] },
+    ...STILL.map(([name, version], i) => ({ name: name.toLowerCase(), version, places: at("requirements.txt", 8 + i), candidates: [] })),
+  ].sort(byName)
+  return { target: TARGET, files: ["requirements.txt", "constraints.txt"], packages: written.sort(byName), blocking: [], warnings: [], pins, proposed: { packages: proposedSet.sort(byName) }, releaseCut: "2026-11-28T09:15:00Z", pinCut: "2026-12-05T09:15:00Z" }
+}
+
+// The worst case of the ranked Review: 150 pins (38 updated, 15 kept on their major, 95 unchanged, 2 held
+// for a reason), 1,134 packages pulled in, apache-airflow kept with 40 CVEs, long names and versions such
+// as 2024.10.0.post1 and 3.4.18.65, a GHSA id beside the CVEs.
+function rankedWorst() {
+  const LONG_PIN = "apache-airflow-providers-cncf-kubernetes"
+  const updated = Array.from({ length: 38 }, (_, i) => {
+    if (i === 0) return ["tzdata", "2024.10.0.post1", "2024.12.0.post2"]
+    if (i === 1) return [LONG_PIN, "8.4.2", "8.4.10"]
+    if (i === 2) return ["Charset_Normalizer", "3.3.0", "3.4.2"]
+    if (i === 3) return ["zope.interface", "6.1", "6.4.post2"]
+    return [`ingest-pin-${String(i).padStart(3, "0")}`, `2.${i}.0`, `2.${i}.${7 + (i % 5)}`]
+  })
+  const kept = Array.from({ length: 15 }, (_, i) =>
+    i === 0 ? ["apache-airflow", "2.10.4", "3.0.0", [5, 14, 17, 4]] : i === 1 ? ["opencv-python-headless", "3.4.18.65", "4.10.0.84", [0, 2, 1]] : [`kept-pin-${String(i).padStart(2, "0")}`, `1.${i}.9`, `2.0.${i}`, [0, i % 3, 1]],
+  )
+  const stillNames = Array.from({ length: 95 }, (_, i) => [`stable-pin-${String(i).padStart(3, "0")}`, `0.${i % 13}.${i % 7}`])
+  const held = [["ecdsa", "0.19.1", [finding("CVE-2024-23342", "HIGH")]], ["mlflow", "2.19.0", MLFLOW]]
+  let line = 1
+  const next = () => (line += 1)
+  const rows = []
+  const proposedSet = []
+  const pins = []
+  for (const [name, from, to] of updated) {
+    const own = [finding(ghsa(line), "HIGH", [to]), finding(`CVE-2025-${String(40000 + line)}`, "MEDIUM", [to])]
+    const l = next()
+    rows.push(placedPkg(name, from, "requirements.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, to, "requirements.txt", l))
+    pins.push({ name: name.toLowerCase(), version: from, places: at("requirements.txt", l), candidates: [scanned(to, "2025-02-11", ids(own))], proposed: to })
+  }
+  for (const [name, version, jump, counts] of kept) {
+    const own = cves(`2025-${String(line).padStart(4, "0")}`, counts, jump)
+    const l = next()
+    rows.push(placedPkg(name, version, "requirements.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, version, "requirements.txt", l, { cves: own }))
+    pins.push({ name, version, places: at("requirements.txt", l), candidates: [scanned(jump, "2025-04-22", ids(own))], jump })
+  }
+  for (const [name, version] of stillNames) {
+    const l = next()
+    rows.push(placedPkg(name, version, "requirements-dev.txt", l))
+    proposedSet.push(placedPkg(name, version, "requirements-dev.txt", l))
+    pins.push({ name, version, places: at("requirements-dev.txt", l), candidates: [] })
+  }
+  for (const [name, version, own] of held) {
+    const l = next()
+    rows.push(placedPkg(name, version, "constraints.txt", l, { cves: own }))
+    proposedSet.push(placedPkg(name, version, "constraints.txt", l, { cves: own }))
+    pins.push({ name, version, places: at("constraints.txt", l), candidates: [] })
+  }
+  for (let i = 0; i < 1134; i++) {
+    const name = `pulled-lib-${String(i).padStart(4, "0")}`
+    rows.push(pkg(name, `1.${i % 17}.0`, { files: [] }))
+    proposedSet.push(pkg(name, i % 9 ? `1.${i % 17}.0` : `1.${i % 17}.1`, { files: [], via: [pins[i % 38].name] }))
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name)
+  return { target: TARGET, files: ["requirements.txt", "requirements-dev.txt", "constraints.txt"], packages: rows.sort(byName), blocking: [], warnings: [], pins: pins.sort(byName), proposed: { packages: proposedSet.sort(byName) } }
+}
+
 const analysis = (more) => ({ id: AT, projectId: ID, createdAt: CREATED, uvVersion: "0.13.7", trivyVersion: "0.76.2", trivyDbDate: "2026-11-25T06:12:00Z", ...more })
 const answer = (page, project) => page.route((url) => url.pathname === `/api/projects/${ID}`, (route) => route.fulfill({ json: project }))
 const projectWith = (analyses, name = NAME) => ({ id: ID, name, ecosystem: "pip", pipTarget: TARGET, analyses, exports: [] })
@@ -131,6 +284,28 @@ const review = (made, name) => async (page) => {
   await answer(page, projectWith([analysis({ state: "done", pipResult: made.pipResult ?? made })], name))
   if (made.reasons) await stored(page, made.reasons)
 }
+
+// A chosen set as internal/api answers it: the POST of the choices answers the kept record (202 while it
+// resolves), and the GET by its key reads the same record. The choice made is Jinja2 at 3.1.4.
+const CHOSEN = { certifi: "2024.7.4", django: "4.2.16", idna: "3.7", jinja2: "3.1.4", pillow: "10.3.0", requests: "2.32.4" }
+const UV_CAUSE = "Because jinja2==3.1.4 depends on markupsafe>=2.0 and you require markupsafe==1.1.1, we can conclude that your requirements are unsatisfiable."
+function keptSet(state) {
+  const made = proposal()
+  const record = { key: SHA(41), selection: CHOSEN, state, started: "2026-12-05T10:00:00Z" }
+  if (state === "failed") return { ...record, cause: UV_CAUSE, pins: ["jinja2"], ended: "2026-12-05T10:00:06Z" }
+  if (state !== "resolved") return record
+  const packages = made.proposed.packages.map((p) =>
+    p.name === "jinja2" ? { ...p, version: "3.1.4", wheel: wheel("jinja2", "3.1.4", "py3-none-any", 250), cves: [finding("CVE-2024-56201", "MEDIUM", ["3.1.5"]), finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] }
+    : p.name === "charset-normalizer" ? { ...p, version: "3.4.1", wheel: wheel("charset-normalizer", "3.4.1", MANYLINUX, 251) } : p,
+  )
+  return { ...record, ended: "2026-12-05T10:00:06Z", set: { packages } }
+}
+const choosing = (state) => async (page) => {
+  await review(proposal())(page)
+  const kept = keptSet(state)
+  await page.route((url) => url.pathname.startsWith(`/api/projects/${ID}/analyses/${AT}/selections`), (route) => route.fulfill({ status: route.request().method() === "POST" && state === "running" ? 202 : 200, json: kept }))
+}
+const PICK_JINJA2 = [{ role: "button", name: "Versions of Jinja2" }, { role: "radio", name: /^3\.1\.4,/ }]
 
 // The seeded instance's answer with review.yanked set to refuse.
 const refusing = (before) => async (page) => {
@@ -143,8 +318,10 @@ const refusing = (before) => async (page) => {
 
 // One frame per event, as internal/api writes them.
 const frame = (kind, data) => `event: ${kind}\ndata: ${JSON.stringify({ kind, job: "analysis-9", storeId: AT, data })}\n\n`
-const ORDER = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"]
-const ended = (count) => ORDER.slice(0, count).map((name, i) => frame("step", { name, state: "done", durationMs: [90, 2400, 31_000, 8200, 12_500][i] }))
+const ORDER = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan", "list-candidates", "resolve-candidates", "scan-candidates", "rank", "resolve-proposal", "read-signals"]
+const ended = (count) => ORDER.slice(0, count).map((name, i) => frame("step", { name, state: "done", durationMs: [90, 2400, 31_000, 8200, 12_500, 9100, 14_000, 252_000, 61_000, 40, 18_300][i] }))
+// The ranking's progress as internal/jobs counts it: a pin's index page each, a newer version resolved
+// alone each (with the time left), the two scans of the candidates, a try of the proposed set each.
 const RUNNING = [
   [],
   [frame("log", { line: "uv 0.13.7 ready" })],
@@ -152,6 +329,12 @@ const RUNNING = [
   [frame("progress", { step: "check-pins", done: 486, total: 486 }), frame("log", { line: "uv: Resolved 1,284 packages in 7.92s" })],
   [frame("progress", { step: "choose-wheels", done: 40, total: 120 })],
   [frame("progress", { step: "choose-wheels", done: 120, total: 120 }), frame("log", { line: "trivy: scanning 1,284 packages" })],
+  [frame("progress", { step: "list-candidates", done: 96, total: 150 })],
+  [frame("progress", { step: "list-candidates", done: 150, total: 150 }), frame("log", { line: "uv: Resolved 14 packages in 412ms" }), frame("progress", { step: "resolve-candidates", done: 212, total: 486, estimatedRemainingMs: 300_000 })],
+  [frame("progress", { step: "resolve-candidates", done: 486, total: 486, estimatedRemainingMs: 0 }), frame("progress", { step: "scan-candidates", done: 1, total: 2 })],
+  [frame("progress", { step: "scan-candidates", done: 2, total: 2 })],
+  [frame("progress", { step: "resolve-proposal", done: 2, total: 77 }), frame("log", { line: "uv: Resolved 1,284 packages in 8.10s" })],
+  [frame("progress", { step: "resolve-proposal", done: 2, total: 77 })],
 ]
 const running = (i) => async (page) => {
   await answer(page, projectWith([analysis({ state: "running" })]))
@@ -173,7 +356,20 @@ const WHEEL_TEXT = "A wheel is a package built ahead for one Python version and 
 const CVE_TEXT = "A CVE is a publicly listed security flaw, named by an id such as CVE-2024-4068. Known CVEs counts the ones the scan found in these versions."
 
 export const states = [
-  ...["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs"].map((title, i) => ({
+  ...[
+    "Reading the requirements files",
+    "Preparing uv and the CVE database",
+    "Checking a wheel for each pin",
+    "Resolving the set",
+    "Choosing a wheel per package",
+    "Scanning for known CVEs",
+    "96 of 150 index pages read",
+    "212 of 486 newer versions tried",
+    "Scanning the newer versions",
+    "Ranking the versions",
+    "Resolving the proposal as one set",
+    "Reading the supply-chain signals",
+  ].map((title, i) => ({
     path: PATH,
     name: `analyse running, ${ORDER[i]}`,
     before: running(i),
@@ -202,4 +398,17 @@ export const states = [
   { path: PATH, name: "jump written", before: review(ledger({ written: true })), click: [button("Change django")], ready: "django-5.1.4-py3-none-any.whl" },
   { path: PATH, name: "a review 0.7.0 wrote", before: review(LEGACY), ready: "requests==2.32.0 is yanked on the index: Yanked due to conflicts with CVE-2024-35195 mitigation" },
   { path: `${PATH}?step=check`, name: "the crossing's Check", before: review(ledger()), ready: "2 requirements files" },
+  { path: PATH, name: "review on the proposed versions", before: review(proposal()), ready: "Opens once orjson has a reason." },
+  { path: PATH, name: "review on the proposed versions, every group open", before: review(proposal()), click: [button(/^1 pin kept on its major/), button(/^6 pins unchanged/)], ready: "requirements.txt:13" },
+  { path: PATH, name: "review on the proposed versions, Pillow's versions open", before: review(proposal()), click: [button("Versions of Pillow")], ready: "Outside major 10", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, every version of requests", before: review(proposal()), click: [button("Versions of requests"), button("Show all 14 newer versions")], ready: "Key versions only", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, a choice of Jinja2", before: choosing("resolved"), click: PICK_JINJA2, ready: "Your choice", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, checking a choice", before: choosing("running"), click: PICK_JINJA2, ready: "Checking the set with your choices", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, a choice resolved", before: choosing("resolved"), click: [...PICK_JINJA2, button(/packages pulled in/)], ready: "3.4.1", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, a choice that does not resolve", before: choosing("failed"), click: PICK_JINJA2, ready: `The set with your choices does not resolve: ${UV_CAUSE}`, widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, the packages pulled in", before: review(proposal()), click: [button(/packages pulled in/)], ready: "Show all 23 packages" },
+  { path: PATH, name: "review on the proposed versions, Jump for urllib3", before: choosing("running"), click: [button(/^1 pin kept on its major/), button("Versions of urllib3"), button("Jump urllib3 to 2.5.0")], ready: "Write a reason to record.", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, Decide on a fix with no wheel", before: review(proposal()), click: [button("Decide orjson")], ready: ORJSON_FIX.files[0], widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, 150 pins", before: review(rankedWorst(), LONG_NAME), click: [button(/^15 pins kept on their major/), button("Show all 38 pins")], ready: "Opens once ecdsa and mlflow have a reason.", widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, 150 pins unchanged", before: review(rankedWorst(), LONG_NAME), click: [button(/^95 pins unchanged/), button("Show all 95 pins")], ready: "stable-pin-094" },
 ]

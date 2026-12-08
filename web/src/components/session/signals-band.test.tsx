@@ -234,6 +234,16 @@ describe("SignalsBand", () => {
     expect(screen.queryByRole("button", { name: "Decide left-pad" })).not.toBeInTheDocument()
   })
 
+  it("lists a package read at two versions once", () => {
+    const a: Signalled = { name: "jinja2", version: "3.1.6", signals: [], notRead: ["roles"] }
+    const b: Signalled = { name: "jinja2", version: "3.1.2", signals: [], notRead: ["roles"] }
+    renderBand([colord, a, b], [need(colord)])
+    expect(screen.getByRole("heading", { name: "Signals not available for 1 package" })).toBeInTheDocument()
+    expect(screen.getAllByText("jinja2")).toHaveLength(1)
+    expect(screen.getByText("3.1.6, 3.1.2")).toBeInTheDocument()
+    expect(screen.getByText("Not read: roles.")).toBeInTheDocument()
+  })
+
   it("shows nothing when no signal needs a reason and every fact was read", () => {
     const { container } = render(<SignalsBand needs={[]} signalled={[colord]} reasons={[]} onDecide={vi.fn()} />)
     expect(container).toBeEmptyDOMElement()

@@ -1047,7 +1047,16 @@ func pipWheels(t *testing.T) []importtest.WheelFile {
 // seedPip puts a pip archive of wheels, signed with the trusted key, in alice's folder.
 func (r *importRig) seedPip(t *testing.T, archiveAt, manifestAt string, wheels ...importtest.WheelFile) {
 	t.Helper()
+	r.seedPipEdited(t, archiveAt, manifestAt, nil, wheels...)
+}
+
+// seedPipEdited is seedPip with edit applied to the manifest before it is signed.
+func (r *importRig) seedPipEdited(t *testing.T, archiveAt, manifestAt string, edit func(map[string]any), wheels ...importtest.WheelFile) {
+	t.Helper()
 	f := importtest.PipArchive(t, t.TempDir(), testPriv, wheels...)
+	if edit != nil {
+		importtest.EditManifest(t, f, testPriv, edit)
+	}
 	var b testBundle
 	for _, file := range []struct {
 		path string
@@ -1835,5 +1844,205 @@ func TestAnswerCarriesAgainOnlyForARefusedLatestAttempt(t *testing.T) {
 				t.Errorf("answer = %s, want again %v", raw, c.want)
 			}
 		})
+	}
+}
+
+// keptRequirementsImport is an import of alice's whose attempt kept the
+// requirements files a manifest signs.
+func keptRequirementsImport(t *testing.T, r *importRig, files []archive.RequirementsFile, problem string) imports.Import {
+	t.Helper()
+	r.seed(archiveKey, manifestKey, buildBundle(t, leftPad))
+	imp, err := r.store.Create("alice",
+		imports.Object{Key: archiveKey, ETag: r.minio.etagOf(archiveKey)},
+		imports.Object{Key: manifestKey, ETag: r.minio.etagOf(manifestKey)},
+		&imports.Object{Key: signatureKey, ETag: r.minio.etagOf(signatureKey)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.store.Begin("alice", imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.KeepRequirements("alice", imp.ID, files, problem); err != nil {
+		t.Fatal(err)
+	}
+	return imp
+}
+
+func requirementsFile(name, text string) archive.RequirementsFile {
+	sum := sha256.Sum256([]byte(text))
+	return archive.RequirementsFile{Name: name, SHA256: hex.EncodeToString(sum[:]), Text: text}
+}
+
+func TestGetImportServesAKeptRequirementsFileAsPlainTextAttachmentToItsUser(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	const text = "requests==2.32.3 \\\n    --hash=sha256:" + "be48f6eb841b1e6c63c35bd23f4ab6ea60be5ec7801307b3b187af93f4cd4046" + "\n<script>alert(1)</script>\n"
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", text), requirementsFile("constraints.txt", "certifi==2024.8.30\n")}, "")
+
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Requirements == nil || got.Requirements.Problem != nil || len(got.Requirements.Files) != 2 ||
+		got.Requirements.Files[0].Name != "constraints.txt" || got.Requirements.Files[1].Name != "requirements.txt" || got.Requirements.Files[1].Size != int64(len(text)) {
+		t.Fatalf("requirements = %+v, want both files by name with their sizes", got.Requirements)
+	}
+
+	rec := r.get("/api/imports/"+imp.ID+"/requirements/requirements.txt", "t")
+	if rec.Code != http.StatusOK || rec.Body.String() != text {
+		t.Fatalf("status %d, body %q; want 200 and the kept text", rec.Code, rec.Body)
+	}
+	h := rec.Header()
+	if ct := h.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", ct)
+	}
+	if cd := h.Get("Content-Disposition"); cd != "attachment; filename=requirements.txt" {
+		t.Errorf("Content-Disposition = %q, want an attachment under its name", cd)
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", h.Get("X-Content-Type-Options"))
+	}
+	for _, name := range []string{"missing.txt", "..%2Fimport.json", "requirements.json"} {
+		if rec := r.get("/api/imports/"+imp.ID+"/requirements/"+name, "t"); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", name, rec.Code)
+		}
+	}
+}
+
+func TestGetImportAnswers404ToAnotherUserForAKeptRequirementsFile(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", "requests==2.32.3\n")}, "")
+	rec := r.get("/api/imports/"+imp.ID+"/requirements/requirements.txt", "b")
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "requests") {
+		t.Errorf("bob: status %d, body %q; want 404 without the text", rec.Code, rec.Body)
+	}
+}
+
+func TestGetImportSaysWhyNoRequirementsFileWasKept(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, nil, "requirements[1].sha256 is not the sha256 of its text")
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Requirements == nil || len(got.Requirements.Files) != 0 || got.Requirements.Problem == nil || *got.Requirements.Problem != "requirements[1].sha256 is not the sha256 of its text" {
+		t.Errorf("requirements = %+v, want no file and the rule", got.Requirements)
+	}
+	none := keptRequirementsImport(t, r, nil, "")
+	if got := importOf(t, r.get("/api/imports/"+none.ID, "t"), http.StatusOK); got.Requirements != nil {
+		t.Errorf("an import with no list answered requirements %+v", got.Requirements)
+	}
+}
+
+// pipRequirements signs files as a pip manifest's requirements list.
+func pipRequirements(files ...archive.RequirementsFile) func(map[string]any) {
+	return func(doc map[string]any) { doc["requirements"] = files }
+}
+
+func pipRequirementsFiles() []archive.RequirementsFile {
+	return []archive.RequirementsFile{
+		requirementsFile("requirements.txt", "six==1.16.0\nidna==3.6\n"),
+		requirementsFile("constraints.txt", "idna==3.6\n"),
+	}
+}
+
+func TestPipImportKeepsTheRequirementsFilesItsManifestSigns(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true)})
+	files := pipRequirementsFiles()
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(files...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	done := waitEnded(t, r.store, id)
+	if done.Outcome() != importer.OutcomeComplete || !done.ArchiveRemoved() {
+		t.Fatalf("outcome %q (%s), archive removed %v; want complete and removed", done.Outcome(), done.Attempts[0].Report.Reason, done.ArchiveRemoved())
+	}
+
+	kept, problem, err := r.store.Requirements("alice", id)
+	want := []imports.RequirementsEntry{{Name: "constraints.txt", Size: int64(len(files[1].Text))}, {Name: "requirements.txt", Size: int64(len(files[0].Text))}}
+	if err != nil || problem != "" || !reflect.DeepEqual(kept, want) {
+		t.Fatalf("kept %+v, problem %q, err %v; want %+v", kept, problem, err, want)
+	}
+	rec := r.get("/api/imports/"+id+"/requirements/requirements.txt", "t")
+	if rec.Code != http.StatusOK || rec.Body.String() != files[0].Text {
+		t.Errorf("status %d, body %q; want 200 and the signed text", rec.Code, rec.Body)
+	}
+}
+
+func TestPipImportWithABrokenRequirementsListKeepsNoneAndImportsAsBefore(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true)})
+	files := pipRequirementsFiles()
+	files[1].Text = "idna==3.7\n"
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(files...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	done := waitEnded(t, r.store, id)
+	if done.Outcome() != importer.OutcomeComplete || n.Uploads() != 2 || !done.ArchiveRemoved() {
+		t.Fatalf("outcome %q (%s), %d uploads, archive removed %v; want complete, both wheels and removed", done.Outcome(), done.Attempts[0].Report.Reason, n.Uploads(), done.ArchiveRemoved())
+	}
+
+	const rule = "requirements[1].sha256 is not the sha256 of its text"
+	rec := r.get("/api/imports/"+id, "t")
+	got := importOf(t, rec, http.StatusOK)
+	if got.Requirements == nil || len(got.Requirements.Files) != 0 || got.Requirements.Problem == nil || *got.Requirements.Problem != rule {
+		t.Errorf("requirements = %+v, want no file and the rule", got.Requirements)
+	}
+	if strings.Contains(rec.Body.String(), "idna==") {
+		t.Errorf("the page repeats a value of the broken list: %s", rec.Body)
+	}
+	if rec := r.get("/api/imports/"+id+"/requirements/requirements.txt", "t"); rec.Code != http.StatusNotFound {
+		t.Errorf("a file of the broken list answered %d, want 404", rec.Code)
+	}
+}
+
+func TestPipImportThatCannotKeepItsRequirementsFilesImportsAndKeepsTheArchiveForARetry(t *testing.T) {
+	n := importtest.NewPyPINexus(t, pipRepo)
+	r := newImportRig(t, rigOptions{settings: onPyPI(n, true), hold: true})
+	r.seedPipEdited(t, pipArchiveKey, pipManifestKey, pipRequirements(pipRequirementsFiles()...), pipWheels(t)...)
+	id := importOf(t, r.start("t", pipArchiveKey), http.StatusAccepted).Id
+	waitEntered(t, r)
+	// A file where the kept files' directory goes makes their keep fail.
+	blocked := filepath.Join(r.data, "alice", id, "requirements")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(r.release)
+	done := waitEnded(t, r.store, id)
+
+	rep := done.Attempts[0].Report
+	if done.Outcome() != importer.OutcomeComplete || n.Uploads() != 2 || len(rep.Packages) != 2 || rep.Packages[0].State != importer.Published || rep.Packages[1].State != importer.Published {
+		t.Fatalf("outcome %q (%s), %d uploads, packages %+v; want both wheels published", done.Outcome(), rep.Reason, n.Uploads(), rep.Packages)
+	}
+	if kept, problem, err := r.store.Requirements("alice", id); err != nil || len(kept) != 0 || problem != "" {
+		t.Errorf("kept %+v, problem %q, err %v; want nothing kept", kept, problem, err)
+	}
+	if !strings.Contains(r.logs.String(), "could not keep the signed requirements files") {
+		t.Errorf("the log does not say the files were not kept: %s", r.logs)
+	}
+	want := &imports.Removal{Reason: "could not store the signed requirements files; nothing was removed, see the service log"}
+	if d := r.deletes(); len(d) != 0 || done.ArchiveRemoved() || !reflect.DeepEqual(done.Attempts[0].Removal, want) {
+		t.Fatalf("deletes %v, removal %+v; want the archive kept with %+v", d, done.Attempts[0].Removal, want)
+	}
+
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	importOf(t, r.retry("t", id), http.StatusAccepted)
+	again := waitEnded(t, r.store, id)
+	if again.Outcome() != importer.OutcomeComplete || !again.ArchiveRemoved() {
+		t.Fatalf("retry: outcome %q, archive removed %v; want complete and removed", again.Outcome(), again.ArchiveRemoved())
+	}
+	if kept, problem, err := r.store.Requirements("alice", id); err != nil || problem != "" || len(kept) != 2 {
+		t.Errorf("after the retry kept %+v, problem %q, err %v; want both files", kept, problem, err)
+	}
+}
+
+func TestGetImportMarksTheFilesNotReadWhenTheirIndexIsDamaged(t *testing.T) {
+	r := newImportRig(t, rigOptions{})
+	imp := keptRequirementsImport(t, r, []archive.RequirementsFile{requirementsFile("requirements.txt", "requests==2.32.3\n")}, "")
+	if err := os.WriteFile(filepath.Join(r.data, "alice", imp.ID, "requirements.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := importOf(t, r.get("/api/imports/"+imp.ID, "t"), http.StatusOK)
+	if got.Id != imp.ID || got.Requirements == nil || got.Requirements.Problem != nil || got.Requirements.NotRead == nil || *got.Requirements.NotRead != requirementsUnread {
+		t.Errorf("id %q, requirements %+v; want the block marked not read, with no rule broken", got.Id, got.Requirements)
+	}
+	if files := got.Requirements.Files; len(files) != 1 || files[0].Name != "requirements.txt" || files[0].Size != int64(len("requests==2.32.3\n")) {
+		t.Errorf("files %+v; want requirements.txt still named from the disk", files)
+	}
+	if logs := r.logs.String(); !strings.Contains(logs, "could not read the kept requirements files") || !strings.Contains(logs, imp.ID) {
+		t.Errorf("the log does not name the damaged index: %s", logs)
 	}
 }

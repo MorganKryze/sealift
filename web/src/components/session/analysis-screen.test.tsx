@@ -530,14 +530,47 @@ describe("a pip analysis", () => {
   })
 
   it("names each pip step in words", () => {
-    const words = ["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs", "Reading the supply-chain signals"]
-    const order = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan", "read-signals"]
+    const words = ["Reading the requirements files", "Preparing uv and the CVE database", "Checking a wheel for each pin", "Resolving the set", "Choosing a wheel per package", "Scanning for known CVEs"]
+    const order = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"]
     for (const [i, title] of words.entries()) {
       cleanup()
       events[ID] = ran(ended(...order.slice(0, i)))
       renderPip(analysisIn("running"))
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeInTheDocument()
     }
+  })
+
+  it("names pip's ranking steps in run order", () => {
+    const before = ["validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"]
+    const order = ["list-candidates", "resolve-candidates", "scan-candidates", "rank", "resolve-proposal", "read-signals"]
+    const words = ["Listing newer versions", "Trying newer versions", "Scanning the newer versions", "Ranking the versions", "Resolving the proposal as one set", "Reading the supply-chain signals"]
+    for (const [i, title] of words.entries()) {
+      cleanup()
+      events[ID] = ran(ended(...before, ...order.slice(0, i)))
+      renderPip(analysisIn("running"))
+      expect(screen.getByRole("heading", { level: 1, name: title })).toBeInTheDocument()
+    }
+  })
+
+  it("reads the signals after the scan of an add, which ranks nothing", () => {
+    events[ID] = ran(ended("validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"))
+    renderPip(analysisIn("running", { add: { alone: true } } as Partial<Analysis>))
+    expect(screen.getByRole("heading", { level: 1, name: "Reading the supply-chain signals" })).toBeInTheDocument()
+  })
+
+  it("counts the newer versions tried on a pip analysis", () => {
+    events[ID] = ran([...ended("validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan", "list-candidates"), pages("resolve-candidates", 212, 486, 300_000)])
+    renderPip(analysisIn("running"))
+    expect(screen.getByRole("heading", { level: 1, name: "Trying newer versions" })).toBeInTheDocument()
+    expect(counted("212 of 486 newer versions tried")).toBeInTheDocument()
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "44")
+    expect(screen.queryByText(/left$/)).toBeNull()
+  })
+
+  it("takes the latest step reported when the ranking skips its steps", () => {
+    events[ID] = ran([...ended("validate", "prepare-tools", "check-pins", "resolve", "choose-wheels", "scan"), pages("resolve-candidates", 212, 486), pages("read-signals", 3, 40)])
+    renderPip(analysisIn("running"))
+    expect(screen.getByRole("heading", { level: 1, name: "Reading the supply-chain signals" })).toBeInTheDocument()
   })
 
   it("gives no time left for pip", () => {

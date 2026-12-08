@@ -1,10 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ArrowRight, ArrowUpRight, ChevronDown, CircleAlert, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Plus, Shield } from "lucide-react"
-import { useId, useRef, useState, type ReactNode } from "react"
+import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CornerDownRight, CircleX, Cpu, FileText, FileUp, LoaderCircle, Lock, Minus, Package, PackageMinus, PackageX, Pause, Plus, Shield } from "lucide-react"
+import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { checkReview, queueAnalysis, queueExport, type Analysis, type ExportRequest, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
@@ -15,15 +15,21 @@ import { PipWheels } from "@/components/session/pip-wheels"
 import { ReadySummary } from "@/components/session/ready-summary"
 import { CveTable, MissingRows, ReasonBand, ReasonRow, RefusedRows } from "@/components/session/reasons-block"
 import { SignalsSection, signalDecision } from "@/components/session/signals-band"
-import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, severityOf, signalledOf } from "@/components/session/review-panels"
+import { AddDecidePanel, PinnedIn, PipDecidePanel, PipJumpPanel, SeverityCounts, SeverityMark, SignalDecidePanel, VersionChange, pipCve, releaseAge, severityOf, signalledOf } from "@/components/session/review-panels"
+import { VersionList, YourChoice, type VersionOption } from "@/components/session/version-list"
 import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
+import { useMovedPins } from "@/hooks/use-moved-pins"
 import { useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
+import { pipSelection, sealedChoice } from "@/lib/exportSelection"
+import { pipCheckedNeeds } from "@/lib/requiredReasons"
 import {
+  onChosenSet,
+  pinGroups,
   pipCveTotals,
   pipGroups,
   pipNeededReasons,
@@ -33,17 +39,57 @@ import {
   pipWaiting,
   pinnedPlaces,
   pipName,
+  ranked,
+  sameLine,
   wheelPlatform,
   withoutFix,
+  type PinRow,
   type PipAnalysisResult,
   type PipGroupKey,
   type PipNeededReason,
   type PipPackage,
 } from "@/lib/pipReview"
 import { sessionSteps } from "@/lib/sessionSteps"
-import { cn } from "@/lib/utils"
+import { cn, latestByDate } from "@/lib/utils"
 
 type PipTarget = components["schemas"]["PipTarget"]
+type PipPin = NonNullable<PipAnalysisResult["pins"]>[number]
+type PipCandidate = PipPin["candidates"][number]
+type PinVersions = { options: VersionOption[]; jump?: VersionOption }
+
+const BLOCKS: Record<NonNullable<PipCandidate["blocks"]>[number], NonNullable<VersionOption["blocked"]>> = {
+  yanked: "Yanked",
+  "no-wheel": "No wheel for the target",
+  "too-recent": "Too recent",
+  unresolvable: "Does not resolve",
+}
+
+/**
+ * A pin's versions for its list: the pinned one, then the newer ones of its line oldest first (the proposed
+ * one too when the policy proposes it outside the line), and its jump. Key versions are those the analysis
+ * marked, the proposed one and the latest of the line.
+ */
+function versionsOf(pin: PipPin, pinned: PipPackage | undefined, now: Date): PinVersions {
+  const own = pinned?.cves ?? []
+  const line = pin.candidates.filter((c) => sameLine(pin.version, c.version) || c.version === pin.proposed)
+  const latest = line.find((c) => sameLine(pin.version, c.version))?.version
+  const option = (c: PipCandidate): VersionOption => ({
+    version: c.version,
+    ...(c.version === pin.proposed ? { label: "Proposed" as const } : {}),
+    ...(c.blocks?.length ? { blocked: BLOCKS[c.blocks[0]] } : {}),
+    analysed: c.analysed === true,
+    ...(c.vector ? { counts: c.vector } : {}),
+    ...(c.uploaded ? { age: releaseAge(c.uploaded, now) } : {}),
+    key: c.key === true || c.version === pin.proposed || c.version === latest,
+  })
+  const uploaded = pinned?.wheel?.uploadedAt
+  const current: VersionOption = { version: pin.version, label: "Current", analysed: true, counts: pipVector(own), ...(uploaded ? { age: releaseAge(uploaded, now) } : {}), key: true }
+  const jump = pin.jump === pin.proposed ? undefined : pin.candidates.find((c) => c.version === pin.jump)
+  return { options: [current, ...line.map(option).reverse()], ...(jump ? { jump: option(jump) } : {}) }
+}
+
+// The analysis counts a newer version over what it resolves alone, and the pinned one as the package alone.
+const COUNTED = "Current counts the CVEs of the pinned package alone. A newer version counts those of every package it resolves with."
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`
 const total = (vector: number[]) => vector.reduce((sum, n) => sum + n, 0)
@@ -51,6 +97,8 @@ const andList = (items: string[]) => (items.length < 2 ? items.join("") : `${ite
 const mono = "font-mono text-[12.5px] [font-variant-ligatures:none] [overflow-wrap:anywhere]"
 // A group lists this many rows before Show all.
 const FIRST_ROWS = 12
+// The packages pulled in list this many before Show all.
+const PULLED_FIRST = 10
 
 /** The deployment's pip target in one line; on Check, its info button with the two commands that check it. */
 
@@ -142,6 +190,42 @@ type Opened = { kind: PipNeededReason["kind"] | "missing" | "signal"; name: stri
 
 /** How long the page waits after a change before it asks the check again. */
 const SETTLE_MS = 250
+/** How often the page reads a chosen set while the server resolves it. */
+const POLL_MS = 1000
+
+/**
+ * The set a pip review's choices make, as the server keeps it: posted once per settled choice, then read
+ * until it resolves or fails. choice is the selection as JSON, "" when the choices are the proposal's.
+ */
+function useChosenSet(projectId: string, analysisId: string, choice: string) {
+  const posted = useQuery({
+    queryKey: ["pip-selection", projectId, analysisId, choice],
+    queryFn: () => resolveSelection(projectId, analysisId, JSON.parse(choice) as Record<string, string>),
+    enabled: choice !== "",
+    staleTime: Infinity,
+  })
+  const key = posted.data?.state === "running" ? posted.data.key : ""
+  const polled = useQuery({
+    queryKey: ["pip-selection", projectId, analysisId, "key", key],
+    queryFn: () => getSelection(projectId, analysisId, key),
+    enabled: key !== "",
+    staleTime: Infinity,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? POLL_MS : false),
+  })
+  return { data: polled.data ?? posted.data, error: posted.error ?? polled.error }
+}
+
+/**
+ * The analysis read with a resolved chosen set as its proposed set. A record with no set is the proposal,
+ * or the pins as written when it moves nothing.
+ */
+function shippedBy(result: PipAnalysisResult, kept: PipSelection): PipAnalysisResult {
+  if (kept.set) {
+    const { packages, advisories, signals, malicious } = kept.set
+    return { ...result, proposed: { ...result.proposed, packages }, advisories, signals, malicious }
+  }
+  return Object.keys(kept.selection).length === 0 ? { ...result, proposed: { ...result.proposed, packages: result.packages } } : result
+}
 
 /**
  * The Review step of a pip crossing: what holds Seal first (a package with no wheel, then the reasons a
@@ -154,31 +238,72 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const reasons = useReasons(analysis.id)
   const [open, setOpen] = useState<Set<PipGroupKey>>(new Set())
   const [opened, setOpened] = useState<Opened | null>(null)
+  // The ranked pin whose jump out of its major is open.
+  const [jumping, setJumping] = useState<string | null>(null)
+  // The developer's own pick per pin, where it differs from the proposal.
+  // Opened again, Review starts on the choice the last done export of this analysis sealed.
+  const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
+  const [chosen, setChosen] = useState<Record<string, string>>(() => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
+  const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
+  const [seeded, setSeeded] = useState(false)
+  if (moved.state === "none" && !seeded) {
+    setSeeded(true)
+    if (Object.keys(chosen).length === 0) setChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
+  }
   const causeId = useId()
-  const result = analysis.pipResult
+  // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
+  const written = analysis.pipResult
+  const isRanked = written ? ranked(written) : false
+  const proposal = Object.fromEntries((isRanked ? (written?.pins ?? []) : []).flatMap((pin) => (pin.proposed && pin.proposed !== pin.version ? [[pin.name, [pin.proposed]]] : [])))
+  const asProposed = isRanked && written ? pinGroups(written, chosen) : undefined
+  const proposedRows = asProposed ? [...asProposed.updated, ...asProposed.kept, ...asProposed.unchanged] : []
+  const rowNames = new Set(proposedRows.map((row) => row.name))
+  // A pin the reasons block holds has no row, so it moves as the proposal does unless the developer picked it.
+  const selection = { ...Object.fromEntries(Object.entries(proposal).filter(([name]) => !rowNames.has(name))), ...pipSelection(proposedRows, chosen) }
+  // Choices off the proposal make a set of their own, which the server resolves before Seal opens.
+  const choice = Object.keys(chosen).length > 0 ? JSON.stringify(Object.fromEntries(Object.entries(selection).map(([name, [version]]) => [name, version]))) : ""
+  const settledChoice = useSettled(choice, SETTLE_MS)
+  const kept = useChosenSet(project.id, analysis.id, settledChoice)
+  const keptNow = choice !== "" && settledChoice === choice ? kept.data : undefined
+  const keptError = choice !== "" && settledChoice === choice ? kept.error : null
+  const keptSet = keptNow?.state === "resolved" ? keptNow : undefined
+  const keptFailed = keptNow?.state === "failed" || keptNow?.state === "interrupted" ? keptNow : undefined
+  const checkingSet = choice !== "" && !keptSet && !keptFailed && !keptError
+  const shipping = written && keptSet ? shippedBy(written, keptSet) : written
+  const result = shipping && isRanked ? onChosenSet(shipping) : shipping
+  const pinned = isRanked && shipping ? pinGroups(shipping, chosen) : undefined
+  if (pinned && written && Object.keys(chosen).length > 0) {
+    // A pick moves the counts, never the row under the pointer: updated pins keep the proposal's order, and
+    // one a pick moves in comes after them.
+    const order = new Map(pinGroups(written, {}).updated.map((row, i) => [row.name, i]))
+    const at = (name: string) => order.get(name) ?? order.size
+    pinned.updated.sort((a, b) => at(a.name) - at(b.name) || a.name.localeCompare(b.name))
+  }
+  // The export's own check answers what a left-out pin and the chosen set need; the last answer stays until
+  // the next one comes, so its needs shape the next request.
+  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   // Under review.yanked: refuse a yanked release takes no reason: Review says so before Seal.
   const yankedRefused = useInstance().data?.policy.review.yanked === "refuse"
-  const asked = result ? pipNeededReasons(result) : []
+  const own = result ? pipNeededReasons(result) : []
+  const shipped = new Set(result?.packages.map((pkg) => pkg.name))
+  const asked = [...own, ...pipCheckedNeeds(lastNeeds).filter((need) => shipped.has(need.name) && !own.some((o) => o.key === need.key))]
   const needed = yankedRefused ? asked.filter((need) => need.kind !== "yanked") : asked
   const refused = yankedRefused ? asked.filter((need) => need.kind === "yanked").map((need) => need.name) : []
-
-  // The export's own check answers what a left-out pin needs; the last answer stays until the next one
-  // comes, so its needs shape the next request.
-  const [lastNeeds, setLastNeeds] = useState<ReasonNeed[]>([])
   const missingNeeds = lastNeeds.filter((need) => need.kind === "missing")
   const missingReasons = reasonsFor(missingNeeds, reasons.reasons)
   // A signal's need comes from the check alone: the page counts none of its own.
   const signalNeeds = lastNeeds.filter((need) => need.kind === "signal")
   const signalReasons = reasonsFor(signalNeeds, reasons.reasons)
-  const request: ExportRequest = { selection: {}, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
+  const request: ExportRequest = { selection, includeProject: false, reasons: [...pipReasonsToSend(needed, reasons.reasons).filter((r) => r.text !== ""), ...missingReasons, ...signalReasons] }
   const sent = JSON.stringify(request)
   const settled = useSettled(sent, SETTLE_MS)
   const check = useQuery({
-    queryKey: ["review-check", project.id, analysis.id, settled],
+    // A chosen set's state is part of the question: the check answers again once the set resolves.
+    queryKey: ["review-check", project.id, analysis.id, settled, keptNow?.state ?? ""],
     queryFn: ({ signal }) => checkReview(project.id, analysis.id, JSON.parse(settled) as ExportRequest, signal),
     placeholderData: keepPreviousData,
     staleTime: Infinity,
-    enabled: Boolean(result) && analysis.state === "done",
+    enabled: Boolean(result) && analysis.state === "done" && !checkingSet,
     // The tools turn ready on their own, so the page asks again until the answer changes.
     refetchInterval: askWhileToolsMissing,
   })
@@ -188,6 +313,15 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   if (answer && answer.needs !== lastNeeds) setLastNeeds(answer.needs)
   // Seal reads only the answer to the request as it stands.
   const current = !check.isError && !check.isPlaceholderData && !check.isFetching && settled === sent ? answer : undefined
+  const setCause = checkingSet
+    ? "Checking the set with your choices"
+    : keptFailed?.state === "failed"
+      ? `The set with your choices does not resolve: ${keptFailed.cause ?? "uv gave no cause"}`
+      : keptFailed
+        ? "The set with your choices was interrupted: choose the versions again."
+        : keptError
+          ? `The set with your choices was not checked: ${keptError instanceof ProblemError ? (keptError.problem?.detail ?? keptError.problem?.title ?? keptError.message) : keptError.message}`
+          : undefined
 
   // A new analysis of the project without the pins the index lacks; the crossing opens on it.
   const leave = useMutation({
@@ -237,7 +371,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   const waiting = pipWaiting(result, reasons.reasons)
   waiting.missing = needed.filter((need) => !pipReasonWritten(reasons.reasons[need.key])).map((need) => need.name)
   const groups = pipGroups(result)
-  const totals = pipCveTotals(result)
+  const totals = pinned ? { before: pinned.before, after: pinned.after } : pipCveTotals(result)
   const missingWaiting = missingNeeds.filter((need) => !need.covered).map((need) => need.dependencies[0])
   const signalWaiting = needGroups(signalNeeds).filter((g) => !g.covered).length
   const refusals = answer?.refusals ?? []
@@ -257,7 +391,9 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     ...(wheelless.length > 0 ? [`${andList(wheelless)} ${wheelless.length === 1 ? "has" : "have"} a wheel for the target`] : []),
     ...(absent.length > 0 ? [`${andList(absent)} ${absent.length === 1 ? "is" : "are"} not in the archive, with a reason`] : []),
   ]
-  const cause = toolsWait ? "Opens once its tools are ready." :
+  const cause = moved.state === "reading" ? "Reading what the last archive sealed" :
+    toolsWait ? "Opens once its tools are ready." :
+    setCause ? setCause :
     waiting.noWheel.length > 0
       ? `Opens once ${blockedCause.join(" and ")}.`
       : refused.length > 0
@@ -338,7 +474,12 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         </p>
         )}
       </div>
-      {ready ? <ReadySummary after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
+      {moved.state === "unread" ? (
+        <p role="alert" className="mb-3 rounded-lg border border-severity-critical/40 bg-severity-critical/5 p-4 text-sm text-ink">
+          {`The choice the last archive sealed did not read: ${moved.error.problem?.detail ?? moved.error.problem?.title ?? moved.error.message}. Review shows the proposal.`}
+        </p>
+      ) : null}
+      {ready ? <ReadySummary before={pinned ? totals.before : undefined} after={totals.after} checkedTogether pins={{ pins: result.packages.filter((pkg) => pinnedPlaces(pkg).length > 0).length, files: result.files.length }} /> : null}
 
       <RefusedRows refusals={refusals} />
 
@@ -357,13 +498,38 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
         refused={refused}
         reasons={reasons.reasons}
         explainSeverity={!ready}
-        onOpen={(kind, name) => setOpened({ kind, name })}
+        explainWheel={!hasNoWheel}
+        pinnedOf={(name) => written?.pins?.find((pin) => pin.name === name)?.version}
+        onOpen={(kind, name) => (kind === "major-jump" && written?.pins?.some((pin) => pin.name === name && pin.jump) ? setJumping(name) : setOpened({ kind, name }))}
       />
 
-      {ready ? <FixesBlock packages={result.packages.filter((pkg) => pkg.cves.some((cve) => !withoutFix(cve)))} /> : null}
+      {ready && !pinned ? <FixesBlock packages={result.packages.filter((pkg) => pkg.cves.some((cve) => !withoutFix(cve)))} /> : null}
       {ready ? <PipWheels result={result} /> : null}
 
-      {!ready && shown.length > 0 ? (
+      {pinned && written ? (
+        <PinGroups
+          groups={pinned}
+          explainSeverity={!ready && !hasCveBand}
+          explainJump={!needed.some((need) => need.kind === "major-jump")}
+          versions={(name) => {
+            const pin = written.pins?.find((p) => p.name === name)
+            return pin && pin.candidates.length > 0 ? versionsOf(pin, written.packages.find((pkg) => pkg.name === name), new Date()) : undefined
+          }}
+          chosen={chosen}
+          marked={new Set(keptFailed?.pins ?? [])}
+          onJump={setJumping}
+          onChoose={(name, version) => {
+            const pin = written.pins?.find((p) => p.name === name)
+            setChosen((was) => {
+              const next = { ...was, [name]: version }
+              if (version === (pin?.proposed ?? pin?.version)) delete next[name]
+              return next
+            })
+          }}
+        />
+      ) : null}
+
+      {!pinned && !ready && shown.length > 0 ? (
         <div className="overflow-hidden rounded-xl border border-rule bg-bg">
           {shown.map((key, index) => (
             <Group
@@ -381,11 +547,10 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       ) : null}
 
       <div className="mt-7 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-        {cause ? (
-          <p id={causeId} className="text-[13px] text-muted [overflow-wrap:anywhere]">
-            {cause}
-          </p>
-        ) : null}
+        {/* Always there, so a screen reader hears the chosen set's state as it changes. */}
+        <p id={causeId} aria-live="polite" className={cn("text-[13px] text-muted [overflow-wrap:anywhere]", !cause && "sr-only")}>
+          {cause}
+        </p>
         <Button
           size="page"
           aria-disabled={cause || sealMutation.isPending ? true : undefined}
@@ -400,6 +565,45 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
       </div>
       {refusal ? <PipSealRefusal rules={refusal} onReplace={replace} /> : sealError ? <ProblemNotice status={sealError.status} problem={sealError.problem} className="mt-3" /> : null}
 
+      {jumping && written
+        ? (() => {
+            const pin = written.pins?.find((p) => p.name === jumping)
+            const pkg = written.packages.find((p) => p.name === jumping)
+            const jump = pin?.candidates.find((c) => c.version === pin.jump)
+            if (!pin || !pkg || !jump) return null
+            const key = `major-jump:${pin.name}`
+            const keep = chosen[pin.name] !== undefined && chosen[pin.name] !== jump.version ? chosen[pin.name] : (pin.proposed ?? pin.version)
+            return (
+              <PipJumpPanel
+                pkg={pkg}
+                reason={reasons.reasons[key] ?? ""}
+                choice={{
+                  keep,
+                  to: jump.version,
+                  ...(jump.uploaded ? { age: releaseAge(jump.uploaded) } : {}),
+                  before: pipVector(pkg.cves),
+                  after: pipVector(pkg.cves.filter((cve) => !jump.fixes?.includes(cve.id))),
+                  onKeep: () => {
+                    reasons.setReason(key, "")
+                    setChosen((was) => {
+                      const next = { ...was }
+                      if (next[pin.name] === jump.version) delete next[pin.name]
+                      return next
+                    })
+                    setJumping(null)
+                  },
+                }}
+                onRecord={(text) => {
+                  reasons.setReason(key, text)
+                  setChosen((was) => ({ ...was, [pin.name]: jump.version }))
+                  setJumping(null)
+                }}
+                onReplace={replace}
+                onClose={() => setJumping(null)}
+              />
+            )
+          })()
+        : null}
       {opened && openedPkg && opened.kind === "major-jump" ? (
         <PipJumpPanel
           pkg={openedPkg}
@@ -473,6 +677,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
           pkg={openedPkg}
           kind={opened.kind}
           advisories={result.advisories}
+          target={result.target}
           reason={reasons.reasons[`${opened.kind}:${openedPkg.name}`] ?? ""}
           onRecord={record(opened.kind, openedPkg.name)}
           onReplace={replace}
@@ -557,11 +762,15 @@ interface PipReasonsProps {
   reasons: Record<string, string>
   /** False on Ready, whose head explains the severities. */
   explainSeverity: boolean
+  /** Whether the wheel has no info button above, as the no-wheel block draws one. */
+  explainWheel: boolean
   onOpen: (kind: PipNeededReason["kind"], name: string) => void
+  /** A ranked pin's version as its file pins it, the base of a jump the ranking found. */
+  pinnedOf: (name: string) => string | undefined
 }
 
 /** The three bands of reasons, as npm draws its two: major jumps, CVEs with no fix, yanked releases. */
-function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen }: PipReasonsProps) {
+function PipReasons({ result, needed, refused, reasons, explainSeverity, explainWheel, pinnedOf, onOpen }: PipReasonsProps) {
   const id = useId()
   if (needed.length === 0 && refused.length === 0) return null
   const byName = new Map(result.packages.map((pkg) => [pkg.name, pkg]))
@@ -575,6 +784,8 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
     return n > 0 ? `, carried with ${plural(n, "reason", "reasons")}` : ""
   }
   const cveCount = new Set(cves.flatMap(({ pkg }) => pkg.cves.filter(withoutFix).map((cve) => cve.id))).size
+  // A fix whose releases publish no file for the target counts as none; the band then says why.
+  const noWheelFix = cves.some(({ pkg }) => pkg.cves.some((cve) => cve.noWheelFix !== undefined))
   const firstSeverities = cves[0]?.need.key
 
   return (
@@ -596,7 +807,7 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                   <p data-reason-name className="font-semibold text-ink [overflow-wrap:anywhere]">
                     {pipName(pkg)}
                   </p>
-                  <VersionChange before={pkg.previous?.version ?? pkg.version} after={pkg.version} />
+                  <VersionChange before={pkg.previous?.version ?? pinnedOf(pkg.name) ?? pkg.version} after={pkg.version} />
                 </ReasonRow>
               ))}
             </ul>
@@ -607,15 +818,18 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
             <ReasonBand tone="warn">
               <CircleAlert aria-hidden="true" className="size-4 flex-none text-warn" />
               <p id={`${id}-cves`} className="text-[13px] text-ink-2">
-                <span className="figure text-ink">{plural(cveCount, "known CVE", "known CVEs")}</span> with no fixed version
+                <span className="figure text-ink">{plural(cveCount, "known CVE", "known CVEs")}</span> {noWheelFix ? "with no fix for the target" : "with no fixed version"}
                 {cves.length > 1 ? ` in ${plural(cves.length, "package", "packages")}` : ""}
                 {carried(cves)}
               </p>
+              {noWheelFix && explainWheel ? <Term id="wheel" /> : null}
             </ReasonBand>
             <ul className="flex flex-col gap-1.5 p-1.5">
               {cves.map(({ need, pkg }) => {
                 const kept = pkg.cves.filter(withoutFix).map(pipCve)
                 const single = kept.length === 1 ? kept[0] : undefined
+                // One release that fixes them all, published for other platforms only, is named; several are not.
+                const wheelless = [...new Set(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [cve.noWheelFix.version] : [])))]
                 return (
                   <ReasonRow
                     key={need.key}
@@ -626,6 +840,9 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                     more={single ? undefined : { label: `${plural(kept.length, "CVE", "CVEs")} of ${pipName(pkg)}`, content: <CveTable cves={kept} />, ruled: true }}
                   >
                     <PackageLine pkg={pkg} />
+                    {pkg.pinnedAt?.map((place) => (
+                      <p key={`${place.file}:${place.line}`} className="text-[12.5px] text-ink-2 [overflow-wrap:anywhere]">{`${place.file}:${place.line}`}</p>
+                    ))}
                     <div className="flex flex-wrap items-center gap-x-2">
                       {single ? (
                         <>
@@ -637,6 +854,11 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, onOpen 
                       )}
                       {explainSeverity && need.key === firstSeverities ? <Term id="severity" /> : null}
                     </div>
+                    {wheelless.length === 1 ? (
+                      <p className="text-[12.5px] text-ink-2">
+                        fixed in <span className={cn(mono, "font-semibold text-ink")}>{wheelless[0]}</span>, no wheel for the target
+                      </p>
+                    ) : null}
                   </ReasonRow>
                 )
               })}
@@ -972,6 +1194,289 @@ function Group({ kind, first, packages, open, onToggle, severityAt, explainWheel
           {packages.length > FIRST_ROWS && !all ? (
             <Button type="button" variant="ghost" className="mt-2" onClick={() => setAll(true)}>
               {`Show all ${plural(packages.length, look.one, look.many)}`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+const PIN_GROUPS: Record<"updated" | "kept" | "unchanged", { icon: typeof Minus; words: (n: number) => string }> = {
+  updated: { icon: ArrowUpRight, words: () => "updated" },
+  kept: { icon: Pause, words: (n) => (n === 1 ? "kept on its major" : "kept on their major") },
+  unchanged: { icon: Minus, words: () => "unchanged" },
+}
+
+const known = (n: number) => (
+  <>
+    <span className="figure text-ink">{n.toLocaleString("en-US")}</span> {n === 1 ? "known CVE" : "known CVEs"}
+  </>
+)
+
+interface PinChoice {
+  /** A ranked pin's versions, absent for a pin with none newer. */
+  versions: (name: string) => PinVersions | undefined
+  /** The developer's picks that differ from the proposal. */
+  chosen: Record<string, string>
+  /** The pins uv names in the cause of a chosen set that does not resolve. */
+  marked: Set<string>
+  onJump: (name: string) => void
+  onChoose: (name: string, version: string) => void
+}
+
+/**
+ * A ranked analysis's groups: the pins updated (open), kept on their major, unchanged, each with the known
+ * CVEs it fixes or leaves, then the packages the chosen set pulls in. A pin's versions stay open when a
+ * pick moves it to another group, and that group opens with it.
+ */
+function PinGroups({ groups, explainSeverity, explainJump, ...choice }: { groups: ReturnType<typeof pinGroups>; explainSeverity: boolean; explainJump: boolean } & PinChoice) {
+  const [open, setOpen] = useState<Set<string>>(new Set(["updated"]))
+  const [openPins, setOpenPins] = useState<Set<string>>(new Set())
+  const isOpen = (kind: "updated" | "kept" | "unchanged") => open.has(kind) || groups[kind].some((row) => openPins.has(row.name))
+  const toggle = (kind: "updated" | "kept" | "unchanged") => {
+    const closing = isOpen(kind)
+    setOpen((was) => {
+      const next = new Set(was)
+      if (closing) next.delete(kind)
+      else next.add(kind)
+      return next
+    })
+    if (closing) setOpenPins((was) => new Set([...was].filter((name) => !groups[kind].some((row) => row.name === name))))
+  }
+  const togglePin = (name: string) =>
+    setOpenPins((was) => {
+      const next = new Set(was)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+  const severityAt = explainSeverity ? groups.updated.find((row) => total(row.fixed) > 0)?.name : undefined
+  const changed = groups.pulledIn.filter((row) => row.from !== undefined).length
+  const pulledCves = total(groups.pulledIn.flatMap((row) => row.cves))
+  const [pulledOpen, setPulledOpen] = useState(false)
+  const [pulledAll, setPulledAll] = useState(false)
+  const pulled = pulledAll ? groups.pulledIn : groups.pulledIn.slice(0, PULLED_FIRST)
+  const th = "py-2 pr-3 text-left text-xs font-semibold text-muted"
+  return (
+    <div className="overflow-hidden rounded-xl border border-rule bg-bg">
+      {(["updated", "kept", "unchanged"] as const).map((kind, index) => (
+        <PinGroup
+          key={kind}
+          kind={kind}
+          first={index === 0}
+          rows={groups[kind]}
+          open={isOpen(kind)}
+          onToggle={() => toggle(kind)}
+          severityAt={severityAt}
+          explainJump={kind === "kept" && explainJump}
+          openPins={openPins}
+          onTogglePin={togglePin}
+          {...choice}
+        />
+      ))}
+      <div data-group="pulled-in" className="border-t border-rule">
+        <button
+          type="button"
+          aria-expanded={pulledOpen}
+          onClick={() => setPulledOpen((was) => !was)}
+          className="flex min-h-14 w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+        >
+          <CornerDownRight aria-hidden="true" className="size-4 flex-none text-ink-2" />
+          <span className="text-[15px] text-ink-2">
+            <span className="figure text-ink">{plural(groups.pulledIn.length, "package", "packages")}</span> pulled in
+          </span>
+          <span className="ml-auto text-[13px] text-muted">
+            <span className="figure text-ink">{changed.toLocaleString("en-US")}</span> changed · {known(pulledCves)}
+          </span>
+          <ChevronDown aria-hidden="true" className={cn("size-4 flex-none text-muted transition-transform duration-200 ease-out motion-reduce:transition-none", !pulledOpen && "-rotate-90")} />
+        </button>
+        {pulledOpen && pulled.length > 0 ? (
+          <div className="animate-fade overflow-x-auto px-4 pb-3">
+            <table aria-label="Packages pulled in" className="w-full min-w-[34rem] text-[13px]">
+              <thead>
+                <tr className="border-b border-rule">
+                  <th scope="col" className={th}>Package</th>
+                  <th scope="col" className={cn(th, "min-w-44")}>Version</th>
+                  <th scope="col" className={cn(th, "pr-0")}>Known CVEs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pulled.map((row) => (
+                  <tr key={row.name} className="border-b border-rule last:border-b-0">
+                    <td className="py-2 pr-3 align-top">
+                      <span data-pulled-name className="block font-medium text-ink [overflow-wrap:anywhere]">{row.name}</span>
+                      {row.via ? <span className="block text-xs text-muted [overflow-wrap:anywhere]">{`via ${row.via}`}</span> : null}
+                    </td>
+                    <td className="py-2 pr-3 align-top">{row.from ? <VersionChange before={row.from} after={row.to} /> : <span className={cn(mono, "text-ink-2")}>{row.to}</span>}</td>
+                    <td className="py-2 align-top">{total(row.cves) === 0 ? <span className="figure text-ink-2">0</span> : <SeverityCounts vector={row.cves} />}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {groups.pulledIn.length > PULLED_FIRST && !pulledAll ? (
+              <Button type="button" variant="ghost" className="mt-2" aria-expanded={false} onClick={() => setPulledAll(true)}>
+                {`Show all ${plural(groups.pulledIn.length, "package", "packages")}`}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+interface PinGroupProps {
+  kind: "updated" | "kept" | "unchanged"
+  first: boolean
+  rows: PinRow[]
+  open: boolean
+  onToggle: () => void
+  /** The pin whose row explains severities. */
+  severityAt?: string
+  explainJump: boolean
+  openPins: Set<string>
+  onTogglePin: (name: string) => void
+}
+
+/** The developer's pick under a row's version, when it differs from the proposal. */
+function PinGroup({ kind, first, rows, open, onToggle, severityAt, explainJump, openPins, onTogglePin, versions, chosen, marked, onChoose, onJump }: PinGroupProps & PinChoice) {
+  const [all, setAll] = useState(false)
+  const look = PIN_GROUPS[kind]
+  const Icon = look.icon
+  const fixed = total(rows.flatMap((row) => row.fixed))
+  const left = [0, 1, 2, 3, 4].map((i) => rows.reduce((sum, row) => sum + (row.left[i] ?? 0), 0))
+  const shownRows = all ? rows : rows.filter((row, i) => i < FIRST_ROWS || openPins.has(row.name))
+  const th = "py-2 pr-3 text-left text-xs font-semibold text-muted"
+  const columns = kind === "updated" ? 5 : 3
+  const summary =
+    kind === "updated" ? (
+      <>
+        {known(fixed)} fixed
+      </>
+    ) : kind === "kept" && total(left) > 0 ? (
+      <span className="inline-flex flex-wrap items-center gap-x-1.5">
+        <SeverityCounts vector={left} /> left
+      </span>
+    ) : kind === "kept" ? (
+      <>
+        {known(0)} left
+      </>
+    ) : (
+      known(total(left))
+    )
+
+  return (
+    <div data-group={kind} className={cn(!first && "border-t border-rule")}>
+      <div className="flex items-center pr-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-h-14 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+        >
+          <Icon aria-hidden="true" className="size-4 flex-none text-ink-2" />
+          <span className="text-[15px] text-ink-2">
+            <span className="figure text-ink">{plural(rows.length, "pin", "pins")}</span> {look.words(rows.length)}
+          </span>
+          <span className="ml-auto text-[13px] text-muted">{summary}</span>
+          <ChevronDown aria-hidden="true" className={cn("size-4 flex-none text-muted transition-transform duration-200 ease-out motion-reduce:transition-none", !open && "-rotate-90")} />
+        </button>
+        {explainJump ? <Term id="major-jump" /> : null}
+      </div>
+      {open && rows.length > 0 ? (
+        <div className="animate-fade overflow-x-auto px-4 pb-3">
+          <table className="w-full min-w-[34rem] text-[13px]">
+            <thead>
+              <tr className="border-b border-rule">
+                <th scope="col" className={th}>Package</th>
+                {/* Two calendar versions, 2023.7.22 → 2024.7.4, hold on one line. */}
+                <th scope="col" className={cn(th, "min-w-44")}>{kind === "kept" ? "Kept to next major" : "Version"}</th>
+                <th scope="col" className={th}>{kind === "updated" ? "Known CVEs fixed" : "Known CVEs"}</th>
+                {kind === "updated" ? <th scope="col" className={th}>Left</th> : null}
+                {kind === "updated" ? <th scope="col" className={cn(th, "pr-0")}>Release age</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {shownRows.map((row) => {
+                const explain = severityAt === row.name ? <Term id="severity" /> : null
+                const fixedIn = row.fixedIn ? (
+                  <span className="mt-0.5 block text-xs text-muted whitespace-nowrap">
+                    fixed in <strong className={cn(mono, "font-semibold text-ink")}>{row.fixedIn}</strong>
+                  </span>
+                ) : null
+                const shown = row.declared ?? row.name
+                const list = versions(row.name)
+                const opened = list !== undefined && openPins.has(row.name)
+                const chevron = list ? (
+                  <Button type="button" variant="ghost" size="icon" className="-mt-1.5 -mr-1 flex-none text-muted" aria-expanded={opened} aria-label={`Versions of ${shown}`} onClick={() => onTogglePin(row.name)}>
+                    {opened ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                  </Button>
+                ) : null
+                const mine = chosen[row.name] !== undefined && chosen[row.name] !== row.from
+                return (
+                  <Fragment key={row.name}>
+                    <tr className={cn("border-b border-rule", opened ? "border-b-0" : "last:border-b-0")}>
+                      <td className="py-2 pr-3 align-top">
+                        <span className="block font-medium text-ink [overflow-wrap:anywhere]">{shown}</span>
+                        {row.places.map((place) => (
+                          <span key={place} title={place} className="block max-w-full truncate text-xs text-muted">
+                            {place}
+                          </span>
+                        ))}
+                      </td>
+                      <td className="py-2 pr-3 align-top">
+                        {kind === "unchanged" ? <span className={cn(mono, "text-ink-2")}>{row.from}</span> : <VersionChange before={row.from} after={kind === "kept" ? (row.jump ?? row.to) : row.to} />}
+                        {mine ? <YourChoice /> : null}
+                        {marked.has(row.name) ? (
+                          <span className="mt-0.5 flex w-max items-center gap-1 text-xs font-medium text-bad">
+                            <CircleX aria-hidden="true" className="size-3.5 flex-none" />
+                            Does not resolve
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-2 pr-3 align-top">
+                        <span className="flex items-start justify-between gap-2">
+                          <span>
+                            <span className="inline-flex flex-wrap items-center gap-x-1">
+                              <SeverityCounts vector={kind === "updated" ? row.fixed : row.left} />
+                              {explain}
+                            </span>
+                            {kind === "updated" ? null : fixedIn}
+                          </span>
+                          {kind === "updated" ? null : chevron}
+                        </span>
+                      </td>
+                      {kind === "updated" ? (
+                        <td className="py-2 pr-3 align-top">
+                          <SeverityCounts vector={row.left} />
+                          {fixedIn}
+                        </td>
+                      ) : null}
+                      {kind === "updated" ? (
+                        <td className="py-2 align-top">
+                          <span className="flex items-start justify-between gap-2 text-ink-2">
+                            <span className="whitespace-nowrap">{row.age ?? "no date"}</span>
+                            {chevron}
+                          </span>
+                        </td>
+                      ) : null}
+                    </tr>
+                    {opened ? (
+                      <tr className="border-b border-rule-2 last:border-b-0">
+                        <td colSpan={columns} className="p-0">
+                          <VersionList pin={shown} options={list.options} jump={list.jump} chosen={row.to} onChoose={(version) => onChoose(row.name, version)} onJump={list.jump ? () => onJump(row.name) : undefined} counted={COUNTED} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </table>
+          {rows.length > FIRST_ROWS && !all ? (
+            <Button type="button" variant="ghost" className="mt-2" onClick={() => setAll(true)}>
+              {`Show all ${plural(rows.length, "pin", "pins")}`}
             </Button>
           ) : null}
         </div>

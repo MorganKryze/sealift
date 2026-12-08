@@ -1635,6 +1635,8 @@ export interface components {
             name: string;
             sha256: string;
             pins: components["schemas"]["RequirementsPin"][];
+            /** @description True for a file reached through -c, whose pins are constraints. Absent otherwise, and from an export written before this release. */
+            constraints?: boolean;
         };
         /** @description One moved pin of a rewritten file */
         RequirementsPin: {

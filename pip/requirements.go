@@ -94,6 +94,50 @@ func (p *problems) add(file string, line int, text, reason string) {
 	p.list = append(p.list, pr)
 }
 
+// ConstraintFiles names the files that hold constraints: each one reached
+// through -c, and whatever it includes. It reads the files as ParseFiles
+// does and ignores their problems.
+func ConstraintFiles(files []File) map[string]bool {
+	var probs problems
+	names := map[string]bool{}
+	for _, f := range files {
+		names[f.Name] = true
+	}
+	parsed := map[string]*parsedFile{}
+	for _, f := range files {
+		if parsed[f.Name] == nil {
+			parsed[f.Name] = parseFile(f, names, &probs)
+		}
+	}
+	return constraintFiles(parsed)
+}
+
+// constraintFiles follows the -c includes between parsed files, and every
+// include of a file they reach.
+func constraintFiles(parsed map[string]*parsedFile) map[string]bool {
+	inConstraints := map[string]bool{}
+	var queue []string
+	for _, pf := range parsed {
+		for _, inc := range pf.includes {
+			if inc.constraint {
+				queue = append(queue, inc.target)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if inConstraints[name] || parsed[name] == nil {
+			continue
+		}
+		inConstraints[name] = true
+		for _, inc := range parsed[name].includes {
+			queue = append(queue, inc.target)
+		}
+	}
+	return inConstraints
+}
+
 // ParseFiles reads every file, follows includes between them and checks the
 // pins against each other. It reports every problem, never only the first,
 // and returns an empty Set when there is one.
@@ -118,28 +162,8 @@ func ParseFiles(files []File) (Set, []Problem) {
 	}
 
 	w := walker{parsed: parsed, seen: map[walkKey]bool{}, probs: &probs}
-	// A file reached through -c, and whatever it includes, holds constraints.
-	// Every other uploaded file is a top-level requirements file.
-	inConstraints := map[string]bool{}
-	var queue []string
-	for _, pf := range parsed {
-		for _, inc := range pf.includes {
-			if inc.constraint {
-				queue = append(queue, inc.target)
-			}
-		}
-	}
-	for len(queue) > 0 {
-		name := queue[0]
-		queue = queue[1:]
-		if inConstraints[name] {
-			continue
-		}
-		inConstraints[name] = true
-		for _, inc := range parsed[name].includes {
-			queue = append(queue, inc.target)
-		}
-	}
+	// Every file outside the constraints is a top-level requirements file.
+	inConstraints := constraintFiles(parsed)
 	for _, f := range accepted {
 		if !inConstraints[f.Name] {
 			w.walk(f.Name, false, []string{f.Name})
