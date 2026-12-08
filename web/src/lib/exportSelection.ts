@@ -39,10 +39,12 @@ export function pipSelection(rows: PinRow[], chosen: Record<string, string>): Re
 /**
  * The picks a done pip export sealed off the proposal, read from the pins its rewritten files moved, so a
  * Review opened again shows the set the archive holds. A pin the proposal moves that the export left out
- * kept its pinned version. Empty when the export sealed the proposal, is not done, or rewrote no file.
+ * kept its pinned version. An export known to have moved no pin, which writes no files, sealed every pin
+ * as written. Empty when the export sealed the proposal, is not done, or its files are not known.
  */
-export function sealedChoice(pins: { name: string; version: string; proposed?: string }[], sealed: Export | undefined): Record<string, string> {
-  const files = sealed?.state === "done" ? sealed.requirements?.files : undefined
+export function sealedChoice(pins: { name: string; version: string; proposed?: string }[], sealed: Export | undefined, movedNone = false): Record<string, string> {
+  if (sealed?.state !== "done") return {}
+  const files = sealed.requirements?.files ?? (movedNone ? [] : undefined)
   if (!files) return {}
   const moved = new Map(files.flatMap((file) => file.pins.map((pin) => [normalized(pin.name), pin.to] as const)))
   const choice: Record<string, string> = {}

@@ -823,6 +823,26 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
+  it("opens again on the pins as written after an export that moved none", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.11"], jinja2: ["3.0.3"] }))
+    expect(fetched).toHaveBeenCalledWith("/api/projects/ledger-service/exports/20261205T144132Z/requirements.zip", undefined)
+    expect(screen.queryByText(/did not read/)).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("says the sealed choice did not read and never shows the proposal as sealed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ title: "requirements index damaged" }), { status: 500 })))
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed])
+    expect(await screen.findByText("The choice the last archive sealed did not read: requirements index damaged. Review shows the proposal.")).toBeDefined()
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).queryByText("Your choice")).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
   it("says what the Current row and the newer versions count", () => {
     renderReview(choosing)
     const versions = openVersions("Jinja2")
