@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
 ### Added
 
 - A pip analysis proposes a version per pin, and its export ships the set a selection names: the pins as written for an empty selection, the proposed set, or a set the Review resolved for other choices, through the new `selections` routes. `review-check` answers `set-not-resolved` until that set is resolved. [API](docs/dev/api.md#chosen-pip-sets) describes it.
@@ -417,7 +419,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/MorganKryze/sealift/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/MorganKryze/sealift/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/MorganKryze/sealift/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/MorganKryze/sealift/compare/v0.8.0...v0.9.0
