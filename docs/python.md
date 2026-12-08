@@ -68,7 +68,7 @@ The chevron on a pin's row opens its versions in place: Current, then the key ve
 
 ### The chosen set
 
-A choice that departs from the proposal changes the set uv must resolve. Review shows Checking the set with your choices while the server resolves it, against the same index, target and minimum release age as the analysis. **Seal** opens once the set resolves. When it does not, Review shows The set with your choices does not resolve, with uv's cause, and **Seal** stays closed. Sealing reads the resolved set and resolves nothing. Review opened again from Sealed shows the picks the last archive sealed, and **Seal** on a changed choice makes a new archive.
+A choice that departs from the proposal changes the set uv must resolve. Review shows Checking the set with your choices while the server resolves it, against the same index, target and minimum release age as the analysis. **Seal** opens once the set resolves. When it does not, Review shows The set with your choices does not resolve, with uv's cause, and **Seal** stays closed. Sealing reads the resolved set and resolves nothing. Review opened again from Sealed shows the picks the last archive sealed, every pin as written when that archive moved none. When the record of its rewritten files does not read, Review says so and shows the proposal. **Seal** on a changed choice makes a new archive.
 
 ### Sealed
 
