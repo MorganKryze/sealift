@@ -225,6 +225,12 @@ export function hostIn(message: string): string | undefined {
   return message.match(/https?:\/\/([^/\s:@]+)/)?.[1] ?? message.match(/lookup ([^\s:]+)/)?.[1]
 }
 
+/** A stopped export's cause on one line: a fetch that got no answer by its host, any other cause its first line. */
+export function exportCause(message: string): string {
+  const cause = message.trim()
+  return NO_ANSWER.test(cause) ? `No answer from ${hostIn(cause) ?? "the registry"}` : cause.split("\n")[0] || "The cause was not recorded"
+}
+
 /**
  * What stopped an analysis, in words, and the one action that clears it: a version the registry lacks
  * needs a new package.json or, when the server offers it, an analysis without it; a fetch with no

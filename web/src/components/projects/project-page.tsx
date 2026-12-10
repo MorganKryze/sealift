@@ -6,8 +6,9 @@ import type { Analysis, Export, Project } from "@/api/projects"
 import { CrossingFiles } from "@/components/projects/crossing-files"
 import { StateChip, StateIcon } from "@/components/projects/projects-list"
 import { StartAnalysis } from "@/components/projects/start-analysis"
+import { analysisCause, exportCause } from "@/components/session/analysis-screen"
 import { crossingName, crossingState } from "@/lib/crossings"
-import { cn, latestByDate } from "@/lib/utils"
+import { cn, formatBytes, latestByDate } from "@/lib/utils"
 
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 
@@ -73,6 +74,13 @@ export function ProjectPage({ project }: { project: Project }) {
   )
 }
 
+/** Why a failed crossing stopped, on one line: its analysis' cause, else its latest export's. */
+function causeOf(project: Project, analysis: Analysis, exported?: Export): string {
+  if (analysis.state === "failed" || analysis.state === "interrupted") return analysisCause(analysis, project.ecosystem).title
+  if (exported?.failure) return exportCause(exported.failure.message ?? "")
+  return exported?.state === "interrupted" ? "The server restarted while it ran" : "The cause was not recorded"
+}
+
 interface CrossingProps {
   project: Project
   analysis: Analysis
@@ -103,8 +111,16 @@ function Crossing({ project, analysis, name, exported, sealed, open, onToggle }:
             <span className="text-muted">{`${project.name} ·`}</span>{" "}
             <span className="figure">{name.slice(prefix.length)}</span>
           </h3>
-          <p className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted">
+          <p className="mt-0.5 flex min-w-0 items-center gap-2 text-sm text-muted">
             Update <StateChip {...state} />
+            {/* Open, the files below carry the size beside the archive. */}
+            {state.kind === "sealed" && exported?.size !== undefined && !open ? (
+              <span className="whitespace-nowrap">
+                <span className="figure text-ink">{formatBytes(exported.size)}</span> archive
+              </span>
+            ) : null}
+            {/* One line in the list: the crossing's own page has the whole cause and the log. */}
+            {state.kind === "failed" ? <span className="min-w-0 truncate text-ink-2">{causeOf(project, analysis, exported)}</span> : null}
           </p>
         </div>
         {sealed && files.length > 0 ? (
