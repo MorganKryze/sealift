@@ -176,7 +176,7 @@ func TestRunbookOuterProxySection(t *testing.T) {
 		t.Errorf("hosts that are not placeholders: %v", hosts)
 	}
 	drop := section(t, runbook, "## The drop-in values")
-	holds(t, "the drop-in table", drop, "`<auth-host>`", "`<cluster-ingress-http>`", "`<cluster-ingress-https>`", "`<base-domain>`")
+	holds(t, "the drop-in table", drop, "`<front-ca-path>`", "`<auth-host>`", "`<cluster-ingress-http>`", "`<cluster-ingress-https>`", "`<base-domain>`")
 
 	notes, err := filepath.Glob(filepath.Join("..", "charts", "*", "templates", "NOTES.txt"))
 	if err != nil || len(notes) == 0 {
@@ -261,10 +261,17 @@ func TestRunbookOuterProxyNginxBlock(t *testing.T) {
 			"proxy_set_header X-Auth-Request-Access-Token $auth_token;",
 			"auth_request_set $auth_cookie $upstream_http_set_cookie;",
 			"add_header Set-Cookie $auth_cookie always;",
+			"proxy_ssl_server_name on;",
+			"proxy_ssl_name $host;",
+			"proxy_ssl_verify on;",
+			"proxy_ssl_trusted_certificate <front-ca-path>;",
 		},
 	}
 	// nginx refuses a 16k proxy_buffer_size next to the default 4k
 	// proxy_buffers, so the table's buffer row names both lines.
+	// The subrequest carries the session cookie and its answer the token,
+	// so a plain HTTP hop needs a network of its own.
+	holds(t, "the outer proxy section", sec, "in clear", "a network that only the front and the cluster share")
 	holds(t, "the buffer row", tableRow(t, sec, "| The 16k buffer |"), "`proxy_buffer_size 16k`", "`proxy_buffers 4 16k`")
 	if len(locations) != len(want) {
 		t.Errorf("the nginx block has %d locations, want the sign-in subrequest's and /", len(locations))
@@ -337,4 +344,6 @@ func TestSecurityNamesTheSignInSwitch(t *testing.T) {
 		"unless `ingress.auth.enabled` is false")
 	holds(t, "the limits", section(t, sec, "## What it does not"),
 		"`ingress.auth.enabled: false`", "the proxy in front of the cluster", "on every request", "lets the client choose the token")
+	holds(t, "the limits", section(t, sec, "## What it does not"),
+		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`")
 }

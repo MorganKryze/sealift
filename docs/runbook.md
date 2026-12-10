@@ -38,6 +38,7 @@ Each value below is found once and used in every place the table names. The char
 | `<ingress-namespace>` | Administrators | `networkPolicy.ingressNamespace` | no |
 | `<auth-host>` | Your team | with [a proxy outside the cluster](#sign-in-at-a-proxy-outside-the-cluster): the shared oauth2-proxy's host, in the sign-in subrequest's `Host`, the `error_page 401` address and a server block of the front | no |
 | `<cluster-ingress-http>`, `<cluster-ingress-https>` | Administrators | with a proxy outside the cluster: the address and port of the cluster's ingress controller over HTTP and HTTPS, as the front reaches it | no |
+| `<front-ca-path>` | Administrators | with a proxy outside the cluster: the path of `ca.pem` on the front, in `proxy_ssl_trusted_certificate` | no |
 | `<base-domain>` | Administrators | with a proxy outside the cluster: the domain that `<import-host>` and `<auth-host>` both end in, in oauth2-proxy's `--cookie-domain` and `--whitelist-domain` | no |
 | `<other-namespace>` | You | the network policy check of the checklist, any namespace besides `<namespace>` and `<ingress-namespace>` | no |
 | `<nexus-url>` | Administrators | `nexus.url` | no |
@@ -414,6 +415,10 @@ location = /oauth2/auth {
 
 location / {
     proxy_pass https://<cluster-ingress-https>;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate <front-ca-path>;
     auth_request /oauth2/auth;
     error_page 401 = https://<auth-host>/oauth2/start?rd=$scheme://$host$request_uri;
 
@@ -433,6 +438,8 @@ location / {
 }
 ```
 
+Both hops from the front to the cluster carry credentials. The sign-in subrequest is plain HTTP: the user's session cookie reaches `<cluster-ingress-http>` in clear, and the access token comes back in clear in its answer. Anyone who reads that path can act as the user: keep it on a network that only the front and the cluster share, or send the subrequest to `<cluster-ingress-https>` with the same `proxy_ssl_` lines and `proxy_ssl_name <auth-host>`. The main hop sends the token over HTTPS, where nginx checks no certificate by default. The four `proxy_ssl_` lines of `location /` send `<import-host>` as the TLS server name, so the ingress answers with the certificate of `<import-tls-secret>`. nginx then refuses a certificate that is not for `<import-host>` or that no authority in `<front-ca-path>` signed.
+
 A front that only checks for a session needs none of the three additions below. The import needs the user's identity, and each addition prevents a failure:
 
 | Addition | Lines | Without it |
@@ -451,7 +458,7 @@ The shared oauth2-proxy needs:
 
 Each flag changes the shared instance for every application behind it, as [the oauth2-proxy settings](#the-oauth2-proxy-settings) say. The tokens it passes are issued to its own Keycloak client, so `keycloak.clientId` must equal their `aud` claim: check 10 below shows a mismatch.
 
-The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with both buffer lines in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain and the redirect whitelist are not proven in the lab. The checks below are their test.
+The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with both buffer lines in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain, the redirect whitelist and the `proxy_ssl_` checks of the main hop are not proven in the lab. The checks below are their test.
 
 | Check | Expected result | A failure means |
 | --- | --- | --- |
@@ -459,7 +466,7 @@ The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with b
 | 2. The render with sign-in on, the second command | `3` | The chart predates the switch |
 | 3. The render with sign-in on and an empty address, the third command | It fails with `ingress.auth.url is required` | A render that passes: the chart predates the switch |
 | 4. The pod and the Ingress, the fourth and fifth commands | `1/1 Running`, then `0` | Step 1 of [the checklist](#the-checklist) for the pod. A number above `0`: the release runs other values than step 1's |
-| 5. Sign in, the sixth command | `302` and an address under `https://<auth-host>/oauth2/start`. In a browser, Keycloak's page, then the **Archives** screen with your name | A `403` at once: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in). A `500` or a loop: the subrequest does not reach oauth2-proxy, so check `proxy_pass`, `Host <auth-host>` and the server block of `<auth-host>` |
+| 5. Sign in, the sixth command | `302` and an address under `https://<auth-host>/oauth2/start`. In a browser, Keycloak's page, then the **Archives** screen with your name | A `403` at once: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in). A `500` or a loop: the subrequest does not reach oauth2-proxy, so check `proxy_pass`, `Host <auth-host>` and the server block of `<auth-host>`. A `502` and `upstream SSL certificate verify error` in the front's error log: `<front-ca-path>` lacks the authority that signed the certificate of `<import-tls-secret>`, or the chain is deeper than nginx's default `proxy_ssl_verify_depth` of 1, so raise it |
 | 6. A private window | The same `302`, never a `403` | The chain in front refuses before sign-in: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in) |
 | 7. A reload more than a minute after sign-in | The screen still answers, with no new sign-in | A `500` or `502` and `upstream sent too big header` in the front's error log: the 16k buffer is missing from the subrequest's location. A sign-in every minute: the cookie addition is missing |
 | 8. A forged header, with [step 9's commands](#step-9-the-forged-header-check) sent to `https://<import-host>` | Both answer `200` with your name | Through the proxy, a `401` there is a failure: the proxy must replace the header from the sign-in answer, so a 401 shows that the forged value reached the service. A name other than yours: the proxy passes the client's header on |
