@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,4 +76,292 @@ func TestImportDocProblemsCatchTheOldLines(t *testing.T) {
 	if p := importDocProblems("deployment.md", "## Compose\n    image: ghcr.io/morgankryze/sealift:0.9.0"); len(p) != 0 {
 		t.Errorf("the exporter's own compose flagged: %v", p)
 	}
+}
+
+func readDoc(t *testing.T, parts ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{".."}, parts...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// section returns the lines from the heading to the next heading of the same
+// or a higher level, skipping comment lines inside code blocks.
+func section(t *testing.T, text, heading string) string {
+	t.Helper()
+	level := len(heading) - len(strings.TrimLeft(heading, "#"))
+	var out []string
+	in, fenced := false, false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+		}
+		if !fenced && strings.HasPrefix(line, "#") {
+			l := len(line) - len(strings.TrimLeft(line, "#"))
+			if line == heading {
+				in = true
+			} else if in && l <= level && strings.HasPrefix(line[l:], " ") {
+				break
+			}
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	if !in {
+		t.Fatalf("no heading %q", heading)
+	}
+	return strings.Join(out, "\n")
+}
+
+// tableRow returns the line of text that starts with start.
+func tableRow(t *testing.T, text, start string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, start) {
+			return line
+		}
+	}
+	t.Fatalf("no table row %q", start)
+	return ""
+}
+
+func holds(t *testing.T, where, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			t.Errorf("%s does not hold %q", where, w)
+		}
+	}
+}
+
+const outerProxyHeading = "### Sign-in at a proxy outside the cluster"
+
+var (
+	urlHost    = regexp.MustCompile(`[a-z][a-z0-9+.-]*://([^/\s;"'?)` + "`" + `]+)`)
+	hostHeader = regexp.MustCompile(`proxy_set_header Host ([^;\s]+)`)
+	domainFlag = regexp.MustCompile(`--[a-z-]*domain=([^\s` + "`" + `]+)`)
+	allowed    = regexp.MustCompile(`^(\.?<[a-z0-9-]+>(:[0-9]+)?|\$[a-z_]+.*|127\.0\.0\.1(:[0-9]+)?|[a-z0-9.-]+\.example\.internal(:[0-9]+)?)$`)
+)
+
+// foreignHosts lists the hosts of a text that are neither a <name>
+// placeholder, an nginx variable, the loopback address nor a name under
+// example.internal.
+func foreignHosts(text string) []string {
+	var found []string
+	for _, re := range []*regexp.Regexp{urlHost, hostHeader, domainFlag} {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			if !allowed.MatchString(m[1]) {
+				found = append(found, m[1])
+			}
+		}
+	}
+	return found
+}
+
+func TestRunbookOuterProxySection(t *testing.T) {
+	runbook := readDoc(t, "docs", "runbook.md")
+	sec := section(t, section(t, runbook, "## The ingress and sign-in values"), outerProxyHeading)
+	holds(t, "the outer proxy section", sec,
+		"ingress.auth.enabled: false", "auth_request", "proxy_set_header Host <auth-host>", "error_page 401",
+		"/oauth2/start?rd=$scheme://$host$request_uri", "auth_request_set",
+		"proxy_set_header X-Auth-Request-Access-Token", "add_header Set-Cookie $auth_cookie always",
+		"proxy_buffer_size 16k", "--set-xauthrequest", "--pass-access-token",
+		"--cookie-domain=.<base-domain>", "--whitelist-domain=.<base-domain>",
+		"absent", "upstream sent too big header", "lab/gateway/gateway.conf", "not proven in the lab",
+		"`token.header`")
+	// A shared oauth2-proxy widens who can act as a user on the import.
+	holds(t, "the outer proxy section", sec, "every host under `.<base-domain>`", "replay it to the import")
+	if hosts := foreignHosts(sec); len(hosts) > 0 {
+		t.Errorf("hosts that are not placeholders: %v", hosts)
+	}
+	drop := section(t, runbook, "## The drop-in values")
+	holds(t, "the drop-in table", drop, "`<front-ca-path>`", "`<auth-host>`", "`<cluster-ingress-http>`", "`<cluster-ingress-https>`", "`<base-domain>`")
+
+	notes, err := filepath.Glob(filepath.Join("..", "charts", "*", "templates", "NOTES.txt"))
+	if err != nil || len(notes) == 0 {
+		t.Fatalf("no NOTES.txt: %v", err)
+	}
+	for _, n := range notes {
+		data, err := os.ReadFile(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		holds(t, n, string(data), "The runbook's section "+strings.TrimPrefix(outerProxyHeading, "### ")+" shows how.")
+	}
+	checklist := section(t, runbook, "## The checklist")
+	for _, step := range []string{"| 3. ", "| 5. ", "| 9. "} {
+		holds(t, "checklist row "+step, tableRow(t, checklist, step), "(#sign-in-at-a-proxy-outside-the-cluster)")
+	}
+}
+
+func TestForeignHostsCatchARealHost(t *testing.T) {
+	for _, line := range []string{
+		"proxy_pass http://10.0.0.12;",
+		"proxy_set_header Host sso.corp.lan;",
+		"--cookie-domain=.corp.lan",
+		"error_page 401 = https://auth.corp.lan/oauth2/start;",
+	} {
+		if len(foreignHosts(line)) == 0 {
+			t.Errorf("missed the host in %q", line)
+		}
+	}
+	ok := "proxy_pass http://<cluster-ingress-http>; proxy_set_header Host <auth-host>; --cookie-domain=.<base-domain> rd=$scheme://$host$request_uri http://127.0.0.1:18080/api/me https://import.example.internal/"
+	if hosts := foreignHosts(ok); len(hosts) > 0 {
+		t.Errorf("placeholders flagged: %v", hosts)
+	}
+}
+
+// nginxLocations returns the trimmed lines of each location of the first
+// nginx code block in text, keyed by the location's line without its brace.
+func nginxLocations(t *testing.T, text string) map[string][]string {
+	t.Helper()
+	start := strings.Index(text, "```nginx\n")
+	if start < 0 {
+		t.Fatal("no nginx code block")
+	}
+	block, _, closed := strings.Cut(text[start+len("```nginx\n"):], "```")
+	if !closed {
+		t.Fatal("the nginx code block is not closed")
+	}
+	locations := map[string][]string{}
+	current := ""
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "location ") && strings.HasSuffix(line, "{"):
+			current = strings.TrimSpace(strings.TrimSuffix(line, "{"))
+			locations[current] = []string{}
+		case line == "}":
+			current = ""
+		case current != "" && line != "":
+			locations[current] = append(locations[current], line)
+		}
+	}
+	return locations
+}
+
+func TestRunbookOuterProxyNginxBlock(t *testing.T) {
+	sec := section(t, readDoc(t, "docs", "runbook.md"), outerProxyHeading)
+	locations := nginxLocations(t, sec)
+	want := map[string][]string{
+		"location = /oauth2/auth": {
+			"internal;",
+			"proxy_pass http://<cluster-ingress-http>;",
+			"proxy_set_header Host <auth-host>;",
+			`proxy_set_header Content-Length "";`,
+			"proxy_pass_request_body off;",
+			"proxy_buffer_size 16k;",
+			"proxy_buffers 4 16k;",
+		},
+		"location /": {
+			"auth_request /oauth2/auth;",
+			"error_page 401 = https://<auth-host>/oauth2/start?rd=$scheme://$host$request_uri;",
+			"auth_request_set $auth_token $upstream_http_x_auth_request_access_token;",
+			"proxy_set_header X-Auth-Request-Access-Token $auth_token;",
+			"auth_request_set $auth_cookie $upstream_http_set_cookie;",
+			"add_header Set-Cookie $auth_cookie always;",
+			"proxy_ssl_server_name on;",
+			"proxy_ssl_name $host;",
+			"proxy_ssl_verify on;",
+			"proxy_ssl_trusted_certificate <front-ca-path>;",
+		},
+	}
+	// nginx refuses a 16k proxy_buffer_size next to the default 4k
+	// proxy_buffers, so the table's buffer row names both lines.
+	// The subrequest carries the session cookie and its answer the token,
+	// so a plain HTTP hop needs a network of its own.
+	holds(t, "the outer proxy section", sec, "in clear", "a network that only the front and the cluster share")
+	holds(t, "the buffer row", tableRow(t, sec, "| The 16k buffer |"), "`proxy_buffer_size 16k`", "`proxy_buffers 4 16k`")
+	if len(locations) != len(want) {
+		t.Errorf("the nginx block has %d locations, want the sign-in subrequest's and /", len(locations))
+	}
+	for location, lines := range want {
+		got, ok := locations[location]
+		if !ok {
+			t.Errorf("the nginx block has no %q", location)
+			continue
+		}
+		for _, line := range lines {
+			if !slices.Contains(got, line) {
+				t.Errorf("%s does not hold the line %q", location, line)
+			}
+		}
+	}
+}
+
+func TestRunbookOuterProxyChecks(t *testing.T) {
+	sec := section(t, readDoc(t, "docs", "runbook.md"), outerProxyHeading)
+	i := strings.Index(sec, "| Check |")
+	if i < 0 {
+		t.Fatal("the outer proxy section has no checks table")
+	}
+	checks := sec[i:]
+	holds(t, "the outer proxy checks", checks,
+		"grep -c 'nginx.ingress.kubernetes.io/auth-'", "`0`", "`3`", "ingress.auth.url is required",
+		"`1/1 Running`", "302", "private window", "403", "a minute", "forged", "`200`",
+		"port-forward", "`401`", "`absent`", "issuer", "audience")
+	// A 401 to the forged request through the proxy means the forged value
+	// reached the service, so the page must call it a failure.
+	holds(t, "the outer proxy checks", checks, "a `401` there is a failure")
+	for _, c := range []struct {
+		row   string
+		holds []string
+		lacks string
+	}{
+		{"| 8. A forged header", []string{"`200`"}, "`401`"},
+		{"| 9. Past the proxy", []string{"`401`", "`absent`"}, "`200`"},
+	} {
+		expected := strings.Split(tableRow(t, checks, c.row), " | ")[1]
+		holds(t, c.row+"'s expected result", expected, c.holds...)
+		if strings.Contains(expected, c.lacks) {
+			t.Errorf("%s's expected result holds %s: %q", c.row, c.lacks, expected)
+		}
+	}
+}
+
+func TestTroubleshootingTells403Apart(t *testing.T) {
+	sec := section(t, readDoc(t, "docs", "troubleshooting.md"), "### 403 Forbidden at sign-in")
+	holds(t, "the 403 note", sec, "before any sign-in page", "after you typed your credentials",
+		"ingress controller's log", "oauth2-proxy's log", "email_domains", "Keycloak client", "User refused")
+}
+
+func TestHelmPageListsTheSignInSwitch(t *testing.T) {
+	helm := readDoc(t, "docs", "helm.md")
+	values := section(t, helm, "## Values")
+	holds(t, "the values table", values,
+		"| `ingress.auth.enabled` | `true` |",
+		"| `ingress.auth.url` | required while sign-in is on |",
+		"| `ingress.auth.signin` | required while sign-in is on |",
+		"`enabled: no`", "`\"false\"`")
+	holds(t, "the ingress section", section(t, helm, "## The ingress and the network policy"),
+		"ingress.auth.enabled", "(runbook.md#sign-in-at-a-proxy-outside-the-cluster)")
+	notes, err := filepath.Glob(filepath.Join("..", "charts", "*", "templates", "NOTES.txt"))
+	if err != nil || len(notes) == 0 {
+		t.Fatalf("no NOTES.txt: %v", err)
+	}
+	var paragraph string
+	for _, line := range strings.Split(readDoc(t, strings.TrimPrefix(notes[0], "../")), "\n") {
+		if strings.HasPrefix(line, "Sign-in: ") {
+			paragraph = regexp.MustCompile(`{{[^}]*}}`).ReplaceAllString(line, "X-Auth-Request-Access-Token")
+		}
+	}
+	if paragraph == "" {
+		t.Fatal("the notes have no sign-in paragraph")
+	}
+	holds(t, "the notes section", section(t, helm, "## The install notes"), paragraph)
+}
+
+func TestSecurityNamesTheSignInSwitch(t *testing.T) {
+	sec := readDoc(t, "SECURITY.md")
+	holds(t, "the guarantees", section(t, sec, "## What sealift guarantees"),
+		"unless `ingress.auth.enabled` is false")
+	holds(t, "the limits", section(t, sec, "## What it does not"),
+		"With `ingress.auth.enabled: false`, the proxy in front of the cluster sets the header and decides its value: "+
+			"a proxy that does not replace it on every request lets the client choose the token.")
+	holds(t, "the limits", section(t, sec, "## What it does not"),
+		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`",
+		"every host under the cookie domain", "replay it to the import")
 }

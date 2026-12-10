@@ -36,6 +36,10 @@ Each value below is found once and used in every place the table names. The char
 | `<oauth2-proxy-signin-url>` | Your team | `ingress.auth.signin` | no |
 | `<oauth2-proxy-service>`, `<oauth2-proxy-namespace>`, `<oauth2-proxy-port>` | Your team | the `/oauth2/` route and `<oauth2-proxy-auth-url>` | no |
 | `<ingress-namespace>` | Administrators | `networkPolicy.ingressNamespace` | no |
+| `<auth-host>` | Your team | with [a proxy outside the cluster](#sign-in-at-a-proxy-outside-the-cluster): the shared oauth2-proxy's host, in the sign-in subrequest's `Host`, the `error_page 401` address and a server block of the front | no |
+| `<cluster-ingress-http>`, `<cluster-ingress-https>` | Administrators | with a proxy outside the cluster: the address and port of the cluster's ingress controller over HTTP and HTTPS, as the front reaches it | no |
+| `<front-ca-path>` | Administrators | with a proxy outside the cluster: the path of `ca.pem` on the front, in `proxy_ssl_trusted_certificate` | no |
+| `<base-domain>` | Administrators | with a proxy outside the cluster: the domain that `<import-host>` and `<auth-host>` both end in, in oauth2-proxy's `--cookie-domain` and `--whitelist-domain` | no |
 | `<other-namespace>` | You | the network policy check of the checklist, any namespace besides `<namespace>` and `<ingress-namespace>` | no |
 | `<nexus-url>` | Administrators | `nexus.url` | no |
 | `<nexus-repository>` | Administrators | `nexus.repository` | no |
@@ -274,7 +278,7 @@ When several internal authorities sign Nexus, MinIO and Keycloak, build one file
 
 ## The ingress and sign-in values
 
-The chart's Ingress carries three annotations from the values: `auth-url`, `auth-signin` and `auth-response-headers`, the last one from `token.header`. The rest of ingress-nginx and oauth2-proxy belongs to your team. This section gives the values to paste.
+The chart's Ingress carries three annotations from the values: `auth-url`, `auth-signin` and `auth-response-headers`, the last one from `token.header`. The rest of ingress-nginx and oauth2-proxy belongs to your team. This section gives the values to paste. When an nginx in front of the cluster signs users in, `ingress.auth.enabled: false` removes the three annotations, and [sign-in at a proxy outside the cluster](#sign-in-at-a-proxy-outside-the-cluster) replaces the three sections that follow.
 
 What the lab proved: the oauth2-proxy settings below, which ran in `lab/compose.yaml`, and the path of the header, which ran at commit 4ca9743 with the service reading `X-Auth-Request-Access-Token` behind the lab's nginx. In that run, a request through the gateway with a forged value in both `X-Auth-Request-Access-Token` and `X-Access-Token` answered for the signed-in user, and a request straight to the service with no token answered 401 with the check `absent`.
 
@@ -311,7 +315,7 @@ A fallback exists for a controller that lacks `auth-always-set-cookie`, and only
       add_header Set-Cookie $auth_cookie always;
 ```
 
-The chart refuses to render an Ingress with an empty `auth-url` or `auth-signin`, and the chart's three sign-in annotations win over a same-named annotation in `ingress.annotations`.
+While sign-in is on, the chart refuses to render an Ingress with an empty `auth-url` or `auth-signin`, and the chart's three sign-in annotations win over a same-named annotation in `ingress.annotations`.
 
 ### The route of `/oauth2/`
 
@@ -372,6 +376,118 @@ These ran in the lab, except the values that differ on a cluster (the cookie nam
 
 If your team reuses an oauth2-proxy instance of another application, these settings change that application's behaviour: the access token is passed to every upstream, the `X-Auth-Request` headers are set, the session is refreshed every minute, the cookie name is shared, and the client and redirect URL belong to the import. Run an instance of the import's own.
 
+### Sign-in at a proxy outside the cluster
+
+Some platforms run an nginx in front of the cluster that already signs users in for another application, with `auth_request` and a shared oauth2-proxy. The import can sit behind the same front. With `ingress.auth.enabled: false`, the chart renders its Ingress with no sign-in annotation, the nginx in front signs users in, and the service still checks every token in `token.header` against the realm's keys. The three sections above do not apply in this layout: no annotation, no `/oauth2/` route on `<import-host>`, no oauth2-proxy of the import's own.
+
+Start from [the values in Git](#the-values-in-git), replace its `auth` block, and remove `auth-always-set-cookie` from `ingress.annotations`, since the proxy in front passes the cookie:
+
+<!-- illustrative -->
+```yaml
+ingress:
+  className: nginx
+  host: <import-host>
+  tls:
+    secretName: <import-tls-secret>
+  auth:
+    enabled: false
+```
+
+Only the boolean `false` turns sign-in off. Write it unquoted: the chart refuses `"false"` with `ingress.auth.enabled must be true or false`, and a deleted or empty `enabled` keeps sign-in on. Leave `ingress.auth.url` and `ingress.auth.signin` out: a value left there is refused with `ingress.auth.url must be empty while ingress.auth.enabled is false`, or the same words for `ingress.auth.signin`.
+
+The nginx in front needs this shape in the server block of `<import-host>`. The sign-in subrequest goes to the cluster's ingress over HTTP, with `Host` set to the sign-in host, and a user who is not signed in is sent to oauth2-proxy's start page:
+
+<!-- illustrative -->
+```nginx
+location = /oauth2/auth {
+    internal;
+    proxy_pass http://<cluster-ingress-http>;
+    proxy_set_header Host <auth-host>;
+    proxy_set_header X-Scheme $scheme;
+    proxy_set_header X-Auth-Request-Redirect $scheme://$host$request_uri;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Content-Length "";
+    proxy_pass_request_body off;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+}
+
+location / {
+    proxy_pass https://<cluster-ingress-https>;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate <front-ca-path>;
+    auth_request /oauth2/auth;
+    error_page 401 = https://<auth-host>/oauth2/start?rd=$scheme://$host$request_uri;
+
+    auth_request_set $auth_token $upstream_http_x_auth_request_access_token;
+    proxy_set_header X-Auth-Request-Access-Token $auth_token;
+    auth_request_set $auth_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $auth_cookie always;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_http_version 1.1;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+```
+
+Both hops from the front to the cluster carry credentials. The sign-in subrequest is plain HTTP: the user's session cookie reaches `<cluster-ingress-http>` in clear, and the access token comes back in clear in its answer. Anyone who reads that path can act as the user: keep it on a network that only the front and the cluster share, or send the subrequest to `<cluster-ingress-https>` with the same `proxy_ssl_` lines and `proxy_ssl_name <auth-host>`. The main hop sends the token over HTTPS, where nginx checks no certificate by default. The four `proxy_ssl_` lines of `location /` send `<import-host>` as the TLS server name, so the ingress answers with the certificate of `<import-tls-secret>`. nginx then refuses a certificate that is not for `<import-host>` or that no authority in `<front-ca-path>` signed.
+
+A front that only checks for a session needs none of the three additions below. The import needs the user's identity, and each addition prevents a failure:
+
+| Addition | Lines | Without it |
+| --- | --- | --- |
+| The token header | `auth_request_set $auth_token ...` and `proxy_set_header X-Auth-Request-Access-Token $auth_token` | The service receives no token, and every call answers 401 with `token rejected: absent check failed`. Without `proxy_set_header`, the client's own header passes on, so the client chooses the token |
+| The renewed cookie | `auth_request_set $auth_cookie ...` and `add_header Set-Cookie $auth_cookie always` | The browser keeps the old cookie, and oauth2-proxy renews the session on every request. Without `always`, nginx drops the cookie from a 4xx or 5xx answer |
+| The 16k buffer | `proxy_buffer_size 16k` and `proxy_buffers 4 16k` in the subrequest's location | About a minute after sign-in, the first renewal answers 500 or 502, and the front's error log says `upstream sent too big header`: the sign-in answer carries a session cookie of about 3.3 KiB next to the token. Without `proxy_buffers`, nginx refuses the 16k size at its configuration check: `"proxy_busy_buffers_size" must be less than the size of all "proxy_buffers" minus one buffer` |
+
+The header the proxy sets must be the exact `token.header` of the values, `X-Auth-Request-Access-Token` by default. The service reads that one header and no other, so another name answers every call with 401 `absent`. `$upstream_http_x_auth_request_access_token` keeps its name: it reads oauth2-proxy's answer, not the request.
+
+The shared oauth2-proxy needs:
+
+- `--set-xauthrequest=true` and `--pass-access-token=true`, which make `X-Auth-Request-Access-Token` exist in its answer.
+- `--cookie-domain=.<base-domain>` and `--whitelist-domain=.<base-domain>`, so that the cookie set on `<auth-host>` reaches `<import-host>` and the return to `<import-host>` after sign-in is allowed. `<import-host>` must end in `.<base-domain>`.
+- A server block for `<auth-host>` at the front, which serves the sign-in page and its callback. Without it, the browser sent to `https://<auth-host>/oauth2/start` lands on the front's default server.
+
+Each flag changes the shared instance for every application behind it, as [the oauth2-proxy settings](#the-oauth2-proxy-settings) say. The tokens it passes are issued to its own Keycloak client, so `keycloak.clientId` must equal their `aud` claim: check 10 below shows a mismatch. Sharing also widens who can act as a user on the import. The browser sends the session cookie, which is enough to get a token through the front, to every host under `.<base-domain>`, a compromised one included. The import accepts every token issued to the shared client, so any application behind the front that receives a user's access token can replay it to the import in that user's name.
+
+The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with both buffer lines in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain, the redirect whitelist and the `proxy_ssl_` checks of the main hop are not proven in the lab. The checks below are their test.
+
+| Check | Expected result | A failure means |
+| --- | --- | --- |
+| 1. The render with sign-in off, the first command under this table | `0` | An `auth-` annotation is left in `ingress.annotations`, such as `auth-always-set-cookie`. Delete it |
+| 2. The render with sign-in on, the second command | `3` | The chart predates the switch |
+| 3. The render with sign-in on and an empty address, the third command | It fails with `ingress.auth.url is required` | A render that passes: the chart predates the switch |
+| 4. The pod and the Ingress, the fourth and fifth commands | `1/1 Running`, then `0` | Step 1 of [the checklist](#the-checklist) for the pod. A number above `0`: the release runs other values than step 1's |
+| 5. Sign in, the sixth command | `302` and an address under `https://<auth-host>/oauth2/start`. In a browser, Keycloak's page, then the **Archives** screen with your name | A `403` at once: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in). A `500` or a loop: the subrequest does not reach oauth2-proxy, so check `proxy_pass`, `Host <auth-host>` and the server block of `<auth-host>`. A `502` and `upstream SSL certificate verify error` in the front's error log: `<front-ca-path>` lacks the authority that signed the certificate of `<import-tls-secret>`, or the chain is deeper than nginx's default `proxy_ssl_verify_depth` of 1, so raise it |
+| 6. A private window | The same `302`, never a `403` | The chain in front refuses before sign-in: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in) |
+| 7. A reload more than a minute after sign-in | The screen still answers, with no new sign-in | A `500` or `502` and `upstream sent too big header` in the front's error log: the 16k buffer is missing from the subrequest's location. A sign-in every minute: the cookie addition is missing |
+| 8. A forged header, with [step 9's commands](#step-9-the-forged-header-check) sent to `https://<import-host>` | Both answer `200` with your name | Through the proxy, a `401` there is a failure: the proxy must replace the header from the sign-in answer, so a 401 shows that the forged value reached the service. A name other than yours: the proxy passes the client's header on |
+| 9. Past the proxy, the seventh and eighth commands | `401` with the check `absent`: `token rejected: absent check failed` | `cannot create resource "pods/portforward"`: ask the administrators for that right. `connection refused`: the Service listens on another port than `8080`, so use `service.port` |
+| 10. The service's log, the last command | No `refused a request` line with the check `issuer` or `audience` | `issuer`: `keycloak.realmUrl` differs from the token's `iss`. `audience`: `keycloak.clientId` differs from the shared client in `aud` |
+
+<!-- illustrative -->
+```sh
+helm template sealift sealift-0.12.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift sealift-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift sealift-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
+kubectl -n <namespace> get pods
+kubectl -n <namespace> get ingress sealift -o yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+curl --cacert ca.pem -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<import-host>/
+kubectl -n <namespace> port-forward svc/sealift 18080:8080
+curl -s -w '\n%{http_code}\n' http://127.0.0.1:18080/api/me
+kubectl -n <namespace> logs deploy/sealift
+```
+
+The render commands run where the chart and the values are, the port-forward in a second terminal while `curl` runs. The NetworkPolicy admits only the ingress controller's namespace, and the importer holds no `curl`, so the check past the proxy goes through `kubectl port-forward` from your machine.
+
 ## Argo CD
 
 Edit the two files of `deploy/argocd/` in the Git repository of your team, replacing every `<name>`:
@@ -411,10 +527,10 @@ Run the steps in order. A step is done when its expected result shows. The list 
 | | | `Pending` | Check the claim's storage class and the `amd64` node selector |
 | | | The sync fails with `admission webhook "validate.nginx.ingress.kubernetes.io" denied the request` and a message such as `annotation group ConfigurationSnippet contains risky annotation` | The controller refuses snippet annotations. Remove `configuration-snippet` from `ingress.annotations` and use `auth-always-set-cookie` as [the annotations](#annotations-on-the-imports-ingress) say. The pod can be `Running` while the Ingress does not exist, so check `kubectl -n <namespace> get ingress` |
 | 2. TLS to the three services | The log shows no certificate error after the first request that reads MinIO, Nexus or Keycloak | `x509: certificate signed by unknown authority` | Give the authority in `ca.pem`, one bundle file for all three |
-| 3. Sign in | Opening `https://<import-host>/` sends you to Keycloak, and back to the **Archives** screen with your name in the header | A redirect loop or a 500 at `/oauth2/` | Check the `/oauth2/` route and `--redirect-url` |
+| 3. Sign in | Opening `https://<import-host>/` sends you to Keycloak, and back to the **Archives** screen with your name in the header | A redirect loop or a 500 at `/oauth2/` | Check the `/oauth2/` route and `--redirect-url`. With a proxy outside the cluster, run checks 5 and 6 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 4. The token | **Archives** lists your folder without an error | 401 naming `issuer`, `audience` or `signature` | Compare `keycloak.realmUrl` with the token's `iss`, `keycloak.clientId` with `aud`, and `keycloak.keySetUrl` with the realm's keys |
 | | | 401 `absent` on every call after sign-in | The ingress forwards another header than `token.header`, or oauth2-proxy does not pass the access token. Check `auth-response-headers` and `--pass-access-token` |
-| 5. A minute after sign-in | Reload the screen: it still answers | `upstream sent too big header`, or a 502 | Set `proxy-buffer-size` to `16k` and `auth-always-set-cookie` to `"true"` |
+| 5. A minute after sign-in | Reload the screen: it still answers | `upstream sent too big header`, or a 502 | Set `proxy-buffer-size` to `16k` and `auth-always-set-cookie` to `"true"`. With a proxy outside the cluster, run check 7 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 6. MinIO | **Archives** says `No archive in your folder` or lists archives | `MinIO is not configured` | The values hold no `minio.url`, or the settings file has no `minio` section |
 | | | `MinIO has no bucket user-<name> yet: nothing to list` | Ask the administrators for the bucket `user-<name>` of the signed-in user |
 | | | **Archives** shows `MinIO could not list packages/pip/: ` and MinIO's reason | The MinIO policy does not cover `packages/pip/`. Ask the administrators for the policy of [the request](admin-request.md#minio) |
@@ -424,7 +540,7 @@ Run the steps in order. A step is done when its expected result shows. The list 
 | | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
 | | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
 | | | The pod never starts (`ErrImagePull`, `Pending`), or kubectl ends with `timed out waiting for the condition`, and no line is printed | The check proved nothing. Fix the pull (see below) and run it again |
-| 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers` |
+| 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers`. With a proxy outside the cluster, run checks 8 and 9 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 10. An import | In **Archives**, start the archive from [the connected side](#the-connected-side) with its sha256 in `Expected sha256 (optional)`, an npm archive and a Python one. Each import ends `Complete` | `Refused` with the signature check named | The trusted key differs from the exporting key. Redo step 7 |
 | | | `Refused` with `the settings name no pip repository: set nexus.pip.repository` | The values hold no `nexus.pipRepository`. Set it and sync |
 | | | `Incomplete` | Retry. Never remove anything: [the worst cases](#worst-cases-on-the-shared-repository) say why |

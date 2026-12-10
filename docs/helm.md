@@ -2,7 +2,7 @@
 
 This page covers the chart that installs `sealift import-server`, the import service of the air-gapped side, on Kubernetes: its values, its install notes, how it is published and how Argo CD reads it. The collection role has no chart: it runs from the Compose file of [the runbook](runbook.md#the-connected-side). To install step by step, follow the runbook.
 
-The chart runs one container, sealift's, and ships no gateway: no nginx, no oauth2-proxy, no cookie secret and no client secret. Users sign in through the cluster's ingress-nginx and an oauth2-proxy that your team runs.
+The chart runs one container, sealift's, and ships no gateway: no nginx, no oauth2-proxy, no cookie secret and no client secret. Users sign in through the cluster's ingress-nginx and an oauth2-proxy that your team runs, or, with `ingress.auth.enabled: false`, through a proxy in front of the cluster.
 
 ## What the chart installs
 
@@ -12,7 +12,7 @@ The chart runs one container, sealift's, and ships no gateway: no nginx, no oaut
 | ConfigMap | The service's settings file, built from the values, and the public key and CA files when the values hold them |
 | PersistentVolumeClaim | `/data`, unless persistence is off or a claim is named. Kept by Helm and by Argo CD |
 | Service | `ClusterIP` on the service port |
-| Ingress | One host and one path, with ingress-nginx's sign-in annotations |
+| Ingress | One host and one path, with ingress-nginx's sign-in annotations unless `ingress.auth.enabled` is false |
 | NetworkPolicy | Admits the pod only from the ingress controller's namespace |
 
 The pod runs as a non-root user, with a read-only root filesystem, every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. A namespace that enforces the Kubernetes `restricted` standard admits it. The chart needs Kubernetes 1.25 or later.
@@ -40,7 +40,7 @@ An empty value marked required is a drop-in. The chart refuses to render until i
 | `keycloak.issuer` | empty | Empty means `realmUrl` |
 | `keycloak.audience` | empty | Empty means `clientId` |
 | `keycloak.keySetUrl` | empty | Empty means `<realmUrl>/protocol/openid-connect/certs`. The chart refuses `http://` and names the key |
-| `token.header` | `X-Auth-Request-Access-Token` | The one request header the service reads the token from. The chart writes the same value into the Ingress's `auth-response-headers` |
+| `token.header` | `X-Auth-Request-Access-Token` | The one request header the service reads the token from. While sign-in is on, the chart writes the same value into the Ingress's `auth-response-headers`. While it is off, the proxy in front of the cluster sets it |
 | `minio.url` | required | The MinIO address. Use `https://`: the chart accepts `http://` here, and the install notes warn |
 | `minio.region` | `us-east-1` | |
 | `secret.name` | required | A Secret you create, with the keys `nexus-password`, `minio-access-key` and `minio-secret-key`, plus `nexus-pip-password` when `nexus.pipUser` is set |
@@ -58,11 +58,12 @@ An empty value marked required is a drop-in. The chart refuses to render until i
 | `ingress.className` | empty | |
 | `ingress.host` | required when enabled | The one host the service answers on, served at `/` |
 | `ingress.path`, `ingress.pathType` | `/`, `Prefix` | |
-| `ingress.annotations` | `{}` | Extra annotations. The three sign-in annotations win over a same-named one |
+| `ingress.annotations` | `{}` | Extra annotations. The chart drops your own `auth-url`, `auth-signin` and `auth-response-headers`, and keeps the others |
 | `ingress.tls.enabled` | `true` | |
 | `ingress.tls.secretName` | empty | Empty means `<fullname>-tls` |
-| `ingress.auth.url` | required when enabled | The oauth2-proxy address ingress-nginx asks |
-| `ingress.auth.signin` | required when enabled | Where ingress-nginx sends a user who is not signed in |
+| `ingress.auth.enabled` | `true` | Sign-in at the Ingress. Only the boolean `false` turns it off, for a proxy in front of the cluster that signs users in. YAML reads an unquoted `no`, `off` or `n` as false, so `enabled: no` turns sign-in off too. A null or deleted `enabled` reads as true, and a quoted `"false"` is refused |
+| `ingress.auth.url` | required while sign-in is on | The oauth2-proxy address ingress-nginx asks, an `http://` or `https://` address. Must be empty while sign-in is off |
+| `ingress.auth.signin` | required while sign-in is on | Where ingress-nginx sends a user who is not signed in, an `http://` or `https://` address. Must be empty while sign-in is off |
 | `networkPolicy.enabled` | `true` | |
 | `networkPolicy.ingressNamespace` | `ingress-nginx` | The ingress controller's namespace |
 | `networkPolicy.ingressPodLabels` | `{}` | Narrows the admitted peers to the controller's pods |
@@ -81,9 +82,11 @@ With `persistence.enabled: false`, `/data` is an `emptyDir`. Import records, and
 
 ## The ingress and the network policy
 
-The Ingress adds `auth-url` and `auth-signin` from `ingress.auth` and `auth-response-headers` from `token.header`, so the header the ingress sets and the header the service reads come from one value. An empty `auth-url` or `auth-signin` fails the render, so the chart never renders an Ingress that skips sign-in. These annotations are not proven in the lab. [The runbook](runbook.md#the-ingress-and-sign-in-values) gives the values and says what the lab did show.
+The Ingress adds `auth-url` and `auth-signin` from `ingress.auth` and `auth-response-headers` from `token.header`, so the header the ingress sets and the header the service reads come from one value. While sign-in is on, an empty `auth-url` or `auth-signin` fails the render, and so does an address that does not start with `http://` or `https://`. These annotations are not proven in the lab. [The runbook](runbook.md#the-ingress-and-sign-in-values) gives the values and says what the lab did show.
 
-With the ingress off, the install notes print the annotations that an Ingress written by hand needs. Another controller than ingress-nginx needs its own Ingress and is not proven.
+Only `ingress.auth.enabled: false` renders an Ingress that skips sign-in. The proxy in front of the cluster then signs users in and sets the header `token.header` names on every request in place of the client's value, and the service still checks every token. [The runbook](runbook.md#sign-in-at-a-proxy-outside-the-cluster) shows that proxy's shape and its checks. A value left in `ingress.auth.url` or `ingress.auth.signin` fails the render while sign-in is off, ingress or no ingress.
+
+With the ingress off and sign-in on, the install notes print the annotations that an Ingress written by hand needs. Another controller than ingress-nginx needs its own Ingress and is not proven.
 
 The NetworkPolicy admits traffic from the ingress controller's namespace only, narrowed by `ingressPodLabels` when set, and only on the service's port. Outgoing traffic stays open, since the service reaches Keycloak, MinIO, Nexus and DNS at addresses the chart cannot know. It takes effect only on a network plugin that enforces NetworkPolicy. With the policy off, any pod can reach the service, which still checks every token.
 
@@ -91,12 +94,20 @@ The NetworkPolicy admits traffic from the ingress controller's namespace only, n
 
 `helm install` prints notes. An Argo CD sync does not: it renders the chart with `helm template`, and the runbook holds the same commands for that case. The notes hold:
 
-- the address, or the annotations for a hand-written Ingress;
+- the address, or the annotations for a hand-written Ingress while sign-in is on;
+- with sign-in off, the proxy's duties in place of any annotation;
 - the command for the service's logs;
 - the Secret to create and its keys, `nexus-pip-password` included when `nexus.pipUser` is set;
 - the public key's sha256, to compare with the one on the collection's Instance page;
 - a warning when persistence is off;
 - the command that checks the network policy, which runs the release's own image in another namespace and prints a resolve line, then a connect line when the name resolves, or a warning when the policy is off.
+
+With sign-in off and the default `token.header`, the notes read:
+
+<!-- illustrative -->
+```text
+Sign-in: ingress.auth.enabled is false, so no Ingress annotation signs users in. The proxy in front of the cluster must sign users in and send the others to sign in, set the header X-Auth-Request-Access-Token from the sign-in answer on every request, replacing any value the client sent, and pass the renewed session cookie to the browser on every answer, errors included, with a 16k buffer for the sign-in answer. The runbook's section Sign-in at a proxy outside the cluster shows how.
+```
 
 ## Rollback list
 
@@ -117,4 +128,4 @@ A pushed tag `vX.Y.Z` builds both images and, once both are published, packages 
 
 ## Checks
 
-`just chart` runs `helm lint --strict` and the render tests of `charts/`. The tests render the default shape and each branch: ingress with TLS, ingress off, network policy off, persistence off, `existingClaim`, a CA, pull secrets, a digest, another token header, and a pip repository with and without its own user. They check that each refusal fails the render and names its key, and that the settings file the chart renders loads through the import's own settings loader. CI runs them on every pull request with Helm 3.22.1, and the tests skip on a machine without Helm. No cluster ran the chart before the first install, and the runbook's checklist is its test.
+`just chart` runs `helm lint --strict` and the render tests of `charts/`. The tests render the default shape and each branch: ingress with TLS, ingress off, sign-in off, network policy off, persistence off, `existingClaim`, a CA, pull secrets, a digest, another token header, and a pip repository with and without its own user. They check that each refusal fails the render and names its key, and that the settings file the chart renders loads through the import's own settings loader. CI runs them on every pull request with Helm 3.22.1, and the tests skip on a machine without Helm. No cluster ran the chart before the first install, and the runbook's checklist is its test.

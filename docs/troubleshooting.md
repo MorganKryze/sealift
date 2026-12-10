@@ -207,6 +207,17 @@ A key damaged while sealift runs does not stop it. `/healthz` answers 503 with `
 
 For `is not a PEM private key` or `is not an Ed25519 key`, the file is damaged or foreign. Restore it from a backup of the volume. When there is none, remove `private/signing-key.pem` by hand and start again: sealift generates a new key, and you carry its public key to the import side before the next crossing. [Deployment](deployment.md#the-key-the-import-trusts) covers a lost volume.
 
+## Sign-in to the import service
+
+### 403 Forbidden at sign-in
+
+A `403` before the **Archives** screen comes from the chain that signs users in: the proxy in front of the cluster when there is one, the ingress controller, oauth2-proxy and Keycloak. Its cause sits in your environment, and the moment it shows tells where to look. Read the access log's status and timing before you change a setting.
+
+- Shown before any sign-in page, in a private window too: the request never reached the sign-in page. Read the ingress controller's log at the time of the `403` first, then oauth2-proxy's log. A sign-in subrequest sent to a wrong address, path or port, or a sign-in host that the cluster cannot reach, ends there. With [a proxy outside the cluster](runbook.md#sign-in-at-a-proxy-outside-the-cluster), read its error log first.
+- Shown after you typed your credentials on Keycloak's page: oauth2-proxy or Keycloak refused the account. Read oauth2-proxy's log: its `email_domains` setting (`--email-domain`) does not admit the account's address, or the token carries no email. Otherwise check the Keycloak client: its valid redirect URIs, and whether it is enabled. Moving sign-in to a proxy outside the cluster does not change this case.
+
+The service itself answers `403` with `User refused` when the token's `preferred_username` cannot name a user folder: 1 to 58 lower case letters, digits, dots and hyphens. That answer comes after sign-in. Ask the administrators for a user name that fits.
+
 ## Import
 
 These messages come from `sealift import` (exit code 3 for a refusal, 2 for a settings error) and from the import service, which shows a refusal as the cause on the import's page. Nothing was published in any of them. The service also checks each signature when it lists your folder, so the home marks such an archive Refused before anyone presses Import, with a shorter reason: `signed with a key this side does not trust`, `its signature does not match its manifest` or `its manifest.json.sig cannot be read`. [Archive format](dev/archive-format.md#what-sealift-import-checks) describes the check order.
