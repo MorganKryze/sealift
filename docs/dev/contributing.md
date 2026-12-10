@@ -377,7 +377,7 @@ A state, a count or a message says what happened, and an uncertain outcome gets 
 
 - An import package is `published` only after sealift reads the upload back from Nexus and the bytes match the shipped sha512. Otherwise it is `failed`, with a kind.
 - An import checks the whole archive against its manifest before it publishes anything. A refused archive publishes nothing, and its report holds zero counts with `archiveChecked` false.
-- A job cut short by a restart is `interrupted`, not `failed` and not `done`. Both servers mark what a restart interrupted at startup, before the first request.
+- A job cut short by a stop or a restart is `interrupted`, not `failed` and not `done`. A stop marks the job it cuts as it ends, and both servers mark what a crash left running at startup, before the first request.
 - A complete import is stored before its archive is removed from MinIO, and a removal that did not happen records why.
 - An export stops with `ErrTampered` when a downloaded tarball does not match its recorded integrity. A candidate that does not resolve gets the `does-not-resolve` signal, and the analysis records it.
 - Warnings the user must see, such as a failed database refresh, stay in the result and reach the screen, not only the log.

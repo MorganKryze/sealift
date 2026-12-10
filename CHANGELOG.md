@@ -6,6 +6,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- An analysis or a seal running when the server stops reads Analysis interrupted or Sealing interrupted, with **Start again**, as after a crash. It used to read stopped with no cause, and its log ended on `context canceled`.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
