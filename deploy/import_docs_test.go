@@ -88,7 +88,8 @@ func readDoc(t *testing.T, parts ...string) string {
 }
 
 // section returns the lines from the heading to the next heading of the same
-// or a higher level, skipping comment lines inside code blocks.
+// or a higher level. A line inside a code block that starts with # is kept and
+// never read as a heading.
 func section(t *testing.T, text, heading string) string {
 	t.Helper()
 	level := len(heading) - len(strings.TrimLeft(heading, "#"))
@@ -143,6 +144,8 @@ var (
 	urlHost    = regexp.MustCompile(`[a-z][a-z0-9+.-]*://([^/\s;"'?)` + "`" + `]+)`)
 	hostHeader = regexp.MustCompile(`proxy_set_header Host ([^;\s]+)`)
 	domainFlag = regexp.MustCompile(`--[a-z-]*domain=([^\s` + "`" + `]+)`)
+	serverName = regexp.MustCompile(`\bserver_name\s+([^;{}]+);`)
+	hostField  = regexp.MustCompile(`(?i)\bhost:\s*([^\s'"` + "`" + `]+)`)
 	allowed    = regexp.MustCompile(`^(\.?<[a-z0-9-]+>(:[0-9]+)?|\$[a-z_]+.*|127\.0\.0\.1(:[0-9]+)?|[a-z0-9.-]+\.example\.internal(:[0-9]+)?)$`)
 )
 
@@ -151,10 +154,12 @@ var (
 // example.internal.
 func foreignHosts(text string) []string {
 	var found []string
-	for _, re := range []*regexp.Regexp{urlHost, hostHeader, domainFlag} {
+	for _, re := range []*regexp.Regexp{urlHost, hostHeader, domainFlag, serverName, hostField} {
 		for _, m := range re.FindAllStringSubmatch(text, -1) {
-			if !allowed.MatchString(m[1]) {
-				found = append(found, m[1])
+			for _, host := range strings.Fields(m[1]) {
+				if !allowed.MatchString(host) {
+					found = append(found, host)
+				}
 			}
 		}
 	}
@@ -174,6 +179,12 @@ func TestRunbookOuterProxySection(t *testing.T) {
 		"`token.header`")
 	// A shared oauth2-proxy widens who can act as a user on the import.
 	holds(t, "the outer proxy section", sec, "every host under `.<base-domain>`", "replay it to the import")
+	// The service compares aud with keycloak.audience, which defaults to
+	// keycloak.clientId, and accepts a match on any entry of an aud list.
+	holds(t, "the outer proxy section", sec, "`keycloak.audience`", "is in their `aud`")
+	if strings.Contains(sec, "`keycloak.clientId` must equal") || strings.Contains(sec, "`keycloak.clientId` differs") {
+		t.Error("the outer proxy section compares aud with keycloak.clientId instead of keycloak.audience")
+	}
 	if hosts := foreignHosts(sec); len(hosts) > 0 {
 		t.Errorf("hosts that are not placeholders: %v", hosts)
 	}
@@ -203,12 +214,15 @@ func TestForeignHostsCatchARealHost(t *testing.T) {
 		"proxy_set_header Host sso.corp.lan;",
 		"--cookie-domain=.corp.lan",
 		"error_page 401 = https://auth.corp.lan/oauth2/start;",
+		"server_name sso.corp.lan;",
+		"server_name <import-host> sso.corp.lan;",
+		"curl -H 'Host: imp.corp.lan' https://<import-host>/api/me",
 	} {
 		if len(foreignHosts(line)) == 0 {
 			t.Errorf("missed the host in %q", line)
 		}
 	}
-	ok := "proxy_pass http://<cluster-ingress-http>; proxy_set_header Host <auth-host>; --cookie-domain=.<base-domain> rd=$scheme://$host$request_uri http://127.0.0.1:18080/api/me https://import.example.internal/"
+	ok := "server_name <import-host>; proxy_ssl_server_name on; curl -H 'Host: <import-host>' host: <import-host> proxy_pass http://<cluster-ingress-http>; proxy_set_header Host <auth-host>; --cookie-domain=.<base-domain> rd=$scheme://$host$request_uri http://127.0.0.1:18080/api/me https://import.example.internal/"
 	if hosts := foreignHosts(ok); len(hosts) > 0 {
 		t.Errorf("placeholders flagged: %v", hosts)
 	}
@@ -326,6 +340,11 @@ func TestTroubleshootingTells403Apart(t *testing.T) {
 	sec := section(t, readDoc(t, "docs", "troubleshooting.md"), "### 403 Forbidden at sign-in")
 	holds(t, "the 403 note", sec, "before any sign-in page", "after you typed your credentials",
 		"ingress controller's log", "oauth2-proxy's log", "email_domains", "Keycloak client", "User refused")
+	before := tableRow(t, sec, "- Shown before any sign-in page")
+	controller, proxy := strings.Index(before, "ingress controller's log"), strings.Index(before, "oauth2-proxy's log")
+	if controller < 0 || proxy < 0 || controller > proxy {
+		t.Errorf("a 403 before any sign-in page reads the ingress controller's log first, then oauth2-proxy's: %q", before)
+	}
 }
 
 func TestHelmPageListsTheSignInSwitch(t *testing.T) {
