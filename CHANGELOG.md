@@ -10,6 +10,11 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 - A project's crossings show the archive's size for a sealed crossing and why a failed one stopped, on one line. On the npm Review, each version a pin offers names its CVE ids, the most severe first.
 
+### Fixed
+
+- An analysis or a seal running when the server stops reads Analysis interrupted or Sealing interrupted, with **Start again**, as after a crash. It used to read stopped with no cause, and its log ended on `context canceled`.
+- `sealift import` and `sealift import-server` name why a settings file, or a file it points to, cannot be read: `permission denied for uid <uid> gid <gid>` or `it is a directory`, where they said `cannot be read` alone. A `caFile` that is a directory now stops the start. [Troubleshooting](docs/troubleshooting.md) gives the fix for each.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

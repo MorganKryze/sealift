@@ -427,6 +427,30 @@ func TestDocsRunNoHelmCommandOnTheOldChart(t *testing.T) {
 	}
 }
 
+// TestTroubleshootingGivesTheSettingsReadFixes pins the fix for each cause
+// the import names when a settings file cannot be read.
+func TestTroubleshootingGivesTheSettingsReadFixes(t *testing.T) {
+	doc := readDoc(t, "docs", "troubleshooting.md")
+	holds(t, "the permission section", section(t, doc, "### cannot be read: permission denied for uid 10000 gid 2000"),
+		"`nexus.passwordFile`", "`settings file`",
+		"sudo chown -R root:2000 import", "sudo chmod 750 import", "sudo chmod 640 import/*", "`fsGroup: 2000`")
+	holds(t, "the directory section", section(t, doc, "### cannot be read: it is a directory"),
+		"remove the directory on the host, copy the file to that path")
+}
+
+// TestDocsNameNoUnpublishedImportChart reads the import docs for a
+// sealift-import archive older than 0.13.0, the first release of that name.
+func TestDocsNameNoUnpublishedImportChart(t *testing.T) {
+	unpublished := regexp.MustCompile(`\bsealift-import-0\.([0-9]|1[0-2])\.[0-9]+\.tgz`)
+	for _, name := range []string{"runbook.md", "helm.md", "deployment.md", "troubleshooting.md"} {
+		for i, line := range strings.Split(readDoc(t, "docs", name), "\n") {
+			if m := unpublished.FindString(line); m != "" {
+				t.Errorf("%s:%d names %s, a chart never published", name, i+1, m)
+			}
+		}
+	}
+}
+
 func TestRunbookNamesTheReleaseSealiftImport(t *testing.T) {
 	oldObject := regexp.MustCompile(`(deploy/sealift|svc/sealift|endpoints sealift|ingress sealift)([^-\w]|$)|\bsealift\.<namespace>\.svc`)
 	runbook := readDoc(t, "docs", "runbook.md")

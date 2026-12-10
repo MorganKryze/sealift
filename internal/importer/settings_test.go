@@ -299,6 +299,70 @@ func TestLoadSettingsRefuses(t *testing.T) {
 	})
 }
 
+// TestLoadSettingsReadErrors checks that a file the settings read, or point to,
+// names why it cannot be read, and never its content or its path.
+func TestLoadSettingsReadErrors(t *testing.T) {
+	withCA := strings.Replace(validSetting, "passwordFile: nexus-password\n", "passwordFile: nexus-password\n  caFile: ca.pem\n", 1)
+	files := []struct{ field, name, body string }{
+		{"settings file", "settings.yaml", validSetting},
+		{"nexus.passwordFile", "nexus-password", validSetting},
+		{"publicKeyFile", "public-key.pem", validSetting},
+		{"nexus.caFile", "ca.pem", withCA},
+		{"minio.secretKeyFile", "minio-secret-key", validSetting + minioSection},
+	}
+	causes := []struct {
+		name   string
+		asRoot bool // whether the case holds when the tests run as root
+		breaks func(t *testing.T, path string)
+		want   string
+	}{
+		{"missing", true, func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}, "cannot be read: the file does not exist"},
+		{"a directory", true, func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "cannot be read: it is a directory"},
+		// Root reads a file of mode 0000, so this case runs only for another user.
+		{"permission denied", false, func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+		}, fmt.Sprintf("cannot be read: permission denied for uid %d gid %d", os.Getuid(), os.Getgid())},
+	}
+	for _, f := range files {
+		for _, c := range causes {
+			t.Run(f.field+" "+c.name, func(t *testing.T) {
+				if !c.asRoot && os.Getuid() == 0 {
+					t.Skip("root reads a file of mode 0000")
+				}
+				path := writeSettings(t, f.body)
+				dir := filepath.Dir(path)
+				c.breaks(t, filepath.Join(dir, f.name))
+				_, err := LoadSettings(path)
+				var se *SettingsError
+				if !errors.As(err, &se) {
+					t.Fatalf("got %v, want a SettingsError", err)
+				}
+				if se.Field != f.field || se.Reason != c.want {
+					t.Errorf("got field %q reason %q, want %q %q", se.Field, se.Reason, f.field, c.want)
+				}
+				for _, leak := range []string{dir, f.name, testPassword, testMinIOSecret, "BEGIN PUBLIC KEY", "nexus.example.internal"} {
+					if strings.Contains(err.Error(), leak) {
+						t.Errorf("error %q repeats %q", err, leak)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSecretIsRedacted(t *testing.T) {
 	s := Secret("test-password")
 	for _, got := range []string{
