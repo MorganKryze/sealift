@@ -69,12 +69,14 @@ function renderReview(result: PipAnalysisResult, reasons?: Record<string, string
   const onNavigateStep = vi.fn()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (yankedRule) client.setQueryData(["instance"], { policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: yankedRule } } })
-  render(
+  const on = (exports: Export[]) => (
     <QueryClientProvider client={client}>
       <PipReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { onNavigateStep }
+  const view = render(on(exports))
+  // The project as it reads again later, the analysis unchanged.
+  return { onNavigateStep, exportsRead: (later: Export[]) => view.rerender(on(later)) }
 }
 
 const seal = () => screen.getByRole("button", { name: /^Seal/ })
@@ -836,6 +838,15 @@ describe("a review on the proposed versions", () => {
     fireEvent.click(seal())
     await waitFor(() => expect(queueExport).toHaveBeenCalled())
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+  })
+
+  it("takes the choice of a cancelled export whose record arrives after Review opened on it queued", async () => {
+    const asked = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [{ ...asked, state: "queued", selection: undefined }])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    exportsRead([asked])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
   it("opens on the proposal a cancelled export asked for, over the choice an earlier archive sealed", async () => {

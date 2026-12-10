@@ -103,12 +103,15 @@ function renderReview(analysis: Analysis, storage: { selection?: object; reasons
   if (storage.selection) sessionStorage.setItem(`sealift:selection:${analysis.id}`, JSON.stringify(storage.selection))
   if (storage.reasons) sessionStorage.setItem(`sealift:reasons:${analysis.id}`, JSON.stringify(storage.reasons))
   const onNavigateStep = vi.fn()
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
-      <ReviewScreen project={projectOf(analysis, storage.exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
-    </QueryClientProvider>,
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const on = (exports?: Export[]) => (
+    <QueryClientProvider client={client}>
+      <ReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
+    </QueryClientProvider>
   )
-  return { onNavigateStep }
+  const view = render(on(storage.exports))
+  // The project as it reads again later, the analysis unchanged.
+  return { onNavigateStep, exportsRead: (exports: Export[]) => view.rerender(on(exports)) }
 }
 
 const seal = () => screen.getByRole("button", { name: "Seal" })
@@ -311,6 +314,17 @@ describe("ReviewScreen", () => {
     await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`sealift:selection:${oneMissing.id}`) ?? "{}")).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] }))
     cleanup()
     renderReview(oneMissing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
+  it("takes the cancelled export's picks when its record arrives after Review opened on it queued", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(oneMissing, { reasons: minifier, exports: [{ ...cancelled, state: "queued", selection: undefined }] })
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`sealift:selection:${oneMissing.id}`) ?? "{}")).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] }))
+    exportsRead([cancelled])
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(queueExport).toHaveBeenCalled())

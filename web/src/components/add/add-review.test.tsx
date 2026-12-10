@@ -344,6 +344,21 @@ describe("AddReview", () => {
     expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
   })
 
+  it("leaves out what a cancelled export left out when its record arrives after Review opened on it queued", async () => {
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [{ ...cancelled, state: "queued", selection: undefined }] } as unknown as Project)
+    await screen.findByRole("button", { name: /2 packages added/ })
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddReview project={{ ...project, exports: [cancelled] } as unknown as Project} analysis={review.analysis} result={review.result} />
+      </QueryClientProvider>,
+    )
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+  })
+
   it("keeps Seal disabled with what opens it", async () => {
     show()
     await screen.findByText("Opens once xlsx has a reason.")

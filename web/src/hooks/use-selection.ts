@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react"
 
+import type { Asked } from "@/lib/exportSelection"
+
 type SelectionMap = Record<string, string[]>
 
 function readStorage<T extends object>(key: string): T {
@@ -90,6 +92,22 @@ export function useSelection(analysisId: string) {
   }
 
   return { selected, pick, seedDefaults, adopt, selection: map }
+}
+
+/**
+ * State a Review opens on: from the selection a stopped export of its
+ * analysis was asked for, or else from opened. That export's record can
+ * arrive after the page opened, since a cancel sends the page back before
+ * the project reads again, so each new one sets the state again.
+ */
+export function useAskedState<T>(asked: Asked | undefined, from: (selection: SelectionMap) => T, opened: () => T) {
+  const [state, setState] = useState<T>(() => (asked ? from(asked.selection) : opened()))
+  const [takenFrom, setTakenFrom] = useState(asked?.exportId)
+  if (asked && asked.exportId !== takenFrom) {
+    setTakenFrom(asked.exportId)
+    setState(from(asked.selection))
+  }
+  return [state, setState] as const
 }
 
 /**

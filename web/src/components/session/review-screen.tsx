@@ -73,9 +73,10 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
 
   // Set to the picks a stopped export of this analysis was asked for, once per export in this tab, or else
   // seeded from the proposal, so a first Seal sends them untouched; re-runs when the analysis changes under
-  // the same mounted screen.
+  // the same mounted screen, and when a stopped export's record arrives after it, as a cancel sends the page
+  // back before the project reads again.
+  const askedFor = askedSelection(project.exports, analysis.id)
   useEffect(() => {
-    const askedFor = askedSelection(project.exports, analysis.id)
     if (askedFor) {
       selection.adopt(askedFor.exportId, pickedFrom(dependencies, askedFor.selection))
       return
@@ -88,7 +89,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     }
     selection.seedDefaults(defaults)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [analysis.id, dependencies])
+  }, [analysis.id, dependencies, askedFor?.exportId])
 
   // A recorded jump moves its row into the reasons block: its new action takes the focus the old row held.
   useEffect(() => {

@@ -21,7 +21,7 @@ import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useMovedPins } from "@/hooks/use-moved-pins"
-import { useReasons } from "@/hooks/use-selection"
+import { useAskedState, useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
@@ -245,7 +245,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // the one the last done export sealed.
   const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
   const askedFor = askedSelection(project.exports, analysis.id)
-  const [chosen, setChosen] = useState<Record<string, string>>(() => (askedFor ? askedChoice(analysis.pipResult?.pins ?? [], askedFor.selection) : sealedChoice(analysis.pipResult?.pins ?? [], lastSealed)))
+  const [chosen, setChosen] = useAskedState(askedFor, (selection) => askedChoice(analysis.pipResult?.pins ?? [], selection), () => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
   const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
   const [seeded, setSeeded] = useState(false)
   if (moved.state === "none" && !seeded) {
