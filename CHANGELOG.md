@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
 ### Added
 
 - `ingress.auth.enabled` in the import chart, true by default, for a proxy outside the cluster that signs users in. Set to the boolean false, it renders the Ingress with no sign-in annotation and refuses a value left in `ingress.auth.url` or `ingress.auth.signin`. A null `enabled` reads as true, an unquoted `no`, `off` or `n` reads as false, and any other value, a quoted `"false"` included, fails the render. The install notes then say what the proxy in front must do: sign users in, set the header `token.header` names on every request in place of the client's value, and pass the renewed session cookie to the browser, with a 16k buffer for the sign-in answer. The service still checks every token against the realm's keys. With sign-in on, the chart now refuses a sign-in address that does not start with `http://` or `https://`.
@@ -427,7 +429,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/MorganKryze/sealift/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/MorganKryze/sealift/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/MorganKryze/sealift/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/MorganKryze/sealift/compare/v0.9.0...v0.10.0
