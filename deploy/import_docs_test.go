@@ -172,6 +172,8 @@ func TestRunbookOuterProxySection(t *testing.T) {
 		"--cookie-domain=.<base-domain>", "--whitelist-domain=.<base-domain>",
 		"absent", "upstream sent too big header", "lab/gateway/gateway.conf", "not proven in the lab",
 		"`token.header`")
+	// A shared oauth2-proxy widens who can act as a user on the import.
+	holds(t, "the outer proxy section", sec, "every host under `.<base-domain>`", "replay it to the import")
 	if hosts := foreignHosts(sec); len(hosts) > 0 {
 		t.Errorf("hosts that are not placeholders: %v", hosts)
 	}
@@ -345,5 +347,6 @@ func TestSecurityNamesTheSignInSwitch(t *testing.T) {
 	holds(t, "the limits", section(t, sec, "## What it does not"),
 		"`ingress.auth.enabled: false`", "the proxy in front of the cluster", "on every request", "lets the client choose the token")
 	holds(t, "the limits", section(t, sec, "## What it does not"),
-		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`")
+		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`",
+		"every host under the cookie domain", "replay it to the import")
 }
