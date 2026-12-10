@@ -202,6 +202,24 @@ describe("a failed export", () => {
     expect(screen.queryByText("resolve: lodash 4.17.21")).not.toBeInTheDocument()
   })
 
+  it("retries with the selection the export was asked for in a tab that stored none", async () => {
+    const analysed = {
+      ...analysis,
+      result: {
+        target, before: [0, 0, 0, 0, 0], warnings: [], families: [],
+        dependencies: [
+          { name: "lodash", current: "4.17.20", best: "4.17.21", vector: [0, 0, 0, 0, 0], cves: [], candidates: [{ version: "4.17.21", vector: [0, 0, 0, 0, 0], cves: [], signals: [], key: true, resolved: true, leavesLine: false }] },
+          { name: "express", current: "4.18.2", best: "4.21.2", vector: [0, 0, 0, 0, 0], cves: [], candidates: [{ version: "4.21.2", vector: [0, 0, 0, 0, 0], cves: [], signals: [], key: true, resolved: true, leavesLine: false }] },
+        ],
+      },
+    } as Analysis
+    vi.mocked(queueExport).mockResolvedValue(exportRecord({ id: "20260921T103000Z", state: "queued" }))
+    renderScreen(exportRecord({ state: "failed", files: undefined, selection: { lodash: ["4.17.21"] }, failure: { step: "download", message: "registry unreachable" } as Export["failure"] }), { of: analysed })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
   it("sends the same reasons on a retry", async () => {
     const analysed = {
       ...analysis,
@@ -451,6 +469,14 @@ describe("a pip crossing", () => {
     renderPip(pipRecord({ state: "running", files: undefined }))
     expect(screen.getByRole("heading", { level: 1, name: "Downloading and verifying each wheel" })).toBeInTheDocument()
     expect(screen.getByText(/of/, { selector: "p" })).toHaveTextContent("120 of 243 wheels downloaded")
+  })
+
+  it("retries a pip export with the selection it was asked for", async () => {
+    vi.mocked(queueExport).mockResolvedValue(pipRecord({ id: "20261125T093000Z", state: "queued", files: undefined }))
+    renderPip(pipRecord({ state: "failed", files: undefined, selection: { django: ["4.2.11"] }, failure: { step: "download", message: "pip: download django: unexpected EOF" } as Export["failure"] }))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ django: ["4.2.11"] })
   })
 
   it("retries a pip export with its reasons", async () => {

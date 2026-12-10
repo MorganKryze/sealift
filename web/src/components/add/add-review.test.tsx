@@ -335,6 +335,15 @@ describe("AddReview", () => {
     expect(within(band).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove xlsx"])
   })
 
+  it("opens again without the packages a cancelled export left out, and seals what it asked for", async () => {
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    show(reviewOf(), usual, { ...project, exports: [cancelled] } as unknown as Project)
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+    expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
+  })
+
   it("keeps Seal disabled with what opens it", async () => {
     show()
     await screen.findByText("Opens once xlsx has a reason.")

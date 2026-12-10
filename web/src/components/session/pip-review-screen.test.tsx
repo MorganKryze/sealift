@@ -823,6 +823,29 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
+  const stopped = (selection: Record<string, string[]>) => ({ id: "20261205T150000Z", projectId: "ledger-service", analysisId: ID, state: "cancelled", createdAt: "2026-12-05T15:00:00Z", selection }) as Export
+
+  it("opens again on the choice a cancelled export was asked for and seals it again", async () => {
+    const set = { packages: proposedSet.map((p) => (p.name === "jinja2" ? { ...p, version: "3.1.5", cves: [finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] } : p)) }
+    vi.mocked(getSelection).mockResolvedValue({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z", set })
+    vi.mocked(queueExport).mockResolvedValue({ id: "20261205T151000Z", projectId: "ledger-service", analysisId: ID, state: "queued", createdAt: "2026-12-05T15:10:00Z" } as Export)
+    renderReview(choosing, { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" }, undefined, [stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+  })
+
+  it("opens on the proposal a cancelled export asked for, over the choice an earlier archive sealed", async () => {
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z", requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: [{ name: "Jinja2", line: 4, from: "3.0.3", to: "3.1.5", before: [], after: [] }] }], unchanged: 1, inArchive: true, readAt: "2026-12-05T14:41:00Z" } } as Export
+    renderReview(choosing, undefined, undefined, [sealed, stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).queryByText("Your choice")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    expect(resolveSelection).not.toHaveBeenCalled()
+  })
+
   it("opens again on the pins as written after an export that moved none", async () => {
     const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
     vi.stubGlobal("fetch", fetched)

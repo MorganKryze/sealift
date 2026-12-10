@@ -46,8 +46,8 @@ function analysisOf(id: string, dependencies: DependencyResult[], families?: { n
     result: { target, before, dependencies, warnings: [], ...(families ? { families } : {}) },
   } as Analysis
 }
-const projectOf = (analysis: Analysis) =>
-  ({ id: "demo", name: "kiosk-ui", target, createdAt: "2026-11-24T10:14:00Z", analyses: [analysis], exports: [] }) as unknown as Project
+const projectOf = (analysis: Analysis, exports: Export[] = []) =>
+  ({ id: "demo", name: "kiosk-ui", target, createdAt: "2026-11-24T10:14:00Z", analyses: [analysis], exports }) as unknown as Project
 
 // One reason missing: html-minifier keeps a CVE that no version fixes; lodash and express update; esbuild keeps its major.
 const oneMissing = analysisOf("20261124T101500Z", [
@@ -99,13 +99,13 @@ const lastReasons = {
   "cve-without-fix:request": "Called once at deploy time against our own host",
 }
 
-function renderReview(analysis: Analysis, storage: { selection?: object; reasons?: object } = {}) {
+function renderReview(analysis: Analysis, storage: { selection?: object; reasons?: object; exports?: Export[] } = {}) {
   if (storage.selection) sessionStorage.setItem(`sealift:selection:${analysis.id}`, JSON.stringify(storage.selection))
   if (storage.reasons) sessionStorage.setItem(`sealift:reasons:${analysis.id}`, JSON.stringify(storage.reasons))
   const onNavigateStep = vi.fn()
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
-      <ReviewScreen project={projectOf(analysis)} analysis={analysis} onNavigateStep={onNavigateStep} />
+      <ReviewScreen project={projectOf(analysis, storage.exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
     </QueryClientProvider>,
   )
   return { onNavigateStep }
@@ -289,6 +289,29 @@ describe("ReviewScreen", () => {
       includeProject: false,
       reasons: [{ kind: "cve-without-fix", dependencies: ["html-minifier"], text: "build tool, never shipped" }],
     })
+  })
+
+  // lodash moves as proposed and express stays at 4.18.2 by hand, where the proposal takes it to 4.21.2.
+  const cancelled = { id: "20261124T102000Z", projectId: "demo", analysisId: oneMissing.id, state: "cancelled", createdAt: "2026-11-24T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+  const minifier = { "cve-without-fix:html-minifier": "build tool, never shipped" }
+
+  it("opens on the picks a cancelled export was asked for after a reload, and seals them again", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { reasons: minifier, exports: [cancelled] })
+    expect(screen.getByText("Not checked together")).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
+  it("keeps the picks this tab changed after the cancel over the cancelled export's", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { selection: { lodash: ["4.17.21"], express: ["4.21.2"] }, reasons: minifier, exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] })
   })
 
   it("offers no Jump where none was recorded", () => {

@@ -21,7 +21,7 @@ import { useReasons, useSelection } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
-import { exportSelection } from "@/lib/exportSelection"
+import { exportSelection, askedSelection, pickedFrom } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
 import { pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
 import { afterVectorOf, cveFix, cvesOf, familyOf, groupDependencies, npmJump, npmOptions, pickedOf, type ReviewGroupKey } from "@/lib/reviewGroups"
@@ -71,9 +71,14 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     staleTime: Infinity,
   })
 
-  // Seeded from the proposal, so a first Seal sends it untouched; re-runs when the analysis changes under
-  // the same mounted screen.
+  // Seeded from the picks a stopped export of this analysis was asked for, or else from the proposal, so a
+  // first Seal sends them untouched; re-runs when the analysis changes under the same mounted screen.
   useEffect(() => {
+    const askedFor = askedSelection(project.exports, analysis.id)
+    if (askedFor) {
+      selection.seedDefaults(pickedFrom(dependencies, askedFor))
+      return
+    }
     const defaults: Record<string, string[]> = {}
     for (const dependency of dependencies) {
       if (dependency.best) {

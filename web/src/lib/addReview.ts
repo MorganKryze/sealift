@@ -84,6 +84,11 @@ export function addSelection(result: AnalysisResult, removed: ReadonlySet<string
   return selection
 }
 
+/** The packages an add would seal that an export's selection left out, so Review opens on what it asked for. */
+export function askedRemoved(result: AnalysisResult, selection: Record<string, string[]>): Set<string> {
+  return new Set(Object.keys(addSelection(result, new Set())).filter((name) => !(name in selection)))
+}
+
 function readOf(result: AnalysisResult, name: string, version: string, via?: string): AddedPackage {
   const read = result.add?.packages.find((p) => p.name === name && p.version === version)
   const base = read ?? { name, version, published: undefined, publisher: { state: "not-available" as const }, cves: [] }

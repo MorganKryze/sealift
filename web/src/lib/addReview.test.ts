@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { AnalysisResult, ReasonNeed, ReviewCheck } from "@/api/projects"
-import { addAfter, addSelection, hiddenBy, needGroups, reasonsFor, refusalWords, refusedNames, sealWaitsFor, type AddedPackage } from "@/lib/addReview"
+import { addAfter, addSelection, askedRemoved, hiddenBy, needGroups, reasonsFor, refusalWords, refusedNames, sealWaitsFor, type AddedPackage } from "@/lib/addReview"
 
 const cve = (id: string, severity: string, pkg: string, fixedIn = "") => ({ id, severity, package: pkg, fixedIn })
 const pkg = (name: string, version: string, cves: AddedPackage["cves"] = [], via?: string): AddedPackage => ({
@@ -56,6 +56,14 @@ describe("needGroups and reasonsFor", () => {
 describe("addSelection", () => {
   it("selects each named package at its version, less the removed ones", () => {
     expect(addSelection(result(), new Set(["xlsx"]))).toEqual({ "react-quill": ["2.0.0"], "date-fns": ["4.1.0"] })
+  })
+})
+
+describe("askedRemoved", () => {
+  it("names the packages an export's selection left out of the add, so the same selection goes out again", () => {
+    const removed = askedRemoved(result(), { "date-fns": ["4.1.0"] })
+    expect([...removed].sort()).toEqual(["react-quill", "xlsx"])
+    expect(addSelection(result(), removed)).toEqual({ "date-fns": ["4.1.0"] })
   })
 })
 

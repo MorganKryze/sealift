@@ -153,9 +153,9 @@ function SealProgress({ project, analysis, exportRecord, onChanged, onNavigateSt
     mutationFn: () => {
       if (pip) {
         const needed = analysis.pipResult ? pipNeededReasons(analysis.pipResult) : []
-        return queueExport(project.id, analysis.id, { selection: {}, includeProject: false, reasons: pipReasonsToSend(needed, reasons.reasons) })
+        return queueExport(project.id, analysis.id, { selection: exportRecord.selection ?? {}, includeProject: false, reasons: pipReasonsToSend(needed, reasons.reasons) })
       }
-      const toExport = exportSelection(analysis.result?.dependencies ?? [], selection.selection)
+      const toExport = exportRecord.selection ?? exportSelection(analysis.result?.dependencies ?? [], selection.selection)
       const needed = analysis.result ? requiredReasons(analysis.result, toExport) : []
       return queueExport(project.id, analysis.id, { selection: toExport, includeProject: false, reasons: reasonsToSend(needed, reasons.reasons) })
     },
