@@ -893,6 +893,9 @@ func TestChartIngress(t *testing.T) {
 				t.Errorf("annotation %s rendered with sign-in off", key)
 			}
 		}
+		if _, ok := at(off, "metadata").(map[string]any)["annotations"]; ok {
+			t.Errorf("annotations key rendered with sign-in off and no annotation: %v", off["metadata"])
+		}
 		if !reflect.DeepEqual(off["spec"], ing["spec"]) {
 			t.Errorf("spec with sign-in off = %v, want the spec with sign-in on %v", off["spec"], ing["spec"])
 		}
@@ -947,7 +950,8 @@ func TestChartIngress(t *testing.T) {
 	})
 	t.Run("an address without http or https is refused", func(t *testing.T) {
 		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
-			for _, v := range []string{"auth.example.internal/oauth2/auth", "ftp://auth.example.internal/oauth2/auth"} {
+			for _, v := range []string{"auth.example.internal/oauth2/auth", "ftp://auth.example.internal/oauth2/auth",
+				"xhttps://auth.example.internal/oauth2/auth", "https:auth.example.internal"} {
 				_, err := render(t, append(append([]string{}, ingressValues...), "--set", key+"="+v)...)
 				want := key + " must be an http or https address, got " + v
 				if err == nil || !strings.Contains(err.Error(), want) {
