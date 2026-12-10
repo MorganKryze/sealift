@@ -36,6 +36,10 @@ var ErrNotFound = errors.New("jobs: job not found")
 // ErrClosed reports a Submit call reaching a closed queue.
 var ErrClosed = errors.New("jobs: queue is closed")
 
+// errStopped is the cause Close cancels the running job with, so the
+// worker tells the server's stop from a cancel and from a failure.
+var errStopped = errors.New("jobs: the server stopped while the job ran")
+
 // Event is one message a job emits while it runs, or the queue emits about
 // it. Kind is one of "step", "progress", "candidate", "log" or "end". Job
 // is the queue id (assigned per submission, not stable across a server
@@ -125,7 +129,7 @@ type Queue struct {
 	closed  bool
 
 	current         *entry
-	cancelCurrent   context.CancelFunc
+	cancelCurrent   context.CancelCauseFunc
 	cancelRequested bool
 	history         []Event
 	finalize        FinalizeFunc
@@ -235,7 +239,7 @@ func (q *Queue) Cancel(id string) error {
 		q.cancelRequested = true
 		cancel := q.cancelCurrent
 		q.mu.Unlock()
-		cancel()
+		cancel(nil)
 		return nil
 	}
 	for i, e := range q.pending {
@@ -301,7 +305,8 @@ func (q *Queue) Subscribe() (<-chan Event, func()) {
 }
 
 // Close drains every queued job, cancels the running one, and waits for the
-// worker to stop. It is safe to call more than once.
+// worker to stop. A running job the cancel ends reads interrupted, as the
+// startup sweep marks one a crash cut. It is safe to call more than once.
 func (q *Queue) Close() {
 	q.mu.Lock()
 	if q.closed {
@@ -316,7 +321,7 @@ func (q *Queue) Close() {
 	q.mu.Unlock()
 
 	if cancel != nil {
-		cancel()
+		cancel(errStopped)
 	}
 	<-q.done
 }
@@ -334,7 +339,7 @@ func (q *Queue) run() {
 		}
 		next := q.pending[0]
 		q.pending = q.pending[1:]
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancelCause(context.Background())
 		q.current = &next
 		q.cancelCurrent = cancel
 		q.cancelRequested = false
@@ -349,7 +354,7 @@ func (q *Queue) run() {
 			q.publish(e)
 		}
 		err := runJob(ctx, q.log, next.job, emit)
-		cancel()
+		cancel(nil)
 
 		q.mu.Lock()
 		state := store.Done
@@ -362,6 +367,10 @@ func (q *Queue) run() {
 		// did, not to that timing.
 		case q.cancelRequested && errors.Is(err, context.Canceled):
 			state = store.Cancelled
+		// Tied to the job's own error as the cancel is: a stop that lands
+		// as the job ends on its own leaves it done or failed.
+		case errors.Is(context.Cause(ctx), errStopped) && (errors.Is(err, context.Canceled) || errors.Is(err, errStopped)):
+			state = store.Interrupted
 		case err != nil:
 			state = store.Failed
 		}
