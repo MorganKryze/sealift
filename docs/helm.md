@@ -1,6 +1,6 @@
 # Helm chart
 
-This page covers the chart that installs `sealift import-server`, the import service of the air-gapped side, on Kubernetes: its values, its install notes, how it is published and how Argo CD reads it. The collection role has no chart: it runs from the Compose file of [the runbook](runbook.md#the-connected-side). To install step by step, follow the runbook.
+This page covers the chart `sealift-import`, which installs `sealift import-server`, the import service of the air-gapped side, on Kubernetes: its values, its install notes, how it is published and how Argo CD reads it. The collection role has no chart: it runs from the Compose file of [the runbook](runbook.md#the-connected-side). To install step by step, follow the runbook.
 
 The chart runs one container, sealift's, and ships no gateway: no nginx, no oauth2-proxy, no cookie secret and no client secret. Users sign in through the cluster's ingress-nginx and an oauth2-proxy that your team runs, or, with `ingress.auth.enabled: false`, through a proxy in front of the cluster.
 
@@ -17,7 +17,7 @@ The chart runs one container, sealift's, and ships no gateway: no nginx, no oaut
 
 The pod runs as a non-root user, with a read-only root filesystem, every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. A namespace that enforces the Kubernetes `restricted` standard admits it. The chart needs Kubernetes 1.25 or later.
 
-The chart's version and `appVersion` both equal the release: version X.Y.Z runs the importer `ghcr.io/morgankryze/sealift-import:X.Y.Z`. Through 0.9.0, the chart ran `ghcr.io/morgankryze/sealift`, which now refuses the import roles.
+The chart's version and `appVersion` both equal the release: version X.Y.Z runs the importer `ghcr.io/morgankryze/sealift-import:X.Y.Z`. Through 0.9.0, the chart ran `ghcr.io/morgankryze/sealift`, which now refuses the import roles. Up to 0.12.0, the chart was named `sealift`: [the runbook](runbook.md#from-the-sealift-chart) moves an install to the new name and keeps its claim.
 
 ## Values
 
@@ -25,6 +25,7 @@ An empty value marked required is a drop-in. The chart refuses to render until i
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `nameOverride` | empty | Replaces the chart's name `sealift-import` in every object name and in `app.kubernetes.io/name`. A release upgraded from the `sealift` chart sets `sealift`, which renders the names, selectors and claim that chart rendered. A value that is not a DNS label fails the render |
 | `image.repository` | `ghcr.io/morgankryze/sealift-import` | The importer. Set it to the copy in Harbor |
 | `image.tag` | empty | Empty means the chart's `appVersion` |
 | `image.digest` | empty | When set, the pod pulls this digest |
@@ -72,11 +73,13 @@ An empty value marked required is a drop-in. The chart refuses to render until i
 | `nodeSelector` | `kubernetes.io/arch: amd64` | The copy kept in Harbor holds `linux/amd64` only |
 | `tolerations`, `affinity`, `podAnnotations` | empty | |
 
-`charts/sealift/values-example.yaml` lists the drop-ins with placeholders. As shipped it fails to render and names its first unfilled key. It renders once every placeholder is replaced.
+`charts/sealift-import/values-example.yaml` lists the drop-ins with placeholders. As shipped it fails to render and names its first unfilled key. It renders once every placeholder is replaced.
 
 ## Storage
 
 Persistence is on by default. The chart creates a claim with `helm.sh/resource-policy: keep` and the Argo CD sync options `Prune=false,Delete=false`, so `helm uninstall`, and a prune or delete by Argo CD, leave the claim and its records in place. A claim left behind after a planned removal is deleted by hand, after a backup of its records: [the runbook](runbook.md#backup-and-restore) shows how, and how to restore. Take one before each upgrade as well. The service writes to it as group 2000.
+
+The claim's name derives from the release's name and the chart's name. An upgrade from the `sealift` chart keeps the claim only when the Application keeps its name `sealift` and the values set `nameOverride: sealift`. Without them, the release renders a new empty claim beside the kept one, as [the runbook](runbook.md#from-the-sealift-chart) shows with the recovery.
 
 With `persistence.enabled: false`, `/data` is an `emptyDir`. Import records, and an import that is running, are lost when the pod is replaced. The install notes say so.
 
@@ -124,7 +127,7 @@ Both files have placeholders for Harbor, the values repository and the namespace
 
 ## Release
 
-A pushed tag `vX.Y.Z` builds both images and, once both are published, packages the chart with version and `appVersion` `X.Y.Z` and pushes it to `oci://ghcr.io/morgankryze/charts/sealift`. A failed push fails the job and names the cause. To recover, rerun the job, or run `helm package charts/sealift --version X.Y.Z --app-version X.Y.Z` from the tag and carry the tgz. GHCR can make the package private on its first push: check that it is public before an anonymous `helm pull` or Argo CD reads it.
+A pushed tag `vX.Y.Z` builds both images and, once both are published, packages the chart with version and `appVersion` `X.Y.Z` and pushes it to `oci://ghcr.io/morgankryze/charts/sealift-import`. A failed push fails the job and names the cause. To recover, rerun the job, or run `helm package charts/sealift-import --version X.Y.Z --app-version X.Y.Z` from the tag and carry the tgz. The first release under the name `sealift-import` creates a new package, and GHCR can make it private: check that it is public before an anonymous `helm pull` or Argo CD reads it.
 
 ## Checks
 

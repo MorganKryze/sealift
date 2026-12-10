@@ -237,7 +237,7 @@ func rollbackList(t *testing.T, file string) (string, error) {
 	return out.String(), err
 }
 
-// The wanted outputs are what charts/sealift/files/published.mjs of sealift
+// The wanted outputs are what the chart's files/published.mjs of sealift
 // 0.9.0 printed for the same records, byte for byte.
 
 func TestRollbackListReadsStoredRecords(t *testing.T) {

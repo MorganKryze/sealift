@@ -21,7 +21,7 @@ Package Pusher takes the first object under `packages/npm/` or `packages/pip/` i
 
 ## The drop-in values
 
-Each value below is found once and used in every place the table names. The chart refuses to render while a `<name>` is left in any string value, and the error names the key. `charts/sealift/values-example.yaml` holds the ones that have no default. A name that only appears in a command, such as `<other-namespace>`, is not checked: read your commands before you run them.
+Each value below is found once and used in every place the table names. The chart refuses to render while a `<name>` is left in any string value, and the error names the key. `charts/sealift-import/values-example.yaml` holds the ones that have no default. A name that only appears in a command, such as `<other-namespace>`, is not checked: read your commands before you run them.
 
 | Name | Provided by | Goes to | Secret |
 | --- | --- | --- | --- |
@@ -135,20 +135,20 @@ Everything before the key happens on the connected side. Nothing here was run en
    <!-- illustrative -->
    ```sh
    docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.12.0 -o sealift-import-0.12.0.image.tar
-   helm pull oci://ghcr.io/morgankryze/charts/sealift --version 0.12.0
+   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.12.0
    tar -xOf sealift-import-0.12.0.image.tar index.json
-   shasum -a 256 sealift-0.12.0.tgz sealift-import-0.12.0.image.tar
+   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar
    ```
 
    `index.json` must name the amd64 digest of step 1 and no other platform. A second entry without a platform is that image's build attestation. A save without `--platform` writes every platform present, about twice the size. `--platform` needs Docker 28 or later.
 
-   The first push of a new package to GHCR can leave it private. The first push to `main` that carries the importer creates the package `ghcr.io/morgankryze/sealift-import`. The maintainer makes it public on GitHub right after that push, before any tag: the tag run checks the version with a pull that has no login, so a private package fails that check and the chart does not publish. The first `helm push` of a release creates the package `ghcr.io/morgankryze/charts/sealift`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
+   The first push of a new package to GHCR can leave it private. The first push to `main` that carries the importer creates the package `ghcr.io/morgankryze/sealift-import`. The maintainer makes it public on GitHub right after that push, before any tag: the tag run checks the version with a pull that has no login, so a private package fails that check and the chart does not publish. The first release that publishes the chart `sealift-import` creates the package `ghcr.io/morgankryze/charts/sealift-import`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
 3. Carry the two files through the key and send the recorded values by [another channel](#values-that-cross-by-another-channel). No other image crosses: oauth2-proxy and ingress-nginx are your team's.
 4. On the air-gapped side, check before you push anything. Both sha256 lines must match the values you received by the other channel:
 
    <!-- illustrative -->
    ```sh
-   shasum -a 256 sealift-0.12.0.tgz sealift-import-0.12.0.image.tar
+   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar
    docker load -i sealift-import-0.12.0.image.tar
    docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:0.12.0
    ```
@@ -162,7 +162,7 @@ Everything before the key happens on the connected side. Nothing here was run en
    docker tag ghcr.io/morgankryze/sealift-import:0.12.0 <harbor-host>/<harbor-project>/sealift-import:0.12.0
    docker push <harbor-host>/<harbor-project>/sealift-import:0.12.0
    helm registry login <harbor-host>
-   helm push sealift-0.12.0.tgz oci://<harbor-host>/<harbor-project>/charts
+   helm push sealift-import-0.12.0.tgz oci://<harbor-host>/<harbor-project>/charts
    ```
 
    Use the robot account that pushes. When Harbor's certificate comes from an internal authority, give `helm` its file with `--ca-file`, and install the authority for Docker as Docker's documentation says.
@@ -231,7 +231,7 @@ A controller that serves a default certificate for `<import-host>` is the altern
 
 ## The values in Git
 
-Create `<values-path>/values.yaml` in `<values-repo-url>`. It starts from `charts/sealift/values-example.yaml`, which is also inside the chart:
+Create `<values-path>/values.yaml` in `<values-repo-url>`. It starts from `charts/sealift-import/values-example.yaml`, which is also inside the chart:
 
 <!-- illustrative -->
 ```yaml
@@ -475,15 +475,15 @@ The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with b
 
 <!-- illustrative -->
 ```sh
-helm template sealift sealift-0.12.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
-helm template sealift sealift-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
-helm template sealift sealift-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
 kubectl -n <namespace> get pods
-kubectl -n <namespace> get ingress sealift -o yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+kubectl -n <namespace> get ingress sealift-import -o yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
 curl --cacert ca.pem -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<import-host>/
-kubectl -n <namespace> port-forward svc/sealift 18080:8080
+kubectl -n <namespace> port-forward svc/sealift-import 18080:8080
 curl -s -w '\n%{http_code}\n' http://127.0.0.1:18080/api/me
-kubectl -n <namespace> logs deploy/sealift
+kubectl -n <namespace> logs deploy/sealift-import
 ```
 
 The render commands run where the chart and the values are, the port-forward in a second terminal while `curl` runs. The NetworkPolicy admits only the ingress controller's namespace, and the importer holds no `curl`, so the check past the proxy goes through `kubectl port-forward` from your machine.
@@ -495,6 +495,8 @@ Edit the two files of `deploy/argocd/` in the Git repository of your team, repla
 - `repository.yaml` registers Harbor's chart path. Its `url` has no `oci://` prefix and the file holds no credential. Apply it, then add the pull robot's `username` and `password` to the Secret in the cluster with `kubectl -n argocd edit secret sealift-charts`, never to the file.
 - `application.yaml` reads the chart from Harbor at the release in `targetRevision`, reads the values from `<values-repo-url>` as `$values`, creates the namespace, and syncs by hand.
 
+The Application is named `sealift-import`, and Argo CD names the Helm release after it, so the commands of this page name the Deployment, the Service and the Ingress `sealift-import`. A release upgraded from the `sealift` chart keeps the name `sealift`, as [the upgrade](#from-the-sealift-chart) explains: in its commands, write `sealift` where this page writes `sealift-import`.
+
 <!-- illustrative -->
 ```sh
 kubectl apply -f deploy/argocd/repository.yaml
@@ -505,12 +507,12 @@ The chart marks the claim it creates so that `helm uninstall` and an Argo CD pru
 
 ## The sync
 
-In Argo CD, open the Application `sealift`, review the diff, and sync. Read the diff of `publicKey`, `ca`, `keycloak.*`, `token.header`, `nexus.url` and `minio.url` line by line, as [the drop-in values](#the-drop-in-values) say. A render error names the value's key, since the chart fails before anything reaches the cluster. Then watch the pod:
+In Argo CD, open the Application `sealift-import`, review the diff, and sync. Read the diff of `publicKey`, `ca`, `keycloak.*`, `token.header`, `nexus.url` and `minio.url` line by line, as [the drop-in values](#the-drop-in-values) say. A render error names the value's key, since the chart fails before anything reaches the cluster. Then watch the pod:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <namespace> get pods -w
-kubectl -n <namespace> logs deploy/sealift
+kubectl -n <namespace> logs deploy/sealift-import
 ```
 
 Argo CD renders the chart with `helm template` and shows no install notes. This page holds what the notes would print: the log command, the Secret, the key check and the network policy check.
@@ -537,8 +539,8 @@ Run the steps in order. A step is done when its expected result shows. The list 
 | 7. The trusted key | The `Public key sha256` under Trusted key on the Instance page equals the fingerprint that step 3 of [the connected side](#the-connected-side) wrote down, as you received it by [another channel](#values-that-cross-by-another-channel) | A different value | The key in the values is from another volume. Download it again from the volume that exports |
 | 8. The network policy | First run the command under this table with `-n <ingress-namespace>`: it must print `resolved` and an address, then `reached`, which proves the name, the address and the port. Then run it from a pod in another namespace: the pod starts, prints `resolved` and an address, then `blocked: timeout`. Only `blocked: timeout` on the connect line proves the policy, and a timeout without the first run proves nothing (a wrong port also times out) | `reached` on the connect line | The network plugin ignores the NetworkPolicy. Ask the administrators to enable enforcement before anyone relies on the policy |
 | | | `not resolved: timeout`, and no connect line | The other namespace blocks DNS, so the check proved nothing. Take a namespace that allows egress and DNS |
-| | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
-| | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
+| | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift-import.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
+| | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift-import`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
 | | | The pod never starts (`ErrImagePull`, `Pending`), or kubectl ends with `timed out waiting for the condition`, and no line is printed | The check proved nothing. Fix the pull (see below) and run it again |
 | 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers`. With a proxy outside the cluster, run checks 8 and 9 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 10. An import | In **Archives**, start the archive from [the connected side](#the-connected-side) with its sha256 in `Expected sha256 (optional)`, an npm archive and a Python one. Each import ends `Complete` | `Refused` with the signature check named | The trusted key differs from the exporting key. Redo step 7 |
@@ -551,13 +553,13 @@ Run the steps in order. A step is done when its expected result shows. The list 
 
 ### Step 8, the network policy check
 
-Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the importer that Harbor already serves, with its `bash` and `getent`, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`, and it must allow egress and DNS: a policy there that drops the probe's own traffic also ends in a timeout, and proves nothing. The service is named `sealift` after the Application:
+Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the importer that Harbor already serves, with its `bash` and `getent`, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`, and it must allow egress and DNS: a policy there that drops the probe's own traffic also ends in a timeout, and proves nothing. The service is named `sealift-import` after the Application:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <other-namespace> run reach-check --rm -i --restart=Never \
   --image=<harbor-host>/<harbor-project>/sealift-import:0.12.0 \
-  --command -- bash -c 'addr=$(timeout 5 getent hosts sealift.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
+  --command -- bash -c 'addr=$(timeout 5 getent hosts sealift-import.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
 ```
 
 The pod prints a resolve line, then a connect line when the name resolves. The resolve line has its own timeout, so a blocked DNS never reads as a dropped connection. The expected result is `resolved` and an address, then `blocked: timeout`: the packet was dropped, so the policy is enforced. `reached` means the policy is not enforced. `not resolved: timeout`, `not resolved: unknown name` and `blocked: Connection refused` are not a pass: the table says what each means. In the lab, at commit 56d33ff, the importer printed each of the five lines in the case the table gives it.
@@ -592,7 +594,7 @@ Each prints a JSON body with `"user"` and then `200`. Both must name you. If the
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- grep -rlE '"status": "(queued|running)"' /data/imports
+kubectl -n <namespace> exec deploy/sealift-import -- grep -rlE '"status": "(queued|running)"' /data/imports
 ```
 
 The check passes when the command prints no path and kubectl ends with `command terminated with exit code 1`, which is grep's answer for no match. Each printed path is an import with a queued or running attempt: wait, and run the command again. An `exit code 2`, a `No such file or directory` line or any kubectl error means the check did not run, and proves nothing.
@@ -609,12 +611,45 @@ Nothing else changes on the import side: the records, the Secret and the other v
 
 1. Take [the backup](#backup-and-restore) of the import's records, and of the collection's volume when the connected side changes.
 2. Carry the new importer and chart through [Harbor](#from-ghcr-through-the-key-into-harbor).
-3. Bump `targetRevision` in `application.yaml` to the new release, and `image.tag` if you pin it.
+3. Bump `targetRevision` in `application.yaml` to the new release, and `image.tag` if you pin it. From 0.12.0, follow [the move to the new chart name](#from-the-sealift-chart) instead.
 4. Run [the check](#checking-that-no-import-runs) until it passes.
 5. For the first release that imports Python packages: have the MinIO policy extended to `packages/pip/`, as [the request](admin-request.md#minio) gives it, or **Archives** shows `MinIO could not list packages/pip/: ` with MinIO's reason on every refresh. Set `nexus.pipRepository`, and `nexus.pipUser` with its Secret key when the role is on a second user, or a Python archive is refused with `the settings name no pip repository: set nexus.pip.repository`.
 6. Sync. An import that is running at the sync ends `interrupted`, and a retry continues it.
 
 The connected side changes `SEALIFT_IMAGE` in `.env`, then `docker compose pull && docker compose up -d`. Sessions, archives, settings and the key carry over. From 0.7.0, copy the release's `compose.yaml` first, for its longer healthcheck start, as [Deployment](deployment.md#from-070) describes with the rollback.
+
+### From the sealift chart
+
+Up to 0.12.0, the chart was named `sealift`. From the next release it is named `sealift-import`, as the image it runs, and every name it renders derives from the chart's name. A release that changes only its chart renders a new Deployment, Service and Ingress beside the old ones, so two Ingresses claim one host. It also renders a new empty claim beside the one that holds the import records. Helm and Argo CD keep that old claim, so no record is lost, but the service no longer reads it. The line `nameOverride: sealift` makes the new chart render the names, the selectors and the claim that the `sealift` chart rendered.
+
+Keep the Application's name `sealift`. Argo CD names the release after the Application, and the release's name and `nameOverride` together give every object its name. Never replace the old Application with the example of `deploy/argocd/`, which is named `sealift-import`: `helm template sealift-import sealift-import-0.12.0.tgz --set nameOverride=sealift` renders the claim `sealift-import`, a new empty claim.
+
+1. Take [the backup](#backup-and-restore) and run [the check](#checking-that-no-import-runs), as steps 1 and 4 above say.
+2. Carry the new chart through [Harbor](#from-ghcr-through-the-key-into-harbor). It lands beside the old one, under the name `sealift-import`.
+3. Add this line to `<values-path>/values.yaml`, and commit it before you change the Application:
+
+   <!-- illustrative -->
+   ```yaml
+   nameOverride: sealift
+   ```
+
+4. In the Application `sealift`, change the source's `chart: sealift` to `chart: sealift-import`, and `targetRevision` to the new release. Keep its name and every other field.
+5. In Argo CD, read the diff before you sync. It must change existing objects only, such as their `helm.sh/chart` label and the image tag. When it shows an object to create or to delete, stop: the render did not read the override. Check that the values file Argo CD reads holds the line, refresh, and read the diff again.
+6. Sync. **Imports** lists the same imports as before the upgrade.
+
+When a sync ran without the line, the release holds objects whose names start with `sealift-sealift-import`, a claim among them. Check that the new claim holds no import:
+
+<!-- illustrative -->
+```sh
+kubectl -n <namespace> exec deploy/sealift-sealift-import -- ls -A /data/imports
+```
+
+An empty answer means it holds none. A listed folder is an import that ran after the sync and lives only on that claim: back it up with the commands of [the backup](#backup-and-restore), run on `deploy/sealift-sealift-import`, and keep the claim. Then add the line as in step 3, resync, and let Argo CD delete the objects whose names start with `sealift-sealift-import`. The chart keeps every claim it creates, so the new claim stays. Delete it by hand only when the check printed nothing:
+
+<!-- illustrative -->
+```sh
+kubectl -n <namespace> delete pvc sealift-sealift-import
+```
 
 ## Backup and restore
 
@@ -624,8 +659,8 @@ The import's records, under `/data/imports`. Count the records, write the backup
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- sh -c 'find /data/imports -name import.json | wc -l'
-kubectl -n <namespace> exec deploy/sealift -- tar czf - -C /data imports > imports-backup.tgz && echo "backup written"
+kubectl -n <namespace> exec deploy/sealift-import -- sh -c 'find /data/imports -name import.json | wc -l'
+kubectl -n <namespace> exec deploy/sealift-import -- tar czf - -C /data imports > imports-backup.tgz && echo "backup written"
 tar tzf imports-backup.tgz > /dev/null && echo "backup readable"
 ```
 
@@ -635,17 +670,17 @@ To restore, use a pod whose `/data/imports` is empty. Restoring over records ove
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- ls -A /data/imports
+kubectl -n <namespace> exec deploy/sealift-import -- ls -A /data/imports
 ```
 
 The command must print nothing. A `No such file or directory` line means the claim is new and empty: that is fine as well. When it lists anything, stop: the pod holds records, and the restore would replace them. Then extract the backup, restart the pod, and count the records again:
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec -i deploy/sealift -- tar xzf - -C /data < imports-backup.tgz
-kubectl -n <namespace> rollout restart deploy/sealift
-kubectl -n <namespace> rollout status deploy/sealift
-kubectl -n <namespace> exec deploy/sealift -- sh -c 'find /data/imports -name import.json | wc -l'
+kubectl -n <namespace> exec -i deploy/sealift-import -- tar xzf - -C /data < imports-backup.tgz
+kubectl -n <namespace> rollout restart deploy/sealift-import
+kubectl -n <namespace> rollout status deploy/sealift-import
+kubectl -n <namespace> exec deploy/sealift-import -- sh -c 'find /data/imports -name import.json | wc -l'
 ```
 
 The restart makes the service read the restored records, and the count must equal the one taken before the backup. The pod runs as user 10000, which owns what it extracts, so no `chown` is needed. The claim itself survives `helm uninstall` and an Argo CD prune.
@@ -668,7 +703,7 @@ tar tzf sealift-data.tar.gz | grep private/signing-key.pem
 
 | Side | Command |
 | --- | --- |
-| Import service | `kubectl -n <namespace> logs deploy/sealift` |
+| Import service | `kubectl -n <namespace> logs deploy/sealift-import` |
 | Collection | `docker compose logs -f sealift` |
 
 ## Worst cases on the shared repository
@@ -720,8 +755,8 @@ The records sit under `/data/imports/<user>/<id>/import.json`. `sealift rollback
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- ls /data/imports/<user>
-kubectl -n <namespace> exec deploy/sealift -- sealift rollback-list /data/imports/<user>/<id>/import.json
+kubectl -n <namespace> exec deploy/sealift-import -- ls /data/imports/<user>
+kubectl -n <namespace> exec deploy/sealift-import -- sealift rollback-list /data/imports/<user>/<id>/import.json
 ```
 
 The output has three parts:
@@ -743,7 +778,7 @@ Steps for the administrator:
 
    <!-- illustrative -->
    ```sh
-   kubectl -n <namespace> exec deploy/sealift -- grep -rl '"name": "<name>"' /data/imports
+   kubectl -n <namespace> exec deploy/sealift-import -- grep -rl '"name": "<name>"' /data/imports
    ```
 
    Each path is an import that carries that package, possibly at that version, this import included. Any of them that did not end `Complete` publishes the version again on its next retry, or on a new start of its archive, because an upload sends every version Nexus lacks. So, for a version you remove because it is bad: before you delete it, have each such archive removed from its user's MinIO folder, or tell its users not to retry or start it again. An import that ended `Complete` has no archive left to publish from; its users need a fresh export, imported again, if they still need a good version.

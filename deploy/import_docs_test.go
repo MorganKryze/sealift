@@ -15,10 +15,13 @@ var (
 	exporterRepo  = regexp.MustCompile("image\\.repository.*`ghcr\\.io/morgankryze/sealift`")
 	runsNode      = regexp.MustCompile(`\bnode\s+(-|\S+\.m?js)`)
 	publishedName = regexp.MustCompile(`published\.mjs`)
+	oldChartPath  = regexp.MustCompile(`charts/sealift([^-\w]|$)`)
+	oldChartTgz   = regexp.MustCompile(`\bsealift-([0-9]|X\.|<|\$\{)\S*\.tgz`)
 )
 
 // importDocProblems lists the lines of an import doc that send the import
-// role to the exporter image, run Node, or name the removed script. In
+// role to the exporter image, run Node, name the removed script, or name the
+// chart by its old name, its old path or its old address. In
 // deployment.md only the import service's section is held to the image rule,
 // because the rest of that page deploys the exporter.
 func importDocProblems(name, text string) []string {
@@ -37,6 +40,9 @@ func importDocProblems(name, text string) []string {
 		}
 		if publishedName.MatchString(line) {
 			at("published.mjs is gone; sealift rollback-list replaces it")
+		}
+		if oldChartPath.MatchString(line) || oldChartTgz.MatchString(line) {
+			at("the chart is sealift-import, at charts/sealift-import")
 		}
 	}
 	return problems
@@ -71,6 +77,27 @@ func TestImportDocProblemsCatchTheOldLines(t *testing.T) {
 	} {
 		if len(importDocProblems("runbook.md", line)) == 0 {
 			t.Errorf("missed %q", line)
+		}
+	}
+	for _, line := range []string{
+		"   helm pull oci://ghcr.io/morgankryze/charts/sealift --version 0.12.0",
+		"   shasum -a 256 sealift-0.12.0.tgz sealift-import-0.12.0.image.tar",
+		"   helm push sealift-0.12.0.tgz oci://<harbor-host>/<harbor-project>/charts",
+		"run `helm package charts/sealift --version X.Y.Z --app-version X.Y.Z` from the tag",
+		"helm template sealift sealift-X.Y.Z.tgz -f values.yaml",
+		"`charts/sealift/values-example.yaml` lists the drop-ins with placeholders.",
+	} {
+		if len(importDocProblems("helm.md", line)) == 0 {
+			t.Errorf("missed the old chart in %q", line)
+		}
+	}
+	for _, line := range []string{
+		"   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.12.0",
+		"   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar",
+		"`charts/sealift-import/values-example.yaml` lists the drop-ins with placeholders.",
+	} {
+		if p := importDocProblems("helm.md", line); len(p) != 0 {
+			t.Errorf("the new chart flagged: %v", p)
 		}
 	}
 	if p := importDocProblems("deployment.md", "## Compose\n    image: ghcr.io/morgankryze/sealift:0.9.0"); len(p) != 0 {
@@ -383,4 +410,57 @@ func TestSecurityNamesTheSignInSwitch(t *testing.T) {
 	holds(t, "the limits", section(t, sec, "## What it does not"),
 		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`",
 		"every host under the cookie domain", "replay it to the import")
+}
+
+// TestDocsRunNoHelmCommandOnTheOldChart reads the three import docs for a
+// helm pull, push or package on the old chart, which stays at 0.12.0.
+func TestDocsRunNoHelmCommandOnTheOldChart(t *testing.T) {
+	helmCommand := regexp.MustCompile(`helm (pull|push|package)\b`)
+	for _, name := range []string{"runbook.md", "helm.md", "deployment.md"} {
+		for i, line := range strings.Split(readDoc(t, "docs", name), "\n") {
+			if helmCommand.MatchString(line) && (oldChartPath.MatchString(line) || oldChartTgz.MatchString(line)) {
+				t.Errorf("%s:%d runs helm on the old chart: %s", name, i+1, line)
+			}
+		}
+	}
+}
+
+func TestRunbookNamesTheReleaseSealiftImport(t *testing.T) {
+	oldObject := regexp.MustCompile(`(deploy/sealift|svc/sealift|endpoints sealift|ingress sealift)([^-\w]|$)|\bsealift\.<namespace>\.svc`)
+	runbook := readDoc(t, "docs", "runbook.md")
+	for i, line := range strings.Split(runbook, "\n") {
+		if m := oldObject.FindString(line); m != "" {
+			t.Errorf("runbook.md:%d names %q, where a new install names sealift-import", i+1, m)
+		}
+	}
+	// A release upgraded from the sealift chart keeps its old names.
+	holds(t, "the runbook", runbook, "keeps the name `sealift`")
+}
+
+func TestUpgradeFromTheSealiftChartSetsTheOverrideFirst(t *testing.T) {
+	sec := section(t, section(t, readDoc(t, "docs", "runbook.md"), "## Upgrades"), "### From the sealift chart")
+	override, chart := strings.Index(sec, "nameOverride: sealift"), strings.Index(sec, "chart: sealift-import")
+	if override < 0 || chart < 0 || override > chart {
+		t.Errorf("the upgrade sets nameOverride: sealift at %d and chart: sealift-import at %d, want the override first", override, chart)
+	}
+	holds(t, "the upgrade from the sealift chart", sec,
+		"to create or to delete", "targetRevision",
+		// The Application's name is the release's name, so replacing it by
+		// the example named sealift-import renders a new empty claim.
+		"Keep the Application's name `sealift`", "a new empty claim",
+		// The recovery when the override was missed.
+		"resync", "by hand", "holds no import")
+}
+
+func TestChangelogMarksTheRenameBreaking(t *testing.T) {
+	unreleased := section(t, readDoc(t, "CHANGELOG.md"), "## [Unreleased]")
+	holds(t, "the Unreleased Changed section", section(t, unreleased, "### Changed"),
+		"oci://ghcr.io/morgankryze/charts/sealift-import", "nameOverride: sealift", "breaking",
+		"`chart:`", "`targetRevision`", "keeps its name `sealift`", "empty claim")
+	// Only an unquoted no, off or n reads as false besides false itself.
+	holds(t, "the Unreleased Added section", section(t, unreleased, "### Added"),
+		"A null `enabled` reads as true", "`no`, `off` or `n`")
+	if oldChartPath.MatchString(unreleased) {
+		t.Error("the Unreleased section names the old chart path or address")
+	}
 }

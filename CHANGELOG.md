@@ -8,7 +8,11 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `ingress.auth.enabled` in the import chart, true by default, for a proxy outside the cluster that signs users in. Set to the boolean false, it renders the Ingress with no sign-in annotation and refuses a value left in `ingress.auth.url` or `ingress.auth.signin`; any value other than true or false fails the render. The install notes then say what the proxy in front must do: sign users in, set the header `token.header` names on every request in place of the client's value, and pass the renewed session cookie to the browser, with a 16k buffer for the sign-in answer. The service still checks every token against the realm's keys. With sign-in on, the chart now refuses a sign-in address that does not start with `http://` or `https://`.
+- `ingress.auth.enabled` in the import chart, true by default, for a proxy outside the cluster that signs users in. Set to the boolean false, it renders the Ingress with no sign-in annotation and refuses a value left in `ingress.auth.url` or `ingress.auth.signin`. A null `enabled` reads as true, an unquoted `no`, `off` or `n` reads as false, and any other value, a quoted `"false"` included, fails the render. The install notes then say what the proxy in front must do: sign users in, set the header `token.header` names on every request in place of the client's value, and pass the renewed session cookie to the browser, with a 16k buffer for the sign-in answer. The service still checks every token against the realm's keys. With sign-in on, the chart now refuses a sign-in address that does not start with `http://` or `https://`.
+
+### Changed
+
+- The import chart is named `sealift-import`, as the image it runs, and publishes to `oci://ghcr.io/morgankryze/charts/sealift-import`. This is a breaking change for chart installs: the values add `nameOverride: sealift` first, then the Argo CD Application changes its `chart:` to `sealift-import` and its `targetRevision`, and keeps its name `sealift`. That line keeps the release's names, selectors and claim. Without it, or with the old Application replaced by the new example named `sealift-import`, the release gets new names and an empty claim beside the kept one, which holds the import records. [The runbook](docs/runbook.md#from-the-sealift-chart) gives the steps.
 
 ## [0.12.0] - 2026-12-08
 
