@@ -27,6 +27,9 @@ type ExportInfo struct {
 	State      State
 	CreatedAt  time.Time
 	Files      []string
+	// ArchiveSize is the archive's bytes as manifest.json records them, 0
+	// when it records none.
+	ArchiveSize int64
 	// Failure names the first step status.json recorded as failed, and
 	// why, for a failed export. Nil for a done or cancelled one.
 	Failure *StepFailure
@@ -112,12 +115,15 @@ func (s *Store) WriteRequirementsInfo(dir string, info RequirementsInfo) error {
 }
 
 // exportManifest is the subset of manifest.json this package reads back.
-// internal/report owns the full shape; reading only these two fields here
+// internal/report owns the full shape; reading only these fields here
 // avoids a store -> report -> store import cycle (report.Manifest embeds
 // store.Target).
 type exportManifest struct {
 	AnalysisID string    `json:"analysisId"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// Raw, so an archive entry of another shape leaves the export listed
+	// with no size instead of failing the whole read.
+	Archive json.RawMessage `json:"archive"`
 }
 
 // exportStatus is the subset of a failed or cancelled export's status.json
@@ -253,6 +259,12 @@ func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 		info.AnalysisID = manifest.AnalysisID
 		if !manifest.CreatedAt.IsZero() {
 			info.CreatedAt = manifest.CreatedAt
+		}
+		var archive struct {
+			Size int64 `json:"size"`
+		}
+		if json.Unmarshal(manifest.Archive, &archive) == nil && archive.Size > 0 {
+			info.ArchiveSize = archive.Size
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return info, fmt.Errorf("store: read manifest.json for %s: %w", id, err)

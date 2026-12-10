@@ -78,6 +78,37 @@ func TestExportInfoListsFilesAndAnalysisID(t *testing.T) {
 	}
 }
 
+func TestExportInfoReadsTheArchiveSizeFromTheManifest(t *testing.T) {
+	s := openTestStore(t)
+	writeExportDir(t, s, "20260917T101502Z", map[string]string{
+		"manifest.json": `{"analysisId":"a1","archive":{"sha256":"` + strings.Repeat("0", 64) + `","size":101187584}}`,
+	})
+	writeExportDir(t, s, "20260918T101502Z", map[string]string{"manifest.json": `{"analysisId":"a2"}`})
+	writeExportDir(t, s, "20260919T101502Z", map[string]string{"manifest.json": `{"analysisId":"a3","archive":{"size":"96 MB"}}`})
+
+	got, err := s.ExportInfo("proj-1", "20260917T101502Z")
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if got.ArchiveSize != 101187584 {
+		t.Errorf("ArchiveSize = %d, want the manifest's 101187584", got.ArchiveSize)
+	}
+	older, err := s.ExportInfo("proj-1", "20260918T101502Z")
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if older.ArchiveSize != 0 {
+		t.Errorf("ArchiveSize = %d, want 0 for a manifest that records no size", older.ArchiveSize)
+	}
+	odd, err := s.ExportInfo("proj-1", "20260919T101502Z")
+	if err != nil {
+		t.Fatalf("ExportInfo with a size that is not a number: %v", err)
+	}
+	if odd.AnalysisID != "a3" || odd.ArchiveSize != 0 {
+		t.Errorf("ExportInfo = %+v, want analysis a3 with no size", odd)
+	}
+}
+
 // TestExportInfoReadsFailedStatus proves the fix for finding 2: a failed
 // or cancelled export keeps its directory, and ExportInfo reads its state,
 // analysis id and cause from status.json instead of assuming Done the way
