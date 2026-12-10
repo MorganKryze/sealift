@@ -4,7 +4,7 @@ import { ArrowLeft, Check, LoaderCircle, RotateCcw } from "lucide-react"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { cancelExport, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
+import { cancelExport, checkReview, queueExport, type Analysis, type Export, type Project } from "@/api/projects"
 import { EraseProject, useInstance } from "@/components/ephemeral"
 import { FailureBlock } from "@/components/failure-block"
 import { CancelRow, JobProgress, type CancelWords } from "@/components/job-progress"
@@ -18,10 +18,10 @@ import { Button } from "@/components/ui/button"
 import { useJobEvents } from "@/hooks/use-job-events"
 import { useMovedPins } from "@/hooks/use-moved-pins"
 import { useReasons, useSelection } from "@/hooks/use-selection"
+import { reasonsFor } from "@/lib/addReview"
 import { timeLeft } from "@/lib/analysisEvents"
 import { crossingName, readSeal } from "@/lib/crossings"
 import { exportSelection } from "@/lib/exportSelection"
-import { pipNeededReasons, pipReasonsToSend } from "@/lib/pipReview"
 import { reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
 import { sessionSteps } from "@/lib/sessionSteps"
 
@@ -150,10 +150,12 @@ function SealProgress({ project, analysis, exportRecord, onChanged, onNavigateSt
   }, [cancelled, onNavigateStep])
 
   const retry = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (pip) {
-        const needed = analysis.pipResult ? pipNeededReasons(analysis.pipResult) : []
-        return queueExport(project.id, analysis.id, { selection: exportRecord.selection ?? {}, includeProject: false, reasons: pipReasonsToSend(needed, reasons.reasons) })
+        // A pip selection ships a set of its own, whose reasons only the server's check of it names.
+        const toExport = exportRecord.selection ?? {}
+        const { needs } = await checkReview(project.id, analysis.id, { selection: toExport, includeProject: false, reasons: [] })
+        return queueExport(project.id, analysis.id, { selection: toExport, includeProject: false, reasons: reasonsFor(needs, reasons.reasons) })
       }
       const toExport = exportRecord.selection ?? exportSelection(analysis.result?.dependencies ?? [], selection.selection)
       const needed = analysis.result ? requiredReasons(analysis.result, toExport) : []

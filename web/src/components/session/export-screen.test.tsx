@@ -4,7 +4,7 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiFetch, ProblemError } from "@/api/client"
-import { cancelExport, checkReview, getAnalysisLog, getSelection, queueExport, resolveSelection, type Analysis, type Export, type Project } from "@/api/projects"
+import { cancelExport, checkReview, getAnalysisLog, getSelection, queueExport, resolveSelection, type Analysis, type Export, type Project, type ReasonNeed } from "@/api/projects"
 import { getInstance, getSigningKey, type Instance } from "@/api/settings"
 import type { StepId } from "@/components/step-bar"
 import { ExportScreen } from "@/components/session/export-screen"
@@ -89,6 +89,7 @@ beforeEach(() => {
   vi.mocked(useJobEvents).mockReset().mockReturnValue(initialAnalysisEventsState)
   vi.mocked(queueExport).mockReset()
   vi.mocked(cancelExport).mockReset()
+  vi.mocked(checkReview).mockReset().mockResolvedValue({ ready: true, needs: [], refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] } })
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
   document.addEventListener("click", stopNavigation, true)
   sessionStorage.clear()
@@ -471,16 +472,37 @@ describe("a pip crossing", () => {
     expect(screen.getByText(/of/, { selector: "p" })).toHaveTextContent("120 of 243 wheels downloaded")
   })
 
-  it("retries a pip export with the selection it was asked for", async () => {
+  const asks = (needs: ReasonNeed[]) => vi.mocked(checkReview).mockResolvedValue({ ready: false, needs, refusals: [], reasonProblems: [], signed: { added: [], moves: [], peers: [] } })
+
+  it("retries a pip export with its selection and the reasons the set it ships asks", async () => {
+    // attrs 25.1.0 is a hand pick out of its major: the pins as written ask no reason for it, and none for requests' yank.
+    asks([
+      { kind: "major-jump", dependencies: ["attrs"], version: "25.1.0", from: "24.2.0", covered: false },
+      { kind: "major-jump", dependencies: ["django"], version: "5.1.4", from: "4.2.16", covered: false },
+    ])
+    sessionStorage.setItem(`sealift:reasons:${pipAnalysis.id}`, JSON.stringify({ ...PIP_REASONS, "major-jump:attrs": "attrs 25 runs in branch attrs-25" }))
     vi.mocked(queueExport).mockResolvedValue(pipRecord({ id: "20261125T093000Z", state: "queued", files: undefined }))
-    renderPip(pipRecord({ state: "failed", files: undefined, selection: { django: ["4.2.11"] }, failure: { step: "download", message: "pip: download django: unexpected EOF" } as Export["failure"] }))
+    renderPip(pipRecord({ state: "failed", files: undefined, selection: { attrs: ["25.1.0"] }, failure: { step: "download", message: "pip: download django: unexpected EOF" } as Export["failure"] }))
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     await waitFor(() => expect(queueExport).toHaveBeenCalled())
-    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ django: ["4.2.11"] })
+    expect(vi.mocked(checkReview).mock.calls[0][2].selection).toEqual({ attrs: ["25.1.0"] })
+    expect(vi.mocked(queueExport).mock.calls[0][2]).toEqual({
+      selection: { attrs: ["25.1.0"] },
+      includeProject: false,
+      reasons: [
+        { kind: "major-jump", dependencies: ["attrs"], text: "attrs 25 runs in branch attrs-25" },
+        { kind: "major-jump", dependencies: ["django"], text: "Moved to Django 5.1 in branch django-5" },
+      ],
+    })
   })
 
   it("retries a pip export with its reasons", async () => {
-    sessionStorage.setItem(`sealift:reasons:${pipAnalysis.id}`, JSON.stringify(PIP_REASONS))
+    asks([
+      { kind: "missing", dependencies: ["psycopg2"], version: "2.9.10", covered: false },
+      { kind: "major-jump", dependencies: ["django"], version: "5.1.4", from: "4.2.16", covered: false },
+      { kind: "yanked", dependencies: ["requests"], version: "2.32.0", covered: false },
+    ])
+    sessionStorage.setItem(`sealift:reasons:${pipAnalysis.id}`, JSON.stringify({ ...PIP_REASONS, "missing:psycopg2": "Built from source on the far side" }))
     vi.mocked(queueExport).mockResolvedValue(pipRecord({ id: "20261125T093000Z", state: "queued", files: undefined }))
     renderPip(pipRecord({ state: "failed", files: undefined, failure: { step: "download", message: "pip: download django: unexpected EOF" } as Export["failure"] }))
     expect(screen.getByText(/Your reasons are kept\./)).toBeInTheDocument()
@@ -493,6 +515,7 @@ describe("a pip crossing", () => {
         selection: {},
         includeProject: false,
         reasons: [
+          { kind: "missing", dependencies: ["psycopg2"], text: "Built from source on the far side" },
           { kind: "major-jump", dependencies: ["django"], text: "Moved to Django 5.1 in branch django-5" },
           { kind: "yanked", dependencies: ["requests"], text: "Client tests pin 2.32.0" },
         ],
