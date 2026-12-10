@@ -34,15 +34,21 @@
 {{- if $on }}true{{ end -}}
 {{- end -}}
 
+{{/* sealift.name is nameOverride when set, else the chart's name. Every object name and the app.kubernetes.io/name label derive from it. */}}
 {{- define "sealift.name" -}}
-{{- .Chart.Name | trunc 63 | trimSuffix "-" -}}
+{{- $override := toString (default "" .Values.nameOverride) -}}
+{{- if and $override (not (and (le (len $override) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $override))) -}}
+{{- fail (printf "nameOverride must be a DNS label, got %s" $override) -}}
+{{- end -}}
+{{- default .Chart.Name $override | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "sealift.fullname" -}}
-{{- if contains .Chart.Name .Release.Name -}}
+{{- $name := include "sealift.name" . -}}
+{{- if contains $name .Release.Name -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
 
