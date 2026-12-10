@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -201,6 +202,72 @@ func TestForeignHostsCatchARealHost(t *testing.T) {
 	ok := "proxy_pass http://<cluster-ingress-http>; proxy_set_header Host <auth-host>; --cookie-domain=.<base-domain> rd=$scheme://$host$request_uri http://127.0.0.1:18080/api/me https://import.example.internal/"
 	if hosts := foreignHosts(ok); len(hosts) > 0 {
 		t.Errorf("placeholders flagged: %v", hosts)
+	}
+}
+
+// nginxLocations returns the trimmed lines of each location of the first
+// nginx code block in text, keyed by the location's line without its brace.
+func nginxLocations(t *testing.T, text string) map[string][]string {
+	t.Helper()
+	start := strings.Index(text, "```nginx\n")
+	if start < 0 {
+		t.Fatal("no nginx code block")
+	}
+	block, _, closed := strings.Cut(text[start+len("```nginx\n"):], "```")
+	if !closed {
+		t.Fatal("the nginx code block is not closed")
+	}
+	locations := map[string][]string{}
+	current := ""
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "location ") && strings.HasSuffix(line, "{"):
+			current = strings.TrimSpace(strings.TrimSuffix(line, "{"))
+			locations[current] = []string{}
+		case line == "}":
+			current = ""
+		case current != "" && line != "":
+			locations[current] = append(locations[current], line)
+		}
+	}
+	return locations
+}
+
+func TestRunbookOuterProxyNginxBlock(t *testing.T) {
+	locations := nginxLocations(t, section(t, readDoc(t, "docs", "runbook.md"), outerProxyHeading))
+	want := map[string][]string{
+		"location = /oauth2/auth": {
+			"internal;",
+			"proxy_pass http://<cluster-ingress-http>;",
+			"proxy_set_header Host <auth-host>;",
+			`proxy_set_header Content-Length "";`,
+			"proxy_pass_request_body off;",
+			"proxy_buffer_size 16k;",
+		},
+		"location /": {
+			"auth_request /oauth2/auth;",
+			"error_page 401 = https://<auth-host>/oauth2/start?rd=$scheme://$host$request_uri;",
+			"auth_request_set $auth_token $upstream_http_x_auth_request_access_token;",
+			"proxy_set_header X-Auth-Request-Access-Token $auth_token;",
+			"auth_request_set $auth_cookie $upstream_http_set_cookie;",
+			"add_header Set-Cookie $auth_cookie always;",
+		},
+	}
+	if len(locations) != len(want) {
+		t.Errorf("the nginx block has %d locations, want the sign-in subrequest's and /", len(locations))
+	}
+	for location, lines := range want {
+		got, ok := locations[location]
+		if !ok {
+			t.Errorf("the nginx block has no %q", location)
+			continue
+		}
+		for _, line := range lines {
+			if !slices.Contains(got, line) {
+				t.Errorf("%s does not hold the line %q", location, line)
+			}
+		}
 	}
 }
 
