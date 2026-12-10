@@ -355,9 +355,9 @@ func tokenHeader(name string) (string, error) {
 // certFile resolves a CA file path and checks that it opens.
 func certFile(field, dir, p string) (string, error) {
 	p = resolve(dir, p)
-	f, err := os.Open(p)
+	f, err := openFile(p)
 	if err != nil {
-		return "", settingsErr(field, "cannot be read")
+		return "", readError(field, err)
 	}
 	f.Close()
 	return p, nil
@@ -418,9 +418,29 @@ func readPublicKey(path string) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
+// errIsDir stands for a directory where a file was expected. Docker creates
+// one when a bind mount names a file that does not exist.
+var errIsDir = errors.New("it is a directory")
+
+func openFile(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && info.IsDir() {
+		err = errIsDir
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // readBounded reads a file of at most limit bytes.
 func readBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +466,11 @@ func readError(field string, err error) error {
 		return settingsErr(field, "is "+big.Error())
 	case errors.Is(err, fs.ErrNotExist):
 		return settingsErr(field, "cannot be read: the file does not exist")
+	case errors.Is(err, errIsDir):
+		return settingsErr(field, "cannot be read: "+errIsDir.Error())
+	case errors.Is(err, fs.ErrPermission):
+		// The file often reads fine for whoever placed it; the ids say who failed.
+		return settingsErr(field, fmt.Sprintf("cannot be read: permission denied for uid %d gid %d", os.Getuid(), os.Getgid()))
 	default:
 		return settingsErr(field, "cannot be read")
 	}
