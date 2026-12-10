@@ -48,7 +48,9 @@ function useStoredMap<T extends object>(storageKey: string) {
  * navigation to the export screen and back.
  */
 export function useSelection(analysisId: string) {
-  const [map, setMap] = useStoredMap<SelectionMap>(`sealift:selection:${analysisId}`)
+  const storageKey = `sealift:selection:${analysisId}`
+  const adoptedKey = `sealift:selection-from:${analysisId}`
+  const [map, setMap] = useStoredMap<SelectionMap>(storageKey)
 
   /** The review screen's radio choice: one version selected, or none (current is kept). */
   function selected(dependency: string, current: string): string {
@@ -74,7 +76,20 @@ export function useSelection(analysisId: string) {
     })
   }
 
-  return { selected, pick, seedDefaults, selection: map }
+  /**
+   * Replaces the stored picks with a stopped export's, once per export in
+   * this tab: what the tab held before, a seeded proposal included, is
+   * older than that export, and a pick made after it stays.
+   */
+  function adopt(exportId: string, picks: SelectionMap) {
+    if (readStorage<{ exportId?: string }>(adoptedKey).exportId === exportId) return
+    // The picks go first: a reload between the two writes takes them again.
+    writeStorage(storageKey, picks)
+    writeStorage(adoptedKey, { exportId })
+    setMap(picks)
+  }
+
+  return { selected, pick, seedDefaults, adopt, selection: map }
 }
 
 /**

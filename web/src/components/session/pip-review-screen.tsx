@@ -245,7 +245,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // the one the last done export sealed.
   const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
   const askedFor = askedSelection(project.exports, analysis.id)
-  const [chosen, setChosen] = useState<Record<string, string>>(() => (askedFor ? askedChoice(analysis.pipResult?.pins ?? [], askedFor) : sealedChoice(analysis.pipResult?.pins ?? [], lastSealed)))
+  const [chosen, setChosen] = useState<Record<string, string>>(() => (askedFor ? askedChoice(analysis.pipResult?.pins ?? [], askedFor.selection) : sealedChoice(analysis.pipResult?.pins ?? [], lastSealed)))
   const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
   const [seeded, setSeeded] = useState(false)
   if (moved.state === "none" && !seeded) {

@@ -57,15 +57,21 @@ export function sealedChoice(pins: { name: string; version: string; proposed?: s
   return choice
 }
 
+/** A stopped export's selection, with the export that was asked for it. */
+export interface Asked {
+  exportId: string
+  selection: Record<string, string[]>
+}
+
 /**
  * The selection the latest export of an analysis was asked for, when that export stopped short of an
  * archive, so sealing again sends the same picks in any tab. Undefined once a later export is done or
  * running, and for a record written before exports kept their selection.
  */
-export function askedSelection(exports: Export[] | undefined, analysisId: string): Record<string, string[]> | undefined {
+export function askedSelection(exports: Export[] | undefined, analysisId: string): Asked | undefined {
   const latest = latestByDate(exports?.filter((e) => e.analysisId === analysisId))
-  if (latest?.state !== "cancelled" && latest?.state !== "failed") return undefined
-  return latest.selection
+  if ((latest?.state !== "cancelled" && latest?.state !== "failed") || !latest.selection) return undefined
+  return { exportId: latest.id, selection: latest.selection }
 }
 
 /** The picks an npm selection holds, in the stored form: a dependency it leaves out keeps its current version. */

@@ -71,12 +71,13 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     staleTime: Infinity,
   })
 
-  // Seeded from the picks a stopped export of this analysis was asked for, or else from the proposal, so a
-  // first Seal sends them untouched; re-runs when the analysis changes under the same mounted screen.
+  // Set to the picks a stopped export of this analysis was asked for, once per export in this tab, or else
+  // seeded from the proposal, so a first Seal sends them untouched; re-runs when the analysis changes under
+  // the same mounted screen.
   useEffect(() => {
     const askedFor = askedSelection(project.exports, analysis.id)
     if (askedFor) {
-      selection.seedDefaults(pickedFrom(dependencies, askedFor))
+      selection.adopt(askedFor.exportId, pickedFrom(dependencies, askedFor.selection))
       return
     }
     const defaults: Record<string, string[]> = {}

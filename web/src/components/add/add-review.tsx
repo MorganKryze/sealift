@@ -64,7 +64,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   // Opened again after a stopped export, Review leaves out what that export left out.
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => {
     const asked = askedSelection(project.exports, analysis.id)
-    return asked ? askedRemoved(result, asked) : new Set()
+    return asked ? askedRemoved(result, asked.selection) : new Set()
   })
   const [opened, setOpened] = useState<string | null>(null)
   const [open, setOpen] = useState({ added: true, hidden: false })

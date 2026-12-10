@@ -74,8 +74,8 @@ describe("askedSelection", () => {
 
   it("reads the selection the latest export of the analysis was asked for once it stopped short of an archive", () => {
     const exports = [record("e1", "done", "2026-12-05T10:00:00Z"), record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })]
-    expect(askedSelection(exports, "a")).toEqual({ lodash: ["4.17.21"] })
-    expect(askedSelection([record("e3", "failed", "2026-12-05T11:00:00Z", {})], "a")).toEqual({})
+    expect(askedSelection(exports, "a")).toEqual({ exportId: "e2", selection: { lodash: ["4.17.21"] } })
+    expect(askedSelection([record("e3", "failed", "2026-12-05T11:00:00Z", {})], "a")).toEqual({ exportId: "e3", selection: {} })
   })
 
   it("reads none after a done export, from a record that names none, or for another analysis", () => {

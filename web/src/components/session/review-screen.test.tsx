@@ -305,13 +305,16 @@ describe("ReviewScreen", () => {
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
   })
 
-  it("keeps the picks this tab changed after the cancel over the cancelled export's", async () => {
+  it("opens on the cancelled export's picks over the proposal this tab opened Review on before the cancel", async () => {
     vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
-    renderReview(oneMissing, { selection: { lodash: ["4.17.21"], express: ["4.21.2"] }, reasons: minifier, exports: [cancelled] })
+    renderReview(oneMissing, { reasons: minifier })
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`sealift:selection:${oneMissing.id}`) ?? "{}")).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] }))
+    cleanup()
+    renderReview(oneMissing, { exports: [cancelled] })
     await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
     fireEvent.click(seal())
     await waitFor(() => expect(queueExport).toHaveBeenCalled())
-    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] })
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
   })
 
   it("offers no Jump where none was recorded", () => {
@@ -721,6 +724,22 @@ describe("an npm dependency's versions in place", () => {
     fireEvent.click(group)
     expect(screen.getByRole("button", { name: "Versions of express" })).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByRole("radiogroup", { name: "Version of express" })).toBeNull()
+  })
+
+  it("keeps a pick made after a cancel over the cancelled export's picks, after a reload", async () => {
+    // The cancelled seal moved lodash alone: express stayed at 4.18.2.
+    const cancelled = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "cancelled", createdAt: "2026-12-05T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(choosing, { exports: [cancelled] })
+    fireEvent.click(screen.getByRole("button", { name: /^1 package kept on their major/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.19\.2, / }))
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    cleanup()
+    renderReview(choosing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
   })
 
   it("lists no versions in the unchanged group", () => {
