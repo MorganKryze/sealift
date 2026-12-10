@@ -6,6 +6,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A project's crossings show the archive's size for a sealed crossing and why a failed one stopped, on one line. On the npm Review, each version a pin offers names its CVE ids, the most severe first.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
