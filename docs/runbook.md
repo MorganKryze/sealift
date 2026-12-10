@@ -409,6 +409,7 @@ location = /oauth2/auth {
     proxy_set_header Content-Length "";
     proxy_pass_request_body off;
     proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
 }
 
 location / {
@@ -438,7 +439,7 @@ A front that only checks for a session needs none of the three additions below. 
 | --- | --- | --- |
 | The token header | `auth_request_set $auth_token ...` and `proxy_set_header X-Auth-Request-Access-Token $auth_token` | The service receives no token, and every call answers 401 with `token rejected: absent check failed`. Without `proxy_set_header`, the client's own header passes on, so the client chooses the token |
 | The renewed cookie | `auth_request_set $auth_cookie ...` and `add_header Set-Cookie $auth_cookie always` | The browser keeps the old cookie, and oauth2-proxy renews the session on every request. Without `always`, nginx drops the cookie from a 4xx or 5xx answer |
-| The 16k buffer | `proxy_buffer_size 16k` in the subrequest's location | About a minute after sign-in, the first renewal answers 500 or 502, and the front's error log says `upstream sent too big header`: the sign-in answer carries a session cookie of about 3.3 KiB next to the token |
+| The 16k buffer | `proxy_buffer_size 16k` and `proxy_buffers 4 16k` in the subrequest's location | About a minute after sign-in, the first renewal answers 500 or 502, and the front's error log says `upstream sent too big header`: the sign-in answer carries a session cookie of about 3.3 KiB next to the token. Without `proxy_buffers`, nginx refuses the 16k size at its configuration check: `"proxy_busy_buffers_size" must be less than the size of all "proxy_buffers" minus one buffer` |
 
 The header the proxy sets must be the exact `token.header` of the values, `X-Auth-Request-Access-Token` by default. The service reads that one header and no other, so another name answers every call with 401 `absent`. `$upstream_http_x_auth_request_access_token` keeps its name: it reads oauth2-proxy's answer, not the request.
 
@@ -450,7 +451,7 @@ The shared oauth2-proxy needs:
 
 Each flag changes the shared instance for every application behind it, as [the oauth2-proxy settings](#the-oauth2-proxy-settings) say. The tokens it passes are issued to its own Keycloak client, so `keycloak.clientId` must equal their `aud` claim: check 10 below shows a mismatch.
 
-The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with the 16k buffer in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain and the redirect whitelist are not proven in the lab. The checks below are their test.
+The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with both buffer lines in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain and the redirect whitelist are not proven in the lab. The checks below are their test.
 
 | Check | Expected result | A failure means |
 | --- | --- | --- |

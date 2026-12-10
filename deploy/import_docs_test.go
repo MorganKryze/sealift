@@ -116,6 +116,18 @@ func section(t *testing.T, text, heading string) string {
 	return strings.Join(out, "\n")
 }
 
+// tableRow returns the line of text that starts with start.
+func tableRow(t *testing.T, text, start string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, start) {
+			return line
+		}
+	}
+	t.Fatalf("no table row %q", start)
+	return ""
+}
+
 func holds(t *testing.T, where, text string, words ...string) {
 	t.Helper()
 	for _, w := range words {
@@ -179,12 +191,7 @@ func TestRunbookOuterProxySection(t *testing.T) {
 	}
 	checklist := section(t, runbook, "## The checklist")
 	for _, step := range []string{"| 3. ", "| 5. ", "| 9. "} {
-		i := strings.Index(checklist, step)
-		if i < 0 {
-			t.Fatalf("no checklist row %q", step)
-		}
-		row := checklist[i : i+strings.Index(checklist[i:], "\n")]
-		holds(t, "checklist row "+step, row, "(#sign-in-at-a-proxy-outside-the-cluster)")
+		holds(t, "checklist row "+step, tableRow(t, checklist, step), "(#sign-in-at-a-proxy-outside-the-cluster)")
 	}
 }
 
@@ -235,7 +242,8 @@ func nginxLocations(t *testing.T, text string) map[string][]string {
 }
 
 func TestRunbookOuterProxyNginxBlock(t *testing.T) {
-	locations := nginxLocations(t, section(t, readDoc(t, "docs", "runbook.md"), outerProxyHeading))
+	sec := section(t, readDoc(t, "docs", "runbook.md"), outerProxyHeading)
+	locations := nginxLocations(t, sec)
 	want := map[string][]string{
 		"location = /oauth2/auth": {
 			"internal;",
@@ -244,6 +252,7 @@ func TestRunbookOuterProxyNginxBlock(t *testing.T) {
 			`proxy_set_header Content-Length "";`,
 			"proxy_pass_request_body off;",
 			"proxy_buffer_size 16k;",
+			"proxy_buffers 4 16k;",
 		},
 		"location /": {
 			"auth_request /oauth2/auth;",
@@ -254,6 +263,9 @@ func TestRunbookOuterProxyNginxBlock(t *testing.T) {
 			"add_header Set-Cookie $auth_cookie always;",
 		},
 	}
+	// nginx refuses a 16k proxy_buffer_size next to the default 4k
+	// proxy_buffers, so the table's buffer row names both lines.
+	holds(t, "the buffer row", tableRow(t, sec, "| The 16k buffer |"), "`proxy_buffer_size 16k`", "`proxy_buffers 4 16k`")
 	if len(locations) != len(want) {
 		t.Errorf("the nginx block has %d locations, want the sign-in subrequest's and /", len(locations))
 	}
