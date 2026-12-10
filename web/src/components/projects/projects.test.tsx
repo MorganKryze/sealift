@@ -372,6 +372,21 @@ describe("ProjectPage", () => {
     expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*jobs: write packages_npm\.tar\.gz: no space left on device$/)
   })
 
+  it("says the server restarted on an analysis it interrupted", async () => {
+    const project = webPortal()
+    const cut = project.analyses?.find((a) => a.state === "failed") as Analysis
+    cut.state = "interrupted"
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov · 2")).toHaveTextContent(/^Update\s*Failed at Analyse\s*The server restarted while it ran$/)
+  })
+
+  it("says the server restarted on an export it interrupted", async () => {
+    const project = webPortal()
+    stopSeal(project, "interrupted")
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*The server restarted while it ran$/)
+  })
+
   it("offers no Update or Add on a project", async () => {
     await renderIn(<ProjectPage project={webPortal()} />)
     expect(screen.queryByRole("button", { name: /^(Update|Add)\b/ })).not.toBeInTheDocument()
