@@ -982,6 +982,18 @@ func TestChartIngress(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a sign-in value that is not a string while sign-in is off is refused", func(t *testing.T) {
+		for _, v := range []string{"0", "false", "true", "[]", "{}"} {
+			for _, key := range []string{"url", "signin"} {
+				values := writeValues(t, "ingress:\n  auth:\n    "+key+": "+v+"\n")
+				_, err := render(t, append(append([]string{}, signInOffValues...), "-f", values)...)
+				want := "ingress.auth." + key + " must be empty while ingress.auth.enabled is false"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %s: err = %v, want %q", key, v, err, want)
+				}
+			}
+		}
+	})
 	t.Run("user sign-in annotations are dropped while sign-in is off", func(t *testing.T) {
 		values := writeValues(t, "ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/auth-url: https://auth.example.internal/oauth2/auth\n    nginx.ingress.kubernetes.io/auth-signin: https://auth.example.internal/oauth2/start\n    nginx.ingress.kubernetes.io/auth-response-headers: X-Other\n    nginx.ingress.kubernetes.io/proxy-body-size: 8m\n")
 		out, err := run(t, append([]string{"template", "rel", chartDir, "-f", testValues, "-f", values, "--show-only", "templates/ingress.yaml"}, signInOffValues...)...)
