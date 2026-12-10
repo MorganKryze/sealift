@@ -34,9 +34,12 @@
 {{- if $on }}true{{ end -}}
 {{- end -}}
 
-{{/* sealift.name is nameOverride when set, else the chart's name. Every object name and the app.kubernetes.io/name label derive from it. */}}
+{{/* sealift.name is nameOverride when set, else the chart's name. Every object name and the app.kubernetes.io/name label derive from it. A null override reads as unset; a number or a boolean fails, so a typo cannot fall back to the chart's name and a new claim. */}}
 {{- define "sealift.name" -}}
-{{- $override := toString (default "" .Values.nameOverride) -}}
+{{- $override := .Values.nameOverride -}}
+{{- if not (or (kindIs "invalid" $override) (kindIs "string" $override)) -}}
+{{- fail (printf "nameOverride must be a DNS label, got %v" $override) -}}
+{{- end -}}
 {{- if and $override (not (and (le (len $override) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $override))) -}}
 {{- fail (printf "nameOverride must be a DNS label, got %s" $override) -}}
 {{- end -}}

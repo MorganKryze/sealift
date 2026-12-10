@@ -760,6 +760,15 @@ func TestChartNames(t *testing.T) {
 			t.Errorf("claim = %v, want rel-sealift-import", got)
 		}
 	})
+	t.Run("an override that is not a string is refused", func(t *testing.T) {
+		for _, v := range []string{"0", "false", "true", "1.5"} {
+			_, err := render(t, "--set", "nameOverride="+v)
+			want := "nameOverride must be a DNS label, got " + v
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		}
+	})
 	t.Run("an override that is not a DNS label is refused", func(t *testing.T) {
 		for _, v := range []string{"Sealift", "-x", "x-", "a_b", "a.b", strings.Repeat("a", 64)} {
 			_, err := render(t, "--set", "nameOverride="+v)
