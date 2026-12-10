@@ -14,6 +14,8 @@ export type VersionOption = {
   blocked?: string
   analysed: boolean
   counts?: Counts
+  /** The CVE ids its scan found, each once, the most severe first. */
+  cves?: string[]
   age?: string
   /** Shown before Show all: the pinned version, a key version, the latest of the line, the proposed one. */
   key: boolean
@@ -26,6 +28,22 @@ const LINE = /^\s*v?(?:\d+!)?(\d+)/
 
 const SEVERITY_WORDS = ["critical", "high", "medium", "low", "unknown"]
 
+// The Known CVEs column holds 34 monospace characters of ids and "+N" on one line at the Review's width: two CVE
+// ids, or a GHSA id and a CVE id.
+const IDS_WIDTH = 34
+
+/** The first CVE ids that fit a row's line, at least one. */
+function shownIds(ids: string[]): string[] {
+  const shown: string[] = []
+  let width = -1
+  for (const id of ids) {
+    width += id.length + 1
+    if (shown.length > 0 && width > IDS_WIDTH) break
+    shown.push(id)
+  }
+  return shown
+}
+
 const total = (counts?: Counts) => (counts ?? []).reduce((sum, n) => sum + n, 0)
 
 /** What a screen reader hears for a version: the cells read in a row, comma-separated. */
@@ -35,7 +53,11 @@ function spoken(option: VersionOption): string {
       ? "0 known CVEs"
       : option.counts.flatMap((n, i) => (n > 0 ? [`${n.toLocaleString("en-US")} ${SEVERITY_WORDS[i]}`] : [])).join(" ")
     : "Not analysed"
-  return [option.version, counts, option.age ?? "no date", option.blocked ?? option.label].filter(Boolean).join(", ")
+  const ids = option.cves ?? []
+  const shown = shownIds(ids)
+  const more = ids.length - shown.length
+  const named = ids.length > 0 ? `${shown.join(" ")}${more > 0 ? ` and ${more} more` : ""}` : undefined
+  return [option.version, counts, named, option.age ?? "no date", option.blocked ?? option.label].filter(Boolean).join(", ")
 }
 
 /** The version's count against the pin's worst, in the tone of its worst severity; the words beside it carry the count. */
@@ -49,11 +71,34 @@ function Bar({ counts, worst }: { counts?: Counts; worst: number }) {
   )
 }
 
-function Counted({ option, worst }: { option: VersionOption; worst: number }) {
+/** The version's first CVE ids and how many more, on one line under its counts. */
+function CveIds({ ids }: { ids: string[] }) {
+  const shown = shownIds(ids)
+  const more = ids.length - shown.length
   return (
-    <span className="flex min-w-0 items-center gap-2.5 pr-2">
+    <span data-cve-ids className="flex min-w-0 items-center gap-x-2 text-xs leading-[15px] whitespace-nowrap text-ink-2">
+      {shown.map((id) => (
+        <span key={id} className="font-mono [font-variant-ligatures:none]">
+          {id}
+        </span>
+      ))}
+      {more > 0 ? <span className="figure text-muted">{`+${more}`}</span> : null}
+    </span>
+  )
+}
+
+function Counted({ option, worst }: { option: VersionOption; worst: number }) {
+  const counts = (
+    <span className="flex min-w-0 items-center gap-2.5">
       <Bar counts={option.counts} worst={worst} />
       {option.analysed && option.counts ? <SeverityCounts vector={option.counts} /> : <span className="text-[13px] text-muted">Not analysed</span>}
+    </span>
+  )
+  if (!option.analysed || !option.cves?.length) return <span className="min-w-0 pr-2">{counts}</span>
+  return (
+    <span className="flex min-w-0 flex-col pr-2">
+      {counts}
+      <CveIds ids={option.cves} />
     </span>
   )
 }
