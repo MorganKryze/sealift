@@ -749,9 +749,13 @@ func TestChartNames(t *testing.T) {
 		}
 	})
 	t.Run("a release name that holds the override is the full name", func(t *testing.T) {
-		id := identity(renderRelease(t, "imports-prod", append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...))
-		if id["claim.name"] != "imports-prod" || id["ingress.backend"] != "imports-prod" {
-			t.Errorf("claim %v, backend %v, want imports-prod", id["claim.name"], id["ingress.backend"])
+		// prod-imports holds the override after its start, so a prefix test
+		// in place of the substring test would name it prod-imports-imports.
+		for _, release := range []string{"imports-prod", "prod-imports"} {
+			id := identity(renderRelease(t, release, append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...))
+			if id["claim.name"] != release || id["ingress.backend"] != release {
+				t.Errorf("%s: claim %v, backend %v, want %s", release, id["claim.name"], id["ingress.backend"], release)
+			}
 		}
 	})
 	t.Run("a null override falls back to the chart name", func(t *testing.T) {
