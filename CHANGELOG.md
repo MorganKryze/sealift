@@ -12,7 +12,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The import chart is named `sealift-import`, as the image it runs, and publishes to `oci://ghcr.io/morgankryze/charts/sealift-import`. This is a breaking change for chart installs: the values add `nameOverride: sealift` first, then the Argo CD Application changes its `chart:` to `sealift-import` and its `targetRevision`, and keeps its name `sealift`. That line keeps the release's names, selectors and claim. Without it, or with the old Application replaced by the new example named `sealift-import`, the release gets new names and an empty claim beside the kept one, which holds the import records. [The runbook](docs/runbook.md#from-the-sealift-chart) gives the steps.
+- The import chart is named `sealift-import`, as the image it runs, and publishes to `oci://ghcr.io/morgankryze/charts/sealift-import`. This is a breaking change for chart installs: the values add `nameOverride: sealift` first, then the Argo CD Application changes its `chart:` to `sealift-import` and its `targetRevision`, and keeps its name `sealift`. That line and that name keep the release's names, selectors and claim. Never replace the old Application with the new example named `sealift-import`: it renders a new, empty claim. Without the line, the release gets new names and an empty claim beside the kept one, which holds the import records. [The runbook](docs/runbook.md#from-the-sealift-chart) gives the steps.
 
 ## [0.12.0] - 2026-12-08
 

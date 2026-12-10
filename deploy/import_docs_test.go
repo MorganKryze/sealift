@@ -456,7 +456,8 @@ func TestChangelogMarksTheRenameBreaking(t *testing.T) {
 	unreleased := section(t, readDoc(t, "CHANGELOG.md"), "## [Unreleased]")
 	holds(t, "the Unreleased Changed section", section(t, unreleased, "### Changed"),
 		"oci://ghcr.io/morgankryze/charts/sealift-import", "nameOverride: sealift", "breaking",
-		"`chart:`", "`targetRevision`", "keeps its name `sealift`", "empty claim")
+		"`chart:`", "`targetRevision`", "keeps its name `sealift`", "empty claim",
+		"Never replace the old Application with the new example named `sealift-import`")
 	// Only an unquoted no, off or n reads as false besides false itself.
 	holds(t, "the Unreleased Added section", section(t, unreleased, "### Added"),
 		"A null `enabled` reads as true", "`no`, `off` or `n`")
