@@ -727,6 +727,9 @@ type Export struct {
 	// Requirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
 	Requirements *ExportRequirements `json:"requirements,omitempty"`
 
+	// Selection The selection a failed or cancelled export was asked for, as its request sent it, so sealing again can send it whole. Empty when the request named none. Absent from a done export and from an export recorded before sealift kept it.
+	Selection *map[string][]string `json:"selection,omitempty"`
+
 	// Size Bytes of the archive, as its manifest.json records them. Absent until the manifest is written, and from an export whose manifest records none.
 	Size *int64 `json:"size,omitempty"`
 

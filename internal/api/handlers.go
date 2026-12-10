@@ -351,6 +351,10 @@ func exportToAPI(info store.ExportInfo) Export {
 	if info.Failure != nil {
 		e.Failure = &Failure{Step: info.Failure.Step, Message: info.Failure.Message}
 	}
+	if info.Selection != nil {
+		selection := info.Selection
+		e.Selection = &selection
+	}
 	if r := info.Requirements; r != nil {
 		req := ExportRequirements{Files: []RequirementsChange{}, Unchanged: r.Unchanged, InArchive: r.InArchive, ReadAt: r.ReadAt}
 		for _, f := range r.Files {

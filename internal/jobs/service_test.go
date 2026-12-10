@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1576,6 +1577,61 @@ func TestServiceKeepsAnExportCancelledWhileQueued(t *testing.T) {
 	}
 	if info.State != store.Cancelled || info.AnalysisID != analysisID {
 		t.Errorf("ExportInfo = %+v, want state cancelled for analysis %s", info, analysisID)
+	}
+}
+
+// An export cancelled while it waits behind another job keeps the
+// selection it was asked for, hand-changed picks included, so sealing
+// again sends that selection and not the proposal.
+func TestAnExportCancelledWhileQueuedKeepsItsSelection(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, Result{Dependencies: []DependencyResult{
+		{Name: "widgets", Current: "1.0.0", Best: "1.2.0", Candidates: []Candidate{{Version: "1.2.0"}, {Version: "1.1.0"}}},
+	}})
+	sel := map[string][]string{"widgets": {"1.1.0"}}
+	queued, err := svc.QueueExport(p.ID, id, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatalf("QueueExport: %v", err)
+	}
+	if _, err := svc.Cancel(p.ID, "export", queued.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	waitForTerminal(t, svc, p.ID, "export", queued.ID)
+
+	info, err := svc.store.ExportInfo(p.ID, queued.ID)
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+		t.Errorf("ExportInfo = %+v, want cancelled with selection %v", info, sel)
+	}
+}
+
+// A pip export cancelled while queued keeps its selection too: a chosen set
+// as the review sent it, and an empty one for the proposal, which reads
+// apart from a record that names none.
+func TestAPipExportCancelledWhileQueuedKeepsItsSelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"})
+	holdWorker(t, f.svc)
+	for _, sel := range []map[string][]string{
+		{"attrs": {"23.1.1"}, "zipp": {"3.19.2"}},
+		{},
+	} {
+		queued, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: sel})
+		if err != nil {
+			t.Fatalf("QueueExport(%v): %v", sel, err)
+		}
+		if _, err := f.svc.Cancel(f.a.Project.ID, "export", queued.ID); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		waitForTerminal(t, f.svc, f.a.Project.ID, "export", queued.ID)
+		info, err := f.st.ExportInfo(f.a.Project.ID, queued.ID)
+		if err != nil {
+			t.Fatalf("ExportInfo: %v", err)
+		}
+		if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+			t.Errorf("ExportInfo = %+v, want cancelled with selection %#v", info, sel)
+		}
 	}
 }
 

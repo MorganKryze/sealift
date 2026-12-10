@@ -71,7 +71,8 @@ type trackedJob struct {
 	kind       string // "analysis" or "export"
 	storeID    string
 	projectID  string
-	analysisID string // set for kind "export"; the analysis it was exported from
+	analysisID string              // set for kind "export"; the analysis it was exported from
+	selection  map[string][]string // set for kind "export"; what it was asked for
 	pending    *store.Pending
 }
 
@@ -430,7 +431,7 @@ func (s *Service) QueueExport(projectID, analysisID string, req ExportRequest) (
 		Dir:      pending.Path(),
 		ID:       pending.ID(),
 	}
-	return s.submitExport(job, projectID, analysisID, pending)
+	return s.submitExport(job, projectID, analysisID, req.Selection, pending)
 }
 
 // queuePipExport is QueueExport for a pip project: the server needs its
@@ -453,18 +454,19 @@ func (s *Service) queuePipExport(project store.Project, analysisID string, req E
 		return store.ExportInfo{}, err
 	}
 	job := &PipExport{
-		Store:    s.store,
-		Index:    index,
-		Trivy:    s.trivy,
-		Project:  project,
-		Settings: s.store.Settings(),
-		Analysis: PipAnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
-		Reasons:  req.Reasons,
-		OSV:      s.osv,
-		Dir:      pending.Path(),
-		ID:       pending.ID(),
+		Store:     s.store,
+		Index:     index,
+		Trivy:     s.trivy,
+		Project:   project,
+		Settings:  s.store.Settings(),
+		Analysis:  PipAnalysisRef{ID: analysisID, Dir: filepath.Join(project.Dir, "analyses", analysisID), Result: result},
+		Reasons:   req.Reasons,
+		Selection: req.Selection,
+		OSV:       s.osv,
+		Dir:       pending.Path(),
+		ID:        pending.ID(),
 	}
-	return s.submitExport(job, project.ID, analysisID, pending)
+	return s.submitExport(job, project.ID, analysisID, req.Selection, pending)
 }
 
 // prepareExport reads an npm analysis for an export of req and applies
@@ -698,8 +700,9 @@ func blockingIn(blocking []PipBlocking, pkgs []PipPackage) []PipBlocking {
 
 // submitExport queues an export job whose directory pending holds, and
 // returns its queued state. A job the queue refuses gives its directory
-// back.
-func (s *Service) submitExport(job Job, projectID, analysisID string, pending *store.Pending) (store.ExportInfo, error) {
+// back. selection is what the export was asked for, which a cancel before
+// it runs records.
+func (s *Service) submitExport(job Job, projectID, analysisID string, selection map[string][]string, pending *store.Pending) (store.ExportInfo, error) {
 	if s.afterNewDir != nil {
 		s.afterNewDir()
 	}
@@ -707,7 +710,7 @@ func (s *Service) submitExport(job Job, projectID, analysisID string, pending *s
 	// Submit returns races a job that has already finished, and the
 	// finalize hook would find nothing to finalize.
 	if _, err := s.queue.SubmitWith(job, func(queueID string) {
-		s.track(queueID, "export", projectID, analysisID, pending)
+		s.trackJob(&trackedJob{queueID: queueID, kind: "export", storeID: pending.ID(), projectID: projectID, analysisID: analysisID, selection: selection, pending: pending})
 	}); err != nil {
 		s.untrackPending(projectID, "export", pending.ID())
 		_ = pending.Discard()
@@ -832,12 +835,16 @@ func (s *Service) Subscribe() (<-chan Event, func()) {
 // track records a just-submitted job under every index the rest of
 // Service needs it by. analysisID is set only for kind "export".
 func (s *Service) track(queueID, kind, projectID, analysisID string, pending *store.Pending) {
-	tj := &trackedJob{queueID: queueID, kind: kind, storeID: pending.ID(), projectID: projectID, analysisID: analysisID, pending: pending}
+	s.trackJob(&trackedJob{queueID: queueID, kind: kind, storeID: pending.ID(), projectID: projectID, analysisID: analysisID, pending: pending})
+}
+
+// trackJob records tj under every index track names.
+func (s *Service) trackJob(tj *trackedJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.byQueueID[queueID] = tj
-	s.byJobKey[jobKey{projectID: projectID, kind: kind, storeID: tj.storeID}] = tj
-	s.byProjectID[projectID] = tj
+	s.byQueueID[tj.queueID] = tj
+	s.byJobKey[jobKey{projectID: tj.projectID, kind: tj.kind, storeID: tj.storeID}] = tj
+	s.byProjectID[tj.projectID] = tj
 }
 
 // finalize is the queue's finalize hook (see Queue.SetFinalizer). It runs
@@ -907,7 +914,7 @@ func (s *Service) recordQueuedExportCancel(tj *trackedJob) {
 	if err != nil || len(entries) > 0 {
 		return
 	}
-	status := exportStatusFile{State: store.Cancelled, AnalysisID: tj.analysisID, Steps: []stepRecord{}}
+	status := exportStatusFile{State: store.Cancelled, AnalysisID: tj.analysisID, Steps: []stepRecord{}, Selection: recordedSelection(tj.selection)}
 	if err := s.store.WriteJSON(filepath.Join(tj.pending.Path(), "status.json"), status); err != nil {
 		slog.Warn("jobs: write cancelled export status.json", "error", err)
 	}
@@ -1020,6 +1027,16 @@ func finalizePending(pending *store.Pending) error {
 		return pending.Discard()
 	}
 	return pending.Commit()
+}
+
+// recordedSelection is sel as status.json keeps it: a request that named no
+// selection asked for an empty one, which reads apart from a record
+// written before the selection was kept.
+func recordedSelection(sel map[string][]string) map[string][]string {
+	if sel == nil {
+		return map[string][]string{}
+	}
+	return sel
 }
 
 func selectsAnyVersion(sel map[string][]string) bool {

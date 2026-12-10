@@ -1379,6 +1379,7 @@ func TestPipExportCancelled(t *testing.T) {
 	f := donePipAnalysis(t, piptest.NewIndex(t))
 	e := f.newPipExport(t)
 	e.Settings.DownloadParallelism = 1
+	e.Selection = map[string][]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rec := &stepRecorder{}
@@ -1411,6 +1412,9 @@ func TestPipExportCancelled(t *testing.T) {
 	}
 	if status.State != store.Cancelled {
 		t.Errorf("status state = %s, want cancelled", status.State)
+	}
+	if status.Selection == nil || len(status.Selection) != 0 {
+		t.Errorf("status selection = %#v, want the empty selection the export was asked for", status.Selection)
 	}
 }
 

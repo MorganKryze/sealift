@@ -4129,6 +4129,21 @@ func TestRequirementsChangesReachTheExportAndTheProjectsList(t *testing.T) {
 	}
 }
 
+// A stopped export answers the selection it was asked for, an empty one
+// included; a record that names none answers none.
+func TestExportToAPICarriesTheSelectionAStoppedExportWasAskedFor(t *testing.T) {
+	created := time.Date(2026, 12, 10, 9, 20, 0, 0, time.UTC)
+	for _, sel := range []map[string][]string{{"widgets": {"1.1.0"}}, {}} {
+		got := exportToAPI(store.ExportInfo{ID: "e1", ProjectID: "p", AnalysisID: "a", State: store.Cancelled, CreatedAt: created, Selection: sel})
+		if got.Selection == nil || !reflect.DeepEqual(*got.Selection, sel) {
+			t.Errorf("Selection = %v, want %v", got.Selection, sel)
+		}
+	}
+	if got := exportToAPI(store.ExportInfo{ID: "e2", ProjectID: "p", AnalysisID: "a", State: store.Cancelled, CreatedAt: created}); got.Selection != nil {
+		t.Errorf("Selection = %v, want none for a record that names none", *got.Selection)
+	}
+}
+
 func TestExportToAPICarriesTheArchiveSizeOnlyWhenRecorded(t *testing.T) {
 	created := time.Date(2026, 11, 23, 9, 20, 0, 0, time.UTC)
 	sealed := exportToAPI(store.ExportInfo{ID: "e1", ProjectID: "p", AnalysisID: "a", State: store.Done, CreatedAt: created, ArchiveSize: 101187584})

@@ -116,6 +116,9 @@ type exportStatusFile struct {
 	State      store.State  `json:"state"`
 	AnalysisID string       `json:"analysisId"`
 	Steps      []stepRecord `json:"steps"`
+	// Selection is what the export was asked for, so sealing again after a
+	// failure or a cancel can send it whole.
+	Selection map[string][]string `json:"selection"`
 }
 
 // Run executes the export's steps, emitting a "step" event around each one
@@ -218,7 +221,7 @@ func (e *Export) failed(ctx context.Context, steps []stepRecord) {
 	if ctx.Err() != nil {
 		state = store.Cancelled
 	}
-	status := exportStatusFile{State: state, AnalysisID: e.Analysis.ID, Steps: steps}
+	status := exportStatusFile{State: state, AnalysisID: e.Analysis.ID, Steps: steps, Selection: recordedSelection(e.Request.Selection)}
 	if werr := e.Store.WriteJSON(filepath.Join(e.Dir, "status.json"), status); werr != nil {
 		slog.Warn("jobs: write export status.json after failure", "error", werr)
 	}
