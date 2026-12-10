@@ -204,6 +204,15 @@ function webPortal(): Project {
 }
 
 const crossing = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("li") as HTMLElement
+// The line under a crossing's name: its step, its state and what the state carries.
+const meta = (name: string) => screen.getByRole("heading", { level: 3, name }).nextElementSibling as HTMLElement
+
+// A later export of the 20 Nov crossing, the one its row reads, stopped in the given state.
+function stopSeal(project: Project, state: Export["state"], failure?: Export["failure"]) {
+  const sealed = project.analyses?.find((a) => a.createdAt === local(11, 20, 9)) as Analysis
+  const late = new Date(new Date(sealed.createdAt).getTime() + 60 * 60_000).toISOString()
+  project.exports = [...(project.exports ?? []), { id: id(late), projectId: "web-portal", analysisId: sealed.id, state, createdAt: late, ...(failure ? { failure } : {}) }]
+}
 
 describe("ProjectPage", () => {
   it("lists a project's crossings newest first with their states", async () => {
@@ -315,6 +324,67 @@ describe("ProjectPage", () => {
     expect(block).not.toBeNull()
     expect(block).toHaveTextContent("Offline refuses this archive unless it still trusts that key.")
     expect(within(block).getByRole("button", { name: "Key sha256 b7e3d1a9 to 36f4c218" })).toBeInTheDocument()
+  })
+
+  it("shows a sealed crossing's archive size and nothing when its export records none", async () => {
+    const project = webPortal()
+    const exports = project.exports ?? []
+    project.exports = [{ ...exports[0], size: 101187584 }, exports[1]]
+    await renderIn(<ProjectPage project={project} />)
+    // Open, the row's files carry the size beside the archive.
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Sealed$/)
+    fireEvent.click(within(crossing("web-portal · 20 Nov")).getByRole("button", { name: "7 files" }))
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Sealed\s*96\.5 MB archive$/)
+    expect(meta("web-portal · 6 Nov")).toHaveTextContent(/^Update\s*Sealed$/)
+    expect(meta("web-portal · 18 Nov")).toHaveTextContent(/^Update\s*Cancelled$/)
+  })
+
+  it("shows a failed analysis's cause as its first line, kept to one line", async () => {
+    const project = webPortal()
+    const failed = project.analyses?.find((a) => a.state === "failed") as Analysis
+    failed.failure = { step: "resolve-project", message: `pnpm install: exit status 1: ERR_PNPM_PEER_DEP_ISSUES ${"x".repeat(600)}\nsecond line of the log` }
+    await renderIn(<ProjectPage project={project} />)
+    const line = meta("web-portal · 20 Nov · 2")
+    expect(line).toHaveTextContent(/^Update\s*Failed at Analyse\s*pnpm install: exit status 1: ERR_PNPM_PEER_DEP_ISSUES x{600}$/)
+    const cause = within(line).getByText(/^pnpm install: exit status 1/)
+    expect(cause).toHaveClass("truncate")
+  })
+
+  it("names a failed analysis's cause in words when it knows it", async () => {
+    const project = webPortal()
+    const failed = project.analyses?.find((a) => a.state === "failed") as Analysis
+    failed.failure = { step: "scan-project", message: "trivy: exit status 1: database download failed" }
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov · 2")).toHaveTextContent(/^Update\s*Failed at Analyse\s*The vulnerability database did not download$/)
+  })
+
+  it("shows a failed export's cause in words", async () => {
+    const project = webPortal()
+    stopSeal(project, "failed", { step: "download", message: "GET https://registry.npmjs.org/express: ETIMEDOUT\nretrying" })
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*No answer from registry\.npmjs\.org$/)
+  })
+
+  it("shows a failed export's own cause as its first line", async () => {
+    const project = webPortal()
+    stopSeal(project, "failed", { step: "archive", message: "jobs: write packages_npm.tar.gz: no space left on device\nsecond line of the log" })
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*jobs: write packages_npm\.tar\.gz: no space left on device$/)
+  })
+
+  it("says the server restarted on an analysis it interrupted", async () => {
+    const project = webPortal()
+    const cut = project.analyses?.find((a) => a.state === "failed") as Analysis
+    cut.state = "interrupted"
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov · 2")).toHaveTextContent(/^Update\s*Failed at Analyse\s*The server restarted while it ran$/)
+  })
+
+  it("says the server restarted on an export it interrupted", async () => {
+    const project = webPortal()
+    stopSeal(project, "interrupted")
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*The server restarted while it ran$/)
   })
 
   it("offers no Update or Add on a project", async () => {

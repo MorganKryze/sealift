@@ -4128,3 +4128,15 @@ func TestRequirementsChangesReachTheExportAndTheProjectsList(t *testing.T) {
 		t.Errorf("the project's exports = %+v, want one carrying %+v", listed.Exports, want)
 	}
 }
+
+func TestExportToAPICarriesTheArchiveSizeOnlyWhenRecorded(t *testing.T) {
+	created := time.Date(2026, 11, 23, 9, 20, 0, 0, time.UTC)
+	sealed := exportToAPI(store.ExportInfo{ID: "e1", ProjectID: "p", AnalysisID: "a", State: store.Done, CreatedAt: created, ArchiveSize: 101187584})
+	if sealed.Size == nil || *sealed.Size != 101187584 {
+		t.Errorf("Size = %v, want 101187584", sealed.Size)
+	}
+	failed := exportToAPI(store.ExportInfo{ID: "e2", ProjectID: "p", AnalysisID: "a", State: store.Failed, CreatedAt: created})
+	if failed.Size != nil {
+		t.Errorf("Size = %d, want none for an export with no recorded size", *failed.Size)
+	}
+}

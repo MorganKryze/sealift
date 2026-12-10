@@ -649,7 +649,7 @@ describe("an npm dependency's versions in place", () => {
     renderReview(choosing)
     fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
     const versions = openVersions("express")
-    expect(within(versions).getByRole("radio", { name: "4.18.2, 1 medium, no date, Current" })).not.toBeChecked()
+    expect(within(versions).getByRole("radio", { name: "4.18.2, 1 medium, CVE-2024-29041, no date, Current" })).not.toBeChecked()
     expect(within(versions).getByRole("radio", { name: /^4\.21\.2, 0 known CVEs, .+, Proposed$/ })).toBeChecked()
     expect(within(versions).getByRole("radio", { name: /^4\.19\.2, 1 low, / })).not.toBeChecked()
     expect(within(versions).queryByRole("radio", { name: /^5\.1\.0/ })).toBeNull()

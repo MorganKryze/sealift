@@ -10,7 +10,7 @@ import { FailureBlock } from "@/components/failure-block"
 import { CancelRow, JobProgress, type CancelWords } from "@/components/job-progress"
 import { ProblemNotice } from "@/components/problem-notice"
 import { CrossingFiles } from "@/components/projects/crossing-files"
-import { hostIn, NO_ANSWER } from "@/components/session/analysis-screen"
+import { exportCause } from "@/components/session/analysis-screen"
 import { PipSealRefusal, pipRefusal } from "@/components/session/pip-review-screen"
 import { RequirementsFiles, type RequirementsInfo } from "@/components/session/requirements-files"
 import { StepBar, type StepId } from "@/components/step-bar"
@@ -204,9 +204,7 @@ function SealProgress({ project, analysis, exportRecord, onChanged, onNavigateSt
 
   let body: ReactNode
   if (stopped && failure) {
-    const message = failure.message?.trim() ?? ""
-    // A fetch that got no answer reads by its host; any other cause is the export's own first line.
-    const title = NO_ANSWER.test(message) ? `No answer from ${hostIn(message) ?? "the registry"}` : message.split("\n")[0] || "The cause was not recorded"
+    const title = exportCause(failure.message ?? "")
     body = (
       <FailureBlock
         projectId={project.id}

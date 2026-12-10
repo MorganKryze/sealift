@@ -344,6 +344,10 @@ func exportToAPI(info store.ExportInfo) Export {
 		files := info.Files
 		e.Files = &files
 	}
+	if info.ArchiveSize > 0 {
+		size := info.ArchiveSize
+		e.Size = &size
+	}
 	if info.Failure != nil {
 		e.Failure = &Failure{Step: info.Failure.Step, Message: info.Failure.Message}
 	}

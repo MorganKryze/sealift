@@ -177,16 +177,30 @@ export function distinctCves(cves: DependencyResult["cves"]): DependencyResult["
   })
 }
 
+const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+const severityRank = (severity: string) => {
+  const rank = SEVERITY_ORDER.indexOf(severity.toUpperCase())
+  return rank === -1 ? SEVERITY_ORDER.length : rank
+}
+
+/** A version's CVE ids, each once, the most severe first; none when its scan found none. */
+function cveIds(cves: DependencyResult["cves"]): string[] | undefined {
+  const ids = distinctCves([...cves].sort((a, b) => severityRank(a.severity) - severityRank(b.severity))).map((cve) => cve.id)
+  return ids.length > 0 ? ids : undefined
+}
+
 /** A candidate as its version list shows it: its first blocking signal is its badge, and one that did not resolve was never scanned. */
 function npmOption(dependency: DependencyResult, candidate: Candidate, latest: string | undefined, now: Date): VersionOption {
   const block = candidate.signals.find((signal) => signal.blocking)
   const age = releaseAge(candidate.published, now)
+  const ids = candidate.resolved ? cveIds(candidate.cves) : undefined
   return {
     version: candidate.version,
     ...(candidate.version === dependency.best ? { label: "Proposed" as const } : {}),
     ...(block ? { blocked: humanizeSignal(block.name) } : {}),
     analysed: candidate.resolved,
     ...(candidate.resolved ? { counts: candidate.vector } : {}),
+    ...(ids ? { cves: ids } : {}),
     ...(age ? { age } : {}),
     key: candidate.key || candidate.version === dependency.best || candidate.version === latest,
   }
@@ -201,7 +215,8 @@ function npmOption(dependency: DependencyResult, candidate: Candidate, latest: s
 export function npmOptions(dependency: DependencyResult, now: Date = new Date()): VersionOption[] {
   const line = dependency.candidates.filter((c) => !c.leavesLine || c.version === dependency.best)
   const latest = line.filter((c) => !c.leavesLine).at(-1)?.version
-  const current: VersionOption = { version: dependency.current, label: "Current", analysed: true, counts: dependency.vector, key: true }
+  const ids = cveIds(dependency.cves)
+  const current: VersionOption = { version: dependency.current, label: "Current", analysed: true, counts: dependency.vector, ...(ids ? { cves: ids } : {}), key: true }
   return [current, ...line.map((c) => npmOption(dependency, c, latest, now))]
 }
 

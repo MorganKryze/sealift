@@ -93,6 +93,23 @@ describe("VersionList", () => {
     expect(onChoose).toHaveBeenCalledWith("10.3.3")
   })
 
+  it("names a version's CVE ids, as many as fit its column, then how many more", () => {
+    const options: VersionOption[] = [
+      { ...OPTIONS[0], cves: ["GHSA-2fx7-6rpj-5w4c", "GHSA-qwcr-r2fm-qrc7", "CVE-2025-48916", "CVE-2024-29041"] },
+      { ...OPTIONS[1], cves: ["CVE-2024-29041", "CVE-2024-43796", "CVE-2023-26159"] },
+      { ...OPTIONS[2], cves: ["GHSA-2fx7-6rpj-5w4c", "CVE-2025-48916"] },
+      { ...OPTIONS[6], cves: [] },
+    ]
+    render(<VersionList pin="Pillow" options={options} chosen="10.3.0" onChoose={onChoose} />)
+    const shown = (version: string) => rowOf(version).querySelector("[data-cve-ids]")
+    expect(shown("10.0.1")).toHaveTextContent(/^GHSA-2fx7-6rpj-5w4c\s*\+3$/)
+    expect(shown("10.2.0")).toHaveTextContent(/^CVE-2024-29041\s*CVE-2024-43796\s*\+1$/)
+    expect(shown("10.3.0")).toHaveTextContent(/^GHSA-2fx7-6rpj-5w4c\s*CVE-2025-48916$/)
+    expect(shown("10.4.0")).toBeNull()
+    expect(radio("10.0.1")).toHaveAccessibleName("10.0.1, 1 high 1 medium, GHSA-2fx7-6rpj-5w4c and 3 more, no date, Current")
+    expect(radio("10.2.0")).toHaveAccessibleName("10.2.0, 1 medium, CVE-2024-29041 CVE-2024-43796 and 1 more, 2 years")
+  })
+
   it("is a radio group named by its pin", () => {
     renderList()
     const group = screen.getByRole("radiogroup", { name: "Version of Pillow" })

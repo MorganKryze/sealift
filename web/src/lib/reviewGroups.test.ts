@@ -214,6 +214,26 @@ describe("npmOptions", () => {
     expect(npmJump(wide, now)).toBeUndefined()
   })
 
+  it("carries each analysed version's CVE ids once, the worst first and an unranked severity last", () => {
+    const cve = (id: string, severity: string, pkg = "express@4.18.2") => ({ id, severity, package: pkg, fixedIn: "" })
+    const express = dependency({
+      current: "4.18.2",
+      cves: [cve("CVE-2024-29041", "MEDIUM"), cve("CVE-2024-43796", "HIGH")],
+      candidates: [
+        candidate("4.19.2", { cves: [cve("CVE-2025-0002", "UNKNOWN"), cve("CVE-2024-45590", "LOW"), cve("GHSA-2fx7-6rpj-5w4c", "CRITICAL"), cve("CVE-2024-45590", "LOW", "body-parser@1.20.2")] }),
+        candidate("4.20.0"),
+        candidate("4.21.3", { resolved: false, cves: [cve("CVE-2025-0001", "HIGH")] }),
+      ],
+    })
+    const options = npmOptions(express, now)
+    expect(options.map((o) => [o.version, o.cves])).toEqual([
+      ["4.18.2", ["CVE-2024-43796", "CVE-2024-29041"]],
+      ["4.19.2", ["GHSA-2fx7-6rpj-5w4c", "CVE-2024-45590", "CVE-2025-0002"]],
+      ["4.20.0", undefined],
+      ["4.21.3", undefined],
+    ])
+  })
+
   it("marks npm's blocked candidates with their badge", () => {
     const left = dependency({
       candidates: [
