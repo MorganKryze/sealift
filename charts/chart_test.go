@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -59,6 +60,25 @@ func render(t *testing.T, args ...string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decode(out)
+}
+
+// renderRelease renders the chart as render does, under another release name.
+func renderRelease(t *testing.T, release string, args ...string) []map[string]any {
+	t.Helper()
+	out, err := run(t, append([]string{"template", release, chartDir, "-f", testValues}, args...)...)
+	if err != nil {
+		t.Fatalf("render %s %v: %v", release, args, err)
+	}
+	docs, err := decode(out)
+	if err != nil {
+		t.Fatalf("decode %s: %v", release, err)
+	}
+	return docs
+}
+
+// decode splits a multi-document YAML stream, dropping empty documents.
+func decode(out string) ([]map[string]any, error) {
 	dec := yaml.NewDecoder(strings.NewReader(out))
 	var docs []map[string]any
 	for {
@@ -619,6 +639,112 @@ func TestChartStorage(t *testing.T) {
 		psc := at(deployment(t), "spec", "template", "spec", "securityContext")
 		if at(psc, "fsGroup") != 2000 || at(psc, "runAsGroup") != 2000 || at(psc, "runAsUser") != 10000 {
 			t.Errorf("pod securityContext = %v, want user 10000, group and fsGroup 2000", psc)
+		}
+	})
+}
+
+// identityArgs turn on every object whose name derives from the chart's.
+var identityArgs = []string{"--set", "ingress.enabled=true", "--set", "ingress.host=sealift.example.internal",
+	"--set", "ingress.auth.url=https://auth.example.internal/oauth2/auth",
+	"--set", "ingress.auth.signin=https://auth.example.internal/oauth2/start",
+	"--set", "ca.pem=stand-in"}
+
+// identity holds what an upgrade must keep for the release to adopt its
+// objects and its claim: names, selectors, labels the selectors match, the
+// claim's keep annotations and the names the pod refers to. The chart and
+// version labels are left out, since they change with every release.
+func identity(docs []map[string]any) map[string]any {
+	objects := kinds(docs)
+	sort.Strings(objects)
+	id := map[string]any{"objects": objects}
+	for _, d := range docs {
+		switch d["kind"] {
+		case "Deployment":
+			id["deployment.selector"] = at(d, "spec", "selector")
+			id["pod.labels"] = at(d, "spec", "template", "metadata", "labels")
+			vols, _ := at(d, "spec", "template", "spec", "volumes").([]any)
+			for _, v := range vols {
+				if cm := at(v, "configMap", "name"); cm != nil {
+					id["pod.configMap."+fmt.Sprint(at(v, "name"))] = cm
+				}
+				if claim := at(v, "persistentVolumeClaim", "claimName"); claim != nil {
+					id["pod.claimName"] = claim
+				}
+			}
+		case "Service":
+			id["service.selector"] = at(d, "spec", "selector")
+		case "NetworkPolicy":
+			id["networkPolicy.podSelector"] = at(d, "spec", "podSelector")
+		case "PersistentVolumeClaim":
+			id["claim.name"] = at(d, "metadata", "name")
+			id["claim.annotations"] = at(d, "metadata", "annotations")
+		case "Ingress":
+			id["ingress.tlsSecret"] = at(d, "spec", "tls", 0, "secretName")
+			id["ingress.backend"] = at(d, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name")
+		}
+	}
+	return id
+}
+
+func TestChartNames(t *testing.T) {
+	t.Run("an override of sealift renders every name chart 0.12.0 rendered", func(t *testing.T) {
+		for _, release := range []string{"sealift", "sealift-import", "rel"} {
+			raw, err := os.ReadFile(filepath.Join("testdata", "v0.12.0", release+".yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			golden, err := decode(string(raw))
+			if err != nil {
+				t.Fatalf("decode the 0.12.0 render of %s: %v", release, err)
+			}
+			want := identity(golden)
+			if want["claim.name"] == nil || want["pod.claimName"] != want["claim.name"] {
+				t.Fatalf("the 0.12.0 render of %s holds no claim the pod mounts: %v", release, want)
+			}
+			got := identity(renderRelease(t, release, append(append([]string{}, identityArgs...), "--set", "nameOverride=sealift")...))
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s:\ngot  %v\nwant %v", release, got, want)
+			}
+		}
+	})
+	t.Run("an override names every object and label from it", func(t *testing.T) {
+		docs := renderRelease(t, "rel", append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...)
+		for _, d := range docs {
+			name := fmt.Sprint(at(d, "metadata", "name"))
+			if name != "rel-imports" && !strings.HasPrefix(name, "rel-imports-") {
+				t.Errorf("%v named %s, want rel-imports or rel-imports-*", d["kind"], name)
+			}
+			if got := at(d, "metadata", "labels", "app.kubernetes.io/name"); got != "imports" {
+				t.Errorf("%v %s: app.kubernetes.io/name = %v, want imports", d["kind"], name, got)
+			}
+		}
+		id := identity(docs)
+		for _, key := range []string{"deployment.selector", "pod.labels", "service.selector", "networkPolicy.podSelector"} {
+			if !strings.Contains(fmt.Sprint(id[key]), "app.kubernetes.io/name:imports") {
+				t.Errorf("%s = %v, want app.kubernetes.io/name imports", key, id[key])
+			}
+		}
+		for key, want := range map[string]string{"claim.name": "rel-imports", "pod.claimName": "rel-imports", "ingress.tlsSecret": "rel-imports-tls",
+			"ingress.backend": "rel-imports", "pod.configMap.settings": "rel-imports-settings", "pod.configMap.ca": "rel-imports-ca"} {
+			if id[key] != want {
+				t.Errorf("%s = %v, want %s", key, id[key], want)
+			}
+		}
+	})
+	t.Run("an override that is not a DNS label is refused", func(t *testing.T) {
+		for _, v := range []string{"Sealift", "-x", "x-", "a_b", "a.b", strings.Repeat("a", 64)} {
+			_, err := render(t, "--set", "nameOverride="+v)
+			want := "nameOverride must be a DNS label, got " + v
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		}
+	})
+	t.Run("an override of 63 characters is accepted", func(t *testing.T) {
+		v := strings.Repeat("a", 63)
+		pvc := find(t, mustRender(t, "--set", "nameOverride="+v), "PersistentVolumeClaim", "")
+		if got := at(pvc, "metadata", "labels", "app.kubernetes.io/name"); got != v {
+			t.Errorf("app.kubernetes.io/name = %v, want %s", got, v)
 		}
 	})
 }

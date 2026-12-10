@@ -3,6 +3,11 @@
 # No value holds a credential. The Nexus password and the MinIO keys come
 # from the Secret that secret.name names.
 
+# Names every object and the app.kubernetes.io/name label. Empty means the
+# chart's name. Set it to sealift when upgrading a release of the chart
+# sealift, so the claim and every name stay.
+nameOverride: ""
+
 image:
   repository: ghcr.io/morgankryze/sealift-import
   # Empty means the chart's appVersion.
