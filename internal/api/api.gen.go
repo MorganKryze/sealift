@@ -727,7 +727,7 @@ type Export struct {
 	// Requirements The requirements files a pip seal rewrote. Absent for an export that moved no pin, an npm export, or an export written before rewritten files.
 	Requirements *ExportRequirements `json:"requirements,omitempty"`
 
-	// Size Bytes of the archive, as its manifest.json records them. Absent until the export is done, and from an export whose manifest records none.
+	// Size Bytes of the archive, as its manifest.json records them. Absent until the manifest is written, and from an export whose manifest records none.
 	Size *int64 `json:"size,omitempty"`
 
 	// State State of a job and of the directory it writes

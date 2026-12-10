@@ -3386,7 +3386,7 @@ components:
           format: int64
           description: >-
             Bytes of the archive, as its manifest.json records them. Absent
-            until the export is done, and from an export whose manifest
+            until the manifest is written, and from an export whose manifest
             records none.
         failure:
           $ref: "#/components/schemas/Failure"

@@ -1615,7 +1615,7 @@ export interface components {
             files?: string[];
             /**
              * Format: int64
-             * @description Bytes of the archive, as its manifest.json records them. Absent until the export is done, and from an export whose manifest records none.
+             * @description Bytes of the archive, as its manifest.json records them. Absent until the manifest is written, and from an export whose manifest records none.
              */
             size?: number;
             failure?: components["schemas"]["Failure"];
