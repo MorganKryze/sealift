@@ -748,6 +748,18 @@ func TestChartNames(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a release name that holds the override is the full name", func(t *testing.T) {
+		id := identity(renderRelease(t, "imports-prod", append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...))
+		if id["claim.name"] != "imports-prod" || id["ingress.backend"] != "imports-prod" {
+			t.Errorf("claim %v, backend %v, want imports-prod", id["claim.name"], id["ingress.backend"])
+		}
+	})
+	t.Run("a null override falls back to the chart name", func(t *testing.T) {
+		pvc := find(t, mustRender(t, "--set", "nameOverride=null"), "PersistentVolumeClaim", "")
+		if got := at(pvc, "metadata", "name"); got != "rel-sealift-import" {
+			t.Errorf("claim = %v, want rel-sealift-import", got)
+		}
+	})
 	t.Run("an override that is not a DNS label is refused", func(t *testing.T) {
 		for _, v := range []string{"Sealift", "-x", "x-", "a_b", "a.b", strings.Repeat("a", 64)} {
 			_, err := render(t, "--set", "nameOverride="+v)
@@ -1094,7 +1106,7 @@ func TestChartIngress(t *testing.T) {
 	t.Run("an address without http or https is refused", func(t *testing.T) {
 		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
 			for _, v := range []string{"auth.example.internal/oauth2/auth", "ftp://auth.example.internal/oauth2/auth",
-				"xhttps://auth.example.internal/oauth2/auth", "https:auth.example.internal"} {
+				"xhttps://auth.example.internal/oauth2/auth", "https:auth.example.internal", "https:/auth.example.internal"} {
 				_, err := render(t, append(append([]string{}, ingressValues...), "--set", key+"="+v)...)
 				want := key + " must be an http or https address, got " + v
 				if err == nil || !strings.Contains(err.Error(), want) {
