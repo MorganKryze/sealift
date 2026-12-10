@@ -381,7 +381,9 @@ func TestHelmPageListsTheSignInSwitch(t *testing.T) {
 		"| `ingress.auth.enabled` | `true` |",
 		"| `ingress.auth.url` | required while sign-in is on |",
 		"| `ingress.auth.signin` | required while sign-in is on |",
-		"`enabled: no`", "`\"false\"`")
+		"`enabled: no`", "`\"false\"`", "| `nameOverride` | empty |")
+	holds(t, "the Helm page", helm,
+		"the chart `sealift-import`", "oci://ghcr.io/morgankryze/charts/sealift-import")
 	holds(t, "the ingress section", section(t, helm, "## The ingress and the network policy"),
 		"ingress.auth.enabled", "(runbook.md#sign-in-at-a-proxy-outside-the-cluster)")
 	notes, err := filepath.Glob(filepath.Join("..", "charts", "*", "templates", "NOTES.txt"))
@@ -466,7 +468,9 @@ func TestChangelogMarksTheRenameBreaking(t *testing.T) {
 		"Never replace the old Application with the new example named `sealift-import`")
 	// Only an unquoted no, off or n reads as false besides false itself.
 	holds(t, "the Unreleased Added section", section(t, unreleased, "### Added"),
-		"A null `enabled` reads as true", "`no`, `off` or `n`")
+		"A null `enabled` reads as true", "`no`, `off` or `n`",
+		// What the install notes print with sign-in off.
+		"The install notes then say", "16k")
 	if oldChartPath.MatchString(unreleased) {
 		t.Error("the Unreleased section names the old chart path or address")
 	}
