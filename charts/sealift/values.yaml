@@ -98,7 +98,9 @@ ingress:
     # True: the Ingress signs users in through the two addresses below. Set
     # false when a proxy outside the cluster signs users in and sets the
     # header token.header names; url and signin then stay empty. Only the
-    # boolean false turns sign-in off.
+    # boolean false turns sign-in off. YAML reads an unquoted no, off or n
+    # as that false; a null enabled reads as true; a quoted "false" is
+    # refused.
     enabled: true
     # The oauth2-proxy address ingress-nginx asks before it serves a request.
     url: ""
