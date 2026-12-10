@@ -624,7 +624,7 @@ Up to 0.12.0, the chart was named `sealift`. From the next release it is named `
 
 Keep the Application's name `sealift`. Argo CD names the release after the Application, and the release's name and `nameOverride` together give every object its name. Never replace the old Application with the example of `deploy/argocd/`, which is named `sealift-import`: `helm template sealift-import sealift-import-0.12.0.tgz --set nameOverride=sealift` renders the claim `sealift-import`, a new empty claim.
 
-1. Take [the backup](#backup-and-restore) and run [the check](#checking-that-no-import-runs), as steps 1 and 4 above say, on `deploy/sealift` in place of `deploy/sealift-import`: the release keeps the name `sealift` until the override is in.
+1. Take [the backup](#backup-and-restore) and run [the check](#checking-that-no-import-runs), as steps 1 and 4 above say, on `deploy/sealift` in place of `deploy/sealift-import`: the release keeps the name `sealift` before and after the upgrade.
 2. Carry the new chart through [Harbor](#from-ghcr-through-the-key-into-harbor). It lands beside the old one, under the name `sealift-import`.
 3. Add this line to `<values-path>/values.yaml`, and commit it before you change the Application:
 
