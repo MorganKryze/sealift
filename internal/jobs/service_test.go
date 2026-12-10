@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -1632,6 +1635,51 @@ func TestAPipExportCancelledWhileQueuedKeepsItsSelection(t *testing.T) {
 		if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
 			t.Errorf("ExportInfo = %+v, want cancelled with selection %#v", info, sel)
 		}
+	}
+}
+
+// A pip export cancelled while it runs records the selection its request
+// named, which the run itself writes on its way out.
+func TestAPipExportCancelledWhileRunningKeepsItsSelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"})
+	// The run's malware check waits on this OSV until the cancel ends it.
+	asked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(asked) })
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		stalled.Close()
+	})
+	f.svc.SetOSV(&osv.Client{URL: stalled.URL})
+
+	sel := map[string][]string{"attrs": {"23.1.1"}, "zipp": {"3.19.2"}}
+	queued, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatalf("QueueExport: %v", err)
+	}
+	select {
+	case <-asked:
+	case <-time.After(jobHangLimit):
+		t.Fatal("the export never reached its malware check")
+	}
+	if _, err := f.svc.Cancel(f.a.Project.ID, "export", queued.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.a.Project.ID, "export", queued.ID)
+
+	info, err := f.st.ExportInfo(f.a.Project.ID, queued.ID)
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+		t.Errorf("ExportInfo = %+v, want cancelled with selection %#v", info, sel)
 	}
 }
 
