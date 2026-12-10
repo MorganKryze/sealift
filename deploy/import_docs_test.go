@@ -306,6 +306,20 @@ func TestRunbookOuterProxyChecks(t *testing.T) {
 	// A 401 to the forged request through the proxy means the forged value
 	// reached the service, so the page must call it a failure.
 	holds(t, "the outer proxy checks", checks, "a `401` there is a failure")
+	for _, c := range []struct {
+		row   string
+		holds []string
+		lacks string
+	}{
+		{"| 8. A forged header", []string{"`200`"}, "`401`"},
+		{"| 9. Past the proxy", []string{"`401`", "`absent`"}, "`200`"},
+	} {
+		expected := strings.Split(tableRow(t, checks, c.row), " | ")[1]
+		holds(t, c.row+"'s expected result", expected, c.holds...)
+		if strings.Contains(expected, c.lacks) {
+			t.Errorf("%s's expected result holds %s: %q", c.row, c.lacks, expected)
+		}
+	}
 }
 
 func TestTroubleshootingTells403Apart(t *testing.T) {
@@ -345,7 +359,8 @@ func TestSecurityNamesTheSignInSwitch(t *testing.T) {
 	holds(t, "the guarantees", section(t, sec, "## What sealift guarantees"),
 		"unless `ingress.auth.enabled` is false")
 	holds(t, "the limits", section(t, sec, "## What it does not"),
-		"`ingress.auth.enabled: false`", "the proxy in front of the cluster", "on every request", "lets the client choose the token")
+		"With `ingress.auth.enabled: false`, the proxy in front of the cluster sets the header and decides its value: "+
+			"a proxy that does not replace it on every request lets the client choose the token.")
 	holds(t, "the limits", section(t, sec, "## What it does not"),
 		"in clear", "a network that only that proxy and the cluster share", "`proxy_ssl_`",
 		"every host under the cookie domain", "replay it to the import")
