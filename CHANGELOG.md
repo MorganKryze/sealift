@@ -6,6 +6,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `sealift import` and `sealift import-server` name why a settings file, or a file it points to, cannot be read: `permission denied for uid <uid> gid <gid>` or `it is a directory`, where they said `cannot be read` alone. A `caFile` that is a directory now stops the start. [Troubleshooting](docs/troubleshooting.md) gives the fix for each.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
