@@ -92,8 +92,8 @@ func TestImportDocProblemsCatchTheOldLines(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.12.0",
-		"   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar",
+		"   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.13.0",
+		"   shasum -a 256 sealift-import-0.13.0.tgz sealift-import-0.13.0.image.tar",
 		"`charts/sealift-import/values-example.yaml` lists the drop-ins with placeholders.",
 	} {
 		if p := importDocProblems("helm.md", line); len(p) != 0 {
@@ -461,17 +461,17 @@ func TestUpgradeFromTheSealiftChartSetsTheOverrideFirst(t *testing.T) {
 }
 
 func TestChangelogMarksTheRenameBreaking(t *testing.T) {
-	unreleased := section(t, readDoc(t, "CHANGELOG.md"), "## [Unreleased]")
-	holds(t, "the Unreleased Changed section", section(t, unreleased, "### Changed"),
+	release := section(t, readDoc(t, "CHANGELOG.md"), "## [0.13.0] - 2026-12-10")
+	holds(t, "the 0.13.0 Changed section", section(t, release, "### Changed"),
 		"oci://ghcr.io/morgankryze/charts/sealift-import", "nameOverride: sealift", "breaking",
 		"`chart:`", "`targetRevision`", "keeps its name `sealift`", "empty claim",
 		"Never replace the old Application with the new example named `sealift-import`")
 	// Only an unquoted no, off or n reads as false besides false itself.
-	holds(t, "the Unreleased Added section", section(t, unreleased, "### Added"),
+	holds(t, "the 0.13.0 Added section", section(t, release, "### Added"),
 		"A null `enabled` reads as true", "`no`, `off` or `n`",
 		// What the install notes print with sign-in off.
 		"The install notes then say", "16k")
-	if oldChartPath.MatchString(unreleased) {
+	if oldChartPath.MatchString(release) {
 		t.Error("the Unreleased section names the old chart path or address")
 	}
 }
