@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	chartDir   = "sealift"
+	chartDir   = "sealift-import"
 	testValues = "testdata/values.yaml"
 	testPEM    = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfeijnGwLPX7OsM+Psi9HTKFkPKEFMZVWaXDua1BTEOA=\n-----END PUBLIC KEY-----\n"
 	// testCA is a stand-in: nothing parses it.
@@ -454,7 +454,7 @@ func TestChartRefusesPlaceholdersInEveryValue(t *testing.T) {
 
 func settingsOf(t *testing.T, docs []map[string]any) string {
 	t.Helper()
-	s, _ := at(find(t, docs, "ConfigMap", "rel-sealift-settings"), "data", "settings.yaml").(string)
+	s, _ := at(find(t, docs, "ConfigMap", "rel-sealift-import-settings"), "data", "settings.yaml").(string)
 	if s == "" {
 		t.Fatal("the settings ConfigMap holds no settings.yaml")
 	}
@@ -507,13 +507,13 @@ func TestChartSecretsComeFromOneSecret(t *testing.T) {
 func TestChartPublicKey(t *testing.T) {
 	t.Run("PEM in the values", func(t *testing.T) {
 		docs := mustRender(t)
-		cm := find(t, docs, "ConfigMap", "rel-sealift-public-key")
+		cm := find(t, docs, "ConfigMap", "rel-sealift-import-public-key")
 		if got := at(cm, "data", "public-key.pem"); got != testPEM {
 			t.Errorf("public-key.pem = %q, want the test key", got)
 		}
 		d := find(t, docs, "Deployment", "")
-		if got := at(volume(t, d, "public-key"), "configMap", "name"); got != "rel-sealift-public-key" {
-			t.Errorf("public-key volume = %v, want rel-sealift-public-key", got)
+		if got := at(volume(t, d, "public-key"), "configMap", "name"); got != "rel-sealift-import-public-key" {
+			t.Errorf("public-key volume = %v, want rel-sealift-import-public-key", got)
 		}
 		if m := mount(d, "public-key"); m == nil || m["readOnly"] != true || m["mountPath"] != "/etc/sealift/public-key" {
 			t.Errorf("public-key mount = %v, want read-only at /etc/sealift/public-key", m)
@@ -544,12 +544,12 @@ func TestChartCA(t *testing.T) {
 		if m := mount(d, "ca"); m == nil || m["readOnly"] != true || m["mountPath"] != "/etc/sealift/ca" {
 			t.Errorf("ca mount = %v, want read-only at /etc/sealift/ca", m)
 		}
-		cm := find(t, docs, "ConfigMap", "rel-sealift-ca")
+		cm := find(t, docs, "ConfigMap", "rel-sealift-import-ca")
 		if got := at(cm, "data", "ca.pem"); got != testCA {
 			t.Errorf("ca.pem = %v, want the given PEM", got)
 		}
-		if got := at(volume(t, d, "ca"), "configMap", "name"); got != "rel-sealift-ca" {
-			t.Errorf("ca volume = %v, want rel-sealift-ca", got)
+		if got := at(volume(t, d, "ca"), "configMap", "name"); got != "rel-sealift-import-ca" {
+			t.Errorf("ca volume = %v, want rel-sealift-import-ca", got)
 		}
 	})
 	t.Run("an existing ConfigMap", func(t *testing.T) {
@@ -707,6 +707,23 @@ func TestChartNames(t *testing.T) {
 			}
 		}
 	})
+	t.Run("names follow sealift-import without an override", func(t *testing.T) {
+		for release, want := range map[string]string{"sealift-import": "sealift-import", "rel": "rel-sealift-import"} {
+			docs := renderRelease(t, release, identityArgs...)
+			for _, d := range docs {
+				name := fmt.Sprint(at(d, "metadata", "name"))
+				if name != want && !strings.HasPrefix(name, want+"-") {
+					t.Errorf("%s: %v named %s, want %s or %s-*", release, d["kind"], name, want, want)
+				}
+				if got := at(d, "metadata", "labels", "app.kubernetes.io/name"); got != "sealift-import" {
+					t.Errorf("%s: %v %s: app.kubernetes.io/name = %v, want sealift-import", release, d["kind"], name, got)
+				}
+			}
+			if id := identity(docs); id["claim.name"] != want || id["pod.claimName"] != want {
+				t.Errorf("%s: claim %v mounted as %v, want %s", release, id["claim.name"], id["pod.claimName"], want)
+			}
+		}
+	})
 	t.Run("an override names every object and label from it", func(t *testing.T) {
 		docs := renderRelease(t, "rel", append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...)
 		for _, d := range docs {
@@ -752,7 +769,7 @@ func TestChartNames(t *testing.T) {
 func TestChartNotes(t *testing.T) {
 	notes := installNotes(t)
 	for _, want := range []string{
-		"kubectl -n default logs deploy/rel-sealift",
+		"kubectl -n default logs deploy/rel-sealift-import",
 		"sealift-import",
 		"nexus-password", "minio-access-key", "minio-secret-key",
 		"Trusted key",
@@ -926,11 +943,11 @@ func TestChartIngress(t *testing.T) {
 	if got := at(ing, "spec", "rules", 0, "host"); got != "sealift.example.internal" {
 		t.Errorf("host = %v", got)
 	}
-	if got := at(ing, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name"); got != "rel-sealift" {
-		t.Errorf("backend = %v, want rel-sealift", got)
+	if got := at(ing, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name"); got != "rel-sealift-import" {
+		t.Errorf("backend = %v, want rel-sealift-import", got)
 	}
-	if got := at(ing, "spec", "tls", 0, "secretName"); got != "rel-sealift-tls" {
-		t.Errorf("tls secret = %v, want rel-sealift-tls", got)
+	if got := at(ing, "spec", "tls", 0, "secretName"); got != "rel-sealift-import-tls" {
+		t.Errorf("tls secret = %v, want rel-sealift-import-tls", got)
 	}
 	t.Run("a named TLS secret", func(t *testing.T) {
 		ing := find(t, mustRender(t, append(ingressValues, "--set", "ingress.tls.secretName=sealift-tls", "--set", "ingress.className=nginx")...), "Ingress", "")
@@ -1235,7 +1252,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 		for _, want := range []string{
 			"kubectl -n <other-namespace> run reach-check",
 			"--image=ghcr.io/morgankryze/sealift-import:0.12.0 --command -- bash -c '",
-			`addr=$(timeout 5 getent hosts rel-sealift.default.svc); case $? in `,
+			`addr=$(timeout 5 getent hosts rel-sealift-import.default.svc); case $? in `,
 			`0) addr=${addr%% *}; echo "resolved $addr" ;; `,
 			`124) echo "not resolved: timeout"; exit ;; `,
 			`*) echo "not resolved: unknown name"; exit ;; esac; `,
@@ -1250,7 +1267,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 			"print a resolve line, then a connect line when the name resolves",
 			`"reached" means the network plugin ignores the policy.`,
 			`"blocked: Connection refused" means nothing answers behind the address`,
-			"get endpoints rel-sealift",
+			"get endpoints rel-sealift-import",
 			"proves nothing",
 		} {
 			if !strings.Contains(notes, want) {
