@@ -103,7 +103,7 @@ func TestArgoCDExamples(t *testing.T) {
 	var chart struct {
 		AppVersion string `yaml:"appVersion"`
 	}
-	load(t, "../charts/sealift/Chart.yaml", &chart)
+	load(t, "../charts/sealift-import/Chart.yaml", &chart)
 	if chart.AppVersion == "" {
 		t.Fatal("chart has no appVersion")
 	}
@@ -135,6 +135,9 @@ func TestArgoCDExamples(t *testing.T) {
 	}
 
 	var app struct {
+		Metadata struct {
+			Name string
+		}
 		Spec struct {
 			Destination struct {
 				Namespace string
@@ -152,6 +155,9 @@ func TestArgoCDExamples(t *testing.T) {
 		}
 	}
 	load(t, "argocd/application.yaml", &app)
+	if app.Metadata.Name != "sealift-import" {
+		t.Errorf("application name = %q, want sealift-import", app.Metadata.Name)
+	}
 	if len(app.Spec.Sources) != 2 {
 		t.Fatalf("sources = %d, want 2", len(app.Spec.Sources))
 	}
@@ -160,7 +166,7 @@ func TestArgoCDExamples(t *testing.T) {
 		if s.Ref == "values" {
 			hasRef = true
 		}
-		if s.Chart == "sealift" {
+		if s.Chart == "sealift-import" {
 			hasChart = true
 			if s.TargetRevision != chart.AppVersion {
 				t.Errorf("targetRevision = %q, want appVersion %q", s.TargetRevision, chart.AppVersion)
@@ -168,7 +174,7 @@ func TestArgoCDExamples(t *testing.T) {
 		}
 	}
 	if !hasRef || !hasChart {
-		t.Errorf("sources: ref values = %v, chart sealift = %v", hasRef, hasChart)
+		t.Errorf("sources: ref values = %v, chart sealift-import = %v", hasRef, hasChart)
 	}
 	if app.Spec.Destination.Namespace != "<namespace>" {
 		t.Errorf("destination namespace = %q, want the <namespace> placeholder", app.Spec.Destination.Namespace)

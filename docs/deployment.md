@@ -396,6 +396,12 @@ sealift: this image runs the collection role; sealift import-server runs from gh
 
 In the lab, at commit 56d33ff, the importer opened a copy of an import volume that 0.9.0 wrote, under `--cap-drop ALL`, a read-only root and user 10000. It listed the same 24 imports with the same states and attempts, left the 25 records' sha256 unchanged, and ran a new import to `complete`. 0.9.0 then opened the copy again and listed the same imports plus the new one.
 
+### From 0.12.0
+
+The collection side changes nothing: `ghcr.io/morgankryze/sealift` keeps running it on the same volume.
+
+The import chart is renamed `sealift-import`, as the image it runs, and publishes to `oci://ghcr.io/morgankryze/charts/sealift-import`. An install upgraded from the `sealift` chart adds `nameOverride: sealift` to its values before it changes the chart, and keeps its Argo CD Application's name `sealift`. Without both, the release gets new names and an empty claim beside the kept one. [The runbook](runbook.md#from-the-sealift-chart) gives the steps and the recovery.
+
 ### Rolling back
 
 Stop the new release and start 0.7.0 on the same volume. 0.7.0 reads the records, the key and `private/settings.json` as it left them, and uses the pinned Trivy, which it finds active. Values set only in the policy file do not apply under 0.7.0. In the lab, at commit 8f5f3df, 0.7.0 opened the copy again after the upgrade, listed the same records, and answered healthy.

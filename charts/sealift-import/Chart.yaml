@@ -1,5 +1,5 @@
 apiVersion: v2
-name: sealift
+name: sealift-import
 description: The import service of sealift, for the air-gapped side.
 type: application
 version: 0.12.0

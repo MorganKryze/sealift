@@ -20,5 +20,8 @@ publicKey:
 ingress:
   host: <import-host>
   auth:
+    # Sign-in stays on here. When a proxy outside the cluster signs users
+    # in, set enabled: false and delete url and signin.
+    # enabled: false
     url: <oauth2-proxy-auth-url>
     signin: <oauth2-proxy-signin-url>

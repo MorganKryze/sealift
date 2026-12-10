@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ import (
 )
 
 const (
-	chartDir   = "sealift"
+	chartDir   = "sealift-import"
 	testValues = "testdata/values.yaml"
 	testPEM    = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfeijnGwLPX7OsM+Psi9HTKFkPKEFMZVWaXDua1BTEOA=\n-----END PUBLIC KEY-----\n"
 	// testCA is a stand-in: nothing parses it.
@@ -58,6 +60,25 @@ func render(t *testing.T, args ...string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decode(out)
+}
+
+// renderRelease renders the chart as render does, under another release name.
+func renderRelease(t *testing.T, release string, args ...string) []map[string]any {
+	t.Helper()
+	out, err := run(t, append([]string{"template", release, chartDir, "-f", testValues}, args...)...)
+	if err != nil {
+		t.Fatalf("render %s %v: %v", release, args, err)
+	}
+	docs, err := decode(out)
+	if err != nil {
+		t.Fatalf("decode %s: %v", release, err)
+	}
+	return docs
+}
+
+// decode splits a multi-document YAML stream, dropping empty documents.
+func decode(out string) ([]map[string]any, error) {
 	dec := yaml.NewDecoder(strings.NewReader(out))
 	var docs []map[string]any
 	for {
@@ -433,7 +454,7 @@ func TestChartRefusesPlaceholdersInEveryValue(t *testing.T) {
 
 func settingsOf(t *testing.T, docs []map[string]any) string {
 	t.Helper()
-	s, _ := at(find(t, docs, "ConfigMap", "rel-sealift-settings"), "data", "settings.yaml").(string)
+	s, _ := at(find(t, docs, "ConfigMap", "rel-sealift-import-settings"), "data", "settings.yaml").(string)
 	if s == "" {
 		t.Fatal("the settings ConfigMap holds no settings.yaml")
 	}
@@ -486,13 +507,13 @@ func TestChartSecretsComeFromOneSecret(t *testing.T) {
 func TestChartPublicKey(t *testing.T) {
 	t.Run("PEM in the values", func(t *testing.T) {
 		docs := mustRender(t)
-		cm := find(t, docs, "ConfigMap", "rel-sealift-public-key")
+		cm := find(t, docs, "ConfigMap", "rel-sealift-import-public-key")
 		if got := at(cm, "data", "public-key.pem"); got != testPEM {
 			t.Errorf("public-key.pem = %q, want the test key", got)
 		}
 		d := find(t, docs, "Deployment", "")
-		if got := at(volume(t, d, "public-key"), "configMap", "name"); got != "rel-sealift-public-key" {
-			t.Errorf("public-key volume = %v, want rel-sealift-public-key", got)
+		if got := at(volume(t, d, "public-key"), "configMap", "name"); got != "rel-sealift-import-public-key" {
+			t.Errorf("public-key volume = %v, want rel-sealift-import-public-key", got)
 		}
 		if m := mount(d, "public-key"); m == nil || m["readOnly"] != true || m["mountPath"] != "/etc/sealift/public-key" {
 			t.Errorf("public-key mount = %v, want read-only at /etc/sealift/public-key", m)
@@ -523,12 +544,12 @@ func TestChartCA(t *testing.T) {
 		if m := mount(d, "ca"); m == nil || m["readOnly"] != true || m["mountPath"] != "/etc/sealift/ca" {
 			t.Errorf("ca mount = %v, want read-only at /etc/sealift/ca", m)
 		}
-		cm := find(t, docs, "ConfigMap", "rel-sealift-ca")
+		cm := find(t, docs, "ConfigMap", "rel-sealift-import-ca")
 		if got := at(cm, "data", "ca.pem"); got != testCA {
 			t.Errorf("ca.pem = %v, want the given PEM", got)
 		}
-		if got := at(volume(t, d, "ca"), "configMap", "name"); got != "rel-sealift-ca" {
-			t.Errorf("ca volume = %v, want rel-sealift-ca", got)
+		if got := at(volume(t, d, "ca"), "configMap", "name"); got != "rel-sealift-import-ca" {
+			t.Errorf("ca volume = %v, want rel-sealift-import-ca", got)
 		}
 	})
 	t.Run("an existing ConfigMap", func(t *testing.T) {
@@ -622,10 +643,158 @@ func TestChartStorage(t *testing.T) {
 	})
 }
 
+// identityArgs turn on every object whose name derives from the chart's.
+var identityArgs = []string{"--set", "ingress.enabled=true", "--set", "ingress.host=sealift.example.internal",
+	"--set", "ingress.auth.url=https://auth.example.internal/oauth2/auth",
+	"--set", "ingress.auth.signin=https://auth.example.internal/oauth2/start",
+	"--set", "ca.pem=stand-in"}
+
+// identity holds what an upgrade must keep for the release to adopt its
+// objects and its claim: names, selectors, labels the selectors match, the
+// claim's keep annotations and the names the pod refers to. The chart and
+// version labels are left out, since they change with every release.
+func identity(docs []map[string]any) map[string]any {
+	objects := kinds(docs)
+	sort.Strings(objects)
+	id := map[string]any{"objects": objects}
+	for _, d := range docs {
+		switch d["kind"] {
+		case "Deployment":
+			id["deployment.selector"] = at(d, "spec", "selector")
+			id["pod.labels"] = at(d, "spec", "template", "metadata", "labels")
+			vols, _ := at(d, "spec", "template", "spec", "volumes").([]any)
+			for _, v := range vols {
+				if cm := at(v, "configMap", "name"); cm != nil {
+					id["pod.configMap."+fmt.Sprint(at(v, "name"))] = cm
+				}
+				if claim := at(v, "persistentVolumeClaim", "claimName"); claim != nil {
+					id["pod.claimName"] = claim
+				}
+			}
+		case "Service":
+			id["service.selector"] = at(d, "spec", "selector")
+		case "NetworkPolicy":
+			id["networkPolicy.podSelector"] = at(d, "spec", "podSelector")
+		case "PersistentVolumeClaim":
+			id["claim.name"] = at(d, "metadata", "name")
+			id["claim.annotations"] = at(d, "metadata", "annotations")
+		case "Ingress":
+			id["ingress.tlsSecret"] = at(d, "spec", "tls", 0, "secretName")
+			id["ingress.backend"] = at(d, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name")
+		}
+	}
+	return id
+}
+
+func TestChartNames(t *testing.T) {
+	t.Run("an override of sealift renders every name chart 0.12.0 rendered", func(t *testing.T) {
+		for _, release := range []string{"sealift", "sealift-import", "rel"} {
+			raw, err := os.ReadFile(filepath.Join("testdata", "v0.12.0", release+".yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			golden, err := decode(string(raw))
+			if err != nil {
+				t.Fatalf("decode the 0.12.0 render of %s: %v", release, err)
+			}
+			want := identity(golden)
+			if want["claim.name"] == nil || want["pod.claimName"] != want["claim.name"] {
+				t.Fatalf("the 0.12.0 render of %s holds no claim the pod mounts: %v", release, want)
+			}
+			got := identity(renderRelease(t, release, append(append([]string{}, identityArgs...), "--set", "nameOverride=sealift")...))
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s:\ngot  %v\nwant %v", release, got, want)
+			}
+		}
+	})
+	t.Run("names follow sealift-import without an override", func(t *testing.T) {
+		for release, want := range map[string]string{"sealift-import": "sealift-import", "rel": "rel-sealift-import"} {
+			docs := renderRelease(t, release, identityArgs...)
+			for _, d := range docs {
+				name := fmt.Sprint(at(d, "metadata", "name"))
+				if name != want && !strings.HasPrefix(name, want+"-") {
+					t.Errorf("%s: %v named %s, want %s or %s-*", release, d["kind"], name, want, want)
+				}
+				if got := at(d, "metadata", "labels", "app.kubernetes.io/name"); got != "sealift-import" {
+					t.Errorf("%s: %v %s: app.kubernetes.io/name = %v, want sealift-import", release, d["kind"], name, got)
+				}
+			}
+			if id := identity(docs); id["claim.name"] != want || id["pod.claimName"] != want {
+				t.Errorf("%s: claim %v mounted as %v, want %s", release, id["claim.name"], id["pod.claimName"], want)
+			}
+		}
+	})
+	t.Run("an override names every object and label from it", func(t *testing.T) {
+		docs := renderRelease(t, "rel", append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...)
+		for _, d := range docs {
+			name := fmt.Sprint(at(d, "metadata", "name"))
+			if name != "rel-imports" && !strings.HasPrefix(name, "rel-imports-") {
+				t.Errorf("%v named %s, want rel-imports or rel-imports-*", d["kind"], name)
+			}
+			if got := at(d, "metadata", "labels", "app.kubernetes.io/name"); got != "imports" {
+				t.Errorf("%v %s: app.kubernetes.io/name = %v, want imports", d["kind"], name, got)
+			}
+		}
+		id := identity(docs)
+		for _, key := range []string{"deployment.selector", "pod.labels", "service.selector", "networkPolicy.podSelector"} {
+			if !strings.Contains(fmt.Sprint(id[key]), "app.kubernetes.io/name:imports") {
+				t.Errorf("%s = %v, want app.kubernetes.io/name imports", key, id[key])
+			}
+		}
+		for key, want := range map[string]string{"claim.name": "rel-imports", "pod.claimName": "rel-imports", "ingress.tlsSecret": "rel-imports-tls",
+			"ingress.backend": "rel-imports", "pod.configMap.settings": "rel-imports-settings", "pod.configMap.ca": "rel-imports-ca"} {
+			if id[key] != want {
+				t.Errorf("%s = %v, want %s", key, id[key], want)
+			}
+		}
+	})
+	t.Run("a release name that holds the override is the full name", func(t *testing.T) {
+		// prod-imports holds the override after its start, so a prefix test
+		// in place of the substring test would name it prod-imports-imports.
+		for _, release := range []string{"imports-prod", "prod-imports"} {
+			id := identity(renderRelease(t, release, append(append([]string{}, identityArgs...), "--set", "nameOverride=imports")...))
+			if id["claim.name"] != release || id["ingress.backend"] != release {
+				t.Errorf("%s: claim %v, backend %v, want %s", release, id["claim.name"], id["ingress.backend"], release)
+			}
+		}
+	})
+	t.Run("a null override falls back to the chart name", func(t *testing.T) {
+		pvc := find(t, mustRender(t, "--set", "nameOverride=null"), "PersistentVolumeClaim", "")
+		if got := at(pvc, "metadata", "name"); got != "rel-sealift-import" {
+			t.Errorf("claim = %v, want rel-sealift-import", got)
+		}
+	})
+	t.Run("an override that is not a string is refused", func(t *testing.T) {
+		for _, v := range []string{"0", "false", "true", "1.5"} {
+			_, err := render(t, "--set", "nameOverride="+v)
+			want := "nameOverride must be a DNS label, got " + v
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		}
+	})
+	t.Run("an override that is not a DNS label is refused", func(t *testing.T) {
+		for _, v := range []string{"Sealift", "-x", "x-", "a_b", "a.b", strings.Repeat("a", 64)} {
+			_, err := render(t, "--set", "nameOverride="+v)
+			want := "nameOverride must be a DNS label, got " + v
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		}
+	})
+	t.Run("an override of 63 characters is accepted", func(t *testing.T) {
+		v := strings.Repeat("a", 63)
+		pvc := find(t, mustRender(t, "--set", "nameOverride="+v), "PersistentVolumeClaim", "")
+		if got := at(pvc, "metadata", "labels", "app.kubernetes.io/name"); got != v {
+			t.Errorf("app.kubernetes.io/name = %v, want %s", got, v)
+		}
+	})
+}
+
 func TestChartNotes(t *testing.T) {
 	notes := installNotes(t)
 	for _, want := range []string{
-		"kubectl -n default logs deploy/rel-sealift",
+		"kubectl -n default logs deploy/rel-sealift-import",
 		"sealift-import",
 		"nexus-password", "minio-access-key", "minio-secret-key",
 		"Trusted key",
@@ -667,6 +836,32 @@ func TestChartNotes(t *testing.T) {
 		_, err := run(t, "install", "rel", chartDir, "--dry-run=client", "-f", testValues, "--set", "nexus.url=<nexus-url>")
 		if err == nil || !strings.Contains(err.Error(), "nexus.url still holds its placeholder <nexus-url>") {
 			t.Errorf("err = %v, want the placeholder refusal", err)
+		}
+	})
+	t.Run("notes with sign-in off name the proxy's duties and the header", func(t *testing.T) {
+		for header, args := range map[string][]string{
+			"X-Auth-Request-Access-Token": signInOffValues,
+			"X-Other":                     append(append([]string{}, signInOffValues...), "--set", "token.header=X-Other"),
+		} {
+			notes := installNotes(t, args...)
+			if !strings.Contains(notes, signInNotes(header)) {
+				t.Errorf("notes lack the sign-in paragraph for %s:\n%s", header, notes)
+			}
+			if strings.Contains(notes, "nginx.ingress.kubernetes.io/") {
+				t.Errorf("notes print an annotation with sign-in off:\n%s", notes)
+			}
+		}
+		if notes := installNotes(t, ingressValues...); strings.Contains(notes, "Sign-in:") {
+			t.Errorf("notes print the sign-in paragraph with sign-in on:\n%s", notes)
+		}
+	})
+	t.Run("notes with the ingress off and sign-in off print no annotation", func(t *testing.T) {
+		notes := installNotes(t, "--set", "ingress.auth.enabled=false")
+		if !strings.Contains(notes, signInNotes("X-Auth-Request-Access-Token")) {
+			t.Errorf("notes lack the sign-in paragraph:\n%s", notes)
+		}
+		if strings.Contains(notes, "nginx.ingress.kubernetes.io/") {
+			t.Errorf("notes print an annotation with sign-in off:\n%s", notes)
 		}
 	})
 }
@@ -773,11 +968,11 @@ func TestChartIngress(t *testing.T) {
 	if got := at(ing, "spec", "rules", 0, "host"); got != "sealift.example.internal" {
 		t.Errorf("host = %v", got)
 	}
-	if got := at(ing, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name"); got != "rel-sealift" {
-		t.Errorf("backend = %v, want rel-sealift", got)
+	if got := at(ing, "spec", "rules", 0, "http", "paths", 0, "backend", "service", "name"); got != "rel-sealift-import" {
+		t.Errorf("backend = %v, want rel-sealift-import", got)
 	}
-	if got := at(ing, "spec", "tls", 0, "secretName"); got != "rel-sealift-tls" {
-		t.Errorf("tls secret = %v, want rel-sealift-tls", got)
+	if got := at(ing, "spec", "tls", 0, "secretName"); got != "rel-sealift-import-tls" {
+		t.Errorf("tls secret = %v, want rel-sealift-import-tls", got)
 	}
 	t.Run("a named TLS secret", func(t *testing.T) {
 		ing := find(t, mustRender(t, append(ingressValues, "--set", "ingress.tls.secretName=sealift-tls", "--set", "ingress.className=nginx")...), "Ingress", "")
@@ -858,6 +1053,167 @@ func TestChartIngress(t *testing.T) {
 			t.Errorf("notes lack the address:\n%s", notes)
 		}
 	})
+	t.Run("sign-in off renders no sign-in annotation", func(t *testing.T) {
+		off := find(t, mustRender(t, signInOffValues...), "Ingress", "")
+		annotations, _ := at(off, "metadata", "annotations").(map[string]any)
+		for key := range annotations {
+			if strings.Contains(key, "auth-") {
+				t.Errorf("annotation %s rendered with sign-in off", key)
+			}
+		}
+		if _, ok := at(off, "metadata").(map[string]any)["annotations"]; ok {
+			t.Errorf("annotations key rendered with sign-in off and no annotation: %v", off["metadata"])
+		}
+		if !reflect.DeepEqual(off["spec"], ing["spec"]) {
+			t.Errorf("spec with sign-in off = %v, want the spec with sign-in on %v", off["spec"], ing["spec"])
+		}
+		if got, want := at(off, "metadata", "name"), at(ing, "metadata", "name"); got != want {
+			t.Errorf("name with sign-in off = %v, want %v", got, want)
+		}
+	})
+	// Written here: helm splits -f on commas, and the subtest's name holds one.
+	nullAddresses := writeValues(t, "ingress:\n  auth:\n    url: ~\n    signin: ~\n")
+	t.Run("sign-in off renders with an empty, null or absent url and signin", func(t *testing.T) {
+		for name, args := range map[string][]string{
+			"absent": nil,
+			"empty":  {"--set", "ingress.auth.url=", "--set", "ingress.auth.signin="},
+			"null":   {"-f", nullAddresses},
+		} {
+			docs, err := render(t, append(append([]string{}, signInOffValues...), args...)...)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			if got := at(find(t, docs, "Ingress", ""), "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-url"); got != nil {
+				t.Errorf("%s: auth-url = %v, want none", name, got)
+			}
+		}
+	})
+	t.Run("a null switch keeps sign-in on", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  auth:\n    enabled: ~\n")
+		ing := find(t, mustRender(t, append([]string{"-f", values}, ingressValues...)...), "Ingress", "")
+		for _, key := range signInKeys {
+			if at(ing, "metadata", "annotations", key) == nil {
+				t.Errorf("annotation %s missing with a null switch", key)
+			}
+		}
+	})
+	t.Run("a null auth block keeps sign-in on and asks for the url", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  enabled: true\n  host: sealift.example.internal\n  auth: ~\n")
+		_, err := render(t, "-f", values)
+		if err == nil || !strings.Contains(err.Error(), "ingress.auth.url is required") {
+			t.Errorf("err = %v, want ingress.auth.url is required", err)
+		}
+	})
+	t.Run("a switch that is not a boolean is refused", func(t *testing.T) {
+		for _, v := range []string{`"false"`, `"no"`, "0", "[]", "{x: 1}"} {
+			values := writeValues(t, "ingress:\n  auth:\n    enabled: "+v+"\n")
+			for mode, args := range map[string][]string{"ingress on": ingressValues, "ingress off": nil} {
+				_, err := render(t, append([]string{"-f", values}, args...)...)
+				if err == nil || !strings.Contains(err.Error(), "ingress.auth.enabled must be true or false") {
+					t.Errorf("%s, %s: err = %v, want ingress.auth.enabled must be true or false", v, mode, err)
+				}
+			}
+		}
+	})
+	t.Run("an address without http or https is refused", func(t *testing.T) {
+		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
+			for _, v := range []string{"auth.example.internal/oauth2/auth", "ftp://auth.example.internal/oauth2/auth",
+				"xhttps://auth.example.internal/oauth2/auth", "https:auth.example.internal", "https:/auth.example.internal"} {
+				_, err := render(t, append(append([]string{}, ingressValues...), "--set", key+"="+v)...)
+				want := key + " must be an http or https address, got " + v
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want %q", err, want)
+				}
+			}
+		}
+	})
+	t.Run("an http auth-url and an upper-case HTTPS signin are accepted", func(t *testing.T) {
+		ing := find(t, mustRender(t, append(append([]string{}, ingressValues...),
+			"--set", "ingress.auth.url=http://auth.example.internal/oauth2/auth",
+			"--set", "ingress.auth.signin=HTTPS://auth.example.internal/oauth2/start")...), "Ingress", "")
+		if got := at(ing, "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-url"); got != "http://auth.example.internal/oauth2/auth" {
+			t.Errorf("auth-url = %v", got)
+		}
+		if got := at(ing, "metadata", "annotations", "nginx.ingress.kubernetes.io/auth-signin"); got != "HTTPS://auth.example.internal/oauth2/start" {
+			t.Errorf("auth-signin = %v", got)
+		}
+	})
+	t.Run("a sign-in address while sign-in is off is refused", func(t *testing.T) {
+		for _, key := range []string{"ingress.auth.url", "ingress.auth.signin"} {
+			for mode, args := range map[string][]string{"ingress on": signInOffValues, "ingress off": {"--set", "ingress.auth.enabled=false"}} {
+				_, err := render(t, append(append([]string{}, args...), "--set", key+"=https://auth.example.internal/oauth2/auth")...)
+				want := key + " must be empty while ingress.auth.enabled is false"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: err = %v, want %q", mode, err, want)
+				}
+			}
+		}
+	})
+	t.Run("a sign-in value that is not a string while sign-in is off is refused", func(t *testing.T) {
+		for _, v := range []string{"0", "false", "true", "[]", "{}"} {
+			for _, key := range []string{"url", "signin"} {
+				values := writeValues(t, "ingress:\n  auth:\n    "+key+": "+v+"\n")
+				_, err := render(t, append(append([]string{}, signInOffValues...), "-f", values)...)
+				want := "ingress.auth." + key + " must be empty while ingress.auth.enabled is false"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %s: err = %v, want %q", key, v, err, want)
+				}
+			}
+		}
+	})
+	t.Run("user sign-in annotations are dropped while sign-in is off", func(t *testing.T) {
+		values := writeValues(t, "ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/auth-url: https://auth.example.internal/oauth2/auth\n    nginx.ingress.kubernetes.io/auth-signin: https://auth.example.internal/oauth2/start\n    nginx.ingress.kubernetes.io/auth-response-headers: X-Other\n    nginx.ingress.kubernetes.io/proxy-body-size: 8m\n")
+		out, err := run(t, append([]string{"template", "rel", chartDir, "-f", testValues, "-f", values, "--show-only", "templates/ingress.yaml"}, signInOffValues...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range signInKeys {
+			if strings.Contains(out, key+":") {
+				t.Errorf("%s rendered with sign-in off:\n%s", key, out)
+			}
+		}
+		if !strings.Contains(out, "nginx.ingress.kubernetes.io/proxy-body-size: 8m") {
+			t.Errorf("other user annotations were dropped:\n%s", out)
+		}
+	})
+	t.Run("the rest of the render does not depend on sign-in", func(t *testing.T) {
+		withoutIngress := func(docs []map[string]any) []map[string]any {
+			var out []map[string]any
+			for _, d := range docs {
+				if d["kind"] != "Ingress" {
+					out = append(out, d)
+				}
+			}
+			return out
+		}
+		on := withoutIngress(mustRender(t, ingressValues...))
+		off := withoutIngress(mustRender(t, signInOffValues...))
+		if !reflect.DeepEqual(on, off) {
+			t.Errorf("render with sign-in off differs beyond the Ingress:\non  %v\noff %v", kinds(on), kinds(off))
+		}
+	})
+	t.Run("the settings rendered with sign-in off load with the named header", func(t *testing.T) {
+		s := loadRendered(t, mustRender(t, append(append([]string{}, signInOffValues...), "--set", "token.header=X-Other")...))
+		if err := s.CheckService(); err != nil {
+			t.Fatalf("CheckService: %v", err)
+		}
+		if s.Token.Header != "X-Other" {
+			t.Errorf("header = %q, want X-Other", s.Token.Header)
+		}
+	})
+}
+
+// signInOffValues render an Ingress that signs no one in: a proxy outside
+// the cluster does.
+var signInOffValues = []string{"--set", "ingress.enabled=true", "--set", "ingress.host=sealift.example.internal",
+	"--set", "ingress.auth.enabled=false"}
+
+var signInKeys = []string{"nginx.ingress.kubernetes.io/auth-url", "nginx.ingress.kubernetes.io/auth-signin", "nginx.ingress.kubernetes.io/auth-response-headers"}
+
+// signInNotes is the notes' paragraph for sign-in at a proxy outside the cluster.
+func signInNotes(header string) string {
+	return "Sign-in: ingress.auth.enabled is false, so no Ingress annotation signs users in. The proxy in front of the cluster must sign users in and send the others to sign in, set the header " + header + " from the sign-in answer on every request, replacing any value the client sent, and pass the renewed session cookie to the browser on every answer, errors included, with a 16k buffer for the sign-in answer. The runbook's section Sign-in at a proxy outside the cluster shows how."
 }
 
 func TestChartNetworkPolicy(t *testing.T) {
@@ -921,7 +1277,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 		for _, want := range []string{
 			"kubectl -n <other-namespace> run reach-check",
 			"--image=ghcr.io/morgankryze/sealift-import:0.12.0 --command -- bash -c '",
-			`addr=$(timeout 5 getent hosts rel-sealift.default.svc); case $? in `,
+			`addr=$(timeout 5 getent hosts rel-sealift-import.default.svc); case $? in `,
 			`0) addr=${addr%% *}; echo "resolved $addr" ;; `,
 			`124) echo "not resolved: timeout"; exit ;; `,
 			`*) echo "not resolved: unknown name"; exit ;; esac; `,
@@ -936,7 +1292,7 @@ func TestChartNetworkPolicy(t *testing.T) {
 			"print a resolve line, then a connect line when the name resolves",
 			`"reached" means the network plugin ignores the policy.`,
 			`"blocked: Connection refused" means nothing answers behind the address`,
-			"get endpoints rel-sealift",
+			"get endpoints rel-sealift-import",
 			"proves nothing",
 		} {
 			if !strings.Contains(notes, want) {

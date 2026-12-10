@@ -218,9 +218,9 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          helm package charts/sealift --version "$version" --app-version "$version"
+          helm package charts/sealift-import --version "$version" --app-version "$version"
           printf '%s' "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
-          if ! out=$(helm push "sealift-${version}.tgz" oci://ghcr.io/morgankryze/charts 2>&1); then
+          if ! out=$(helm push "sealift-import-${version}.tgz" oci://ghcr.io/morgankryze/charts 2>&1); then
             echo "::error::helm push failed: $out"
             exit 1
           fi

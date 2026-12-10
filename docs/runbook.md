@@ -21,7 +21,7 @@ Package Pusher takes the first object under `packages/npm/` or `packages/pip/` i
 
 ## The drop-in values
 
-Each value below is found once and used in every place the table names. The chart refuses to render while a `<name>` is left in any string value, and the error names the key. `charts/sealift/values-example.yaml` holds the ones that have no default. A name that only appears in a command, such as `<other-namespace>`, is not checked: read your commands before you run them.
+Each value below is found once and used in every place the table names. The chart refuses to render while a `<name>` is left in any string value, and the error names the key. `charts/sealift-import/values-example.yaml` holds the ones that have no default. A name that only appears in a command, such as `<other-namespace>`, is not checked: read your commands before you run them.
 
 | Name | Provided by | Goes to | Secret |
 | --- | --- | --- | --- |
@@ -36,6 +36,10 @@ Each value below is found once and used in every place the table names. The char
 | `<oauth2-proxy-signin-url>` | Your team | `ingress.auth.signin` | no |
 | `<oauth2-proxy-service>`, `<oauth2-proxy-namespace>`, `<oauth2-proxy-port>` | Your team | the `/oauth2/` route and `<oauth2-proxy-auth-url>` | no |
 | `<ingress-namespace>` | Administrators | `networkPolicy.ingressNamespace` | no |
+| `<auth-host>` | Your team | with [a proxy outside the cluster](#sign-in-at-a-proxy-outside-the-cluster): the shared oauth2-proxy's host, in the sign-in subrequest's `Host`, the `error_page 401` address and a server block of the front | no |
+| `<cluster-ingress-http>`, `<cluster-ingress-https>` | Administrators | with a proxy outside the cluster: the address and port of the cluster's ingress controller over HTTP and HTTPS, as the front reaches it | no |
+| `<front-ca-path>` | Administrators | with a proxy outside the cluster: the path of `ca.pem` on the front, in `proxy_ssl_trusted_certificate` | no |
+| `<base-domain>` | Administrators | with a proxy outside the cluster: the domain that `<import-host>` and `<auth-host>` both end in, in oauth2-proxy's `--cookie-domain` and `--whitelist-domain` | no |
 | `<other-namespace>` | You | the network policy check of the checklist, any namespace besides `<namespace>` and `<ingress-namespace>` | no |
 | `<nexus-url>` | Administrators | `nexus.url` | no |
 | `<nexus-repository>` | Administrators | `nexus.repository` | no |
@@ -131,20 +135,20 @@ Everything before the key happens on the connected side. Nothing here was run en
    <!-- illustrative -->
    ```sh
    docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.12.0 -o sealift-import-0.12.0.image.tar
-   helm pull oci://ghcr.io/morgankryze/charts/sealift --version 0.12.0
+   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.12.0
    tar -xOf sealift-import-0.12.0.image.tar index.json
-   shasum -a 256 sealift-0.12.0.tgz sealift-import-0.12.0.image.tar
+   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar
    ```
 
    `index.json` must name the amd64 digest of step 1 and no other platform. A second entry without a platform is that image's build attestation. A save without `--platform` writes every platform present, about twice the size. `--platform` needs Docker 28 or later.
 
-   The first push of a new package to GHCR can leave it private. The first push to `main` that carries the importer creates the package `ghcr.io/morgankryze/sealift-import`. The maintainer makes it public on GitHub right after that push, before any tag: the tag run checks the version with a pull that has no login, so a private package fails that check and the chart does not publish. The first `helm push` of a release creates the package `ghcr.io/morgankryze/charts/sealift`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
+   The first push of a new package to GHCR can leave it private. The first push to `main` that carries the importer creates the package `ghcr.io/morgankryze/sealift-import`. The maintainer makes it public on GitHub right after that push, before any tag: the tag run checks the version with a pull that has no login, so a private package fails that check and the chart does not publish. The first release that publishes the chart `sealift-import` creates the package `ghcr.io/morgankryze/charts/sealift-import`, and GHCR can make a new package private. If the pull is refused, check on GitHub that the package is public, or run `helm registry login ghcr.io` first. An Argo CD that reads GHCR directly needs the package public as well.
 3. Carry the two files through the key and send the recorded values by [another channel](#values-that-cross-by-another-channel). No other image crosses: oauth2-proxy and ingress-nginx are your team's.
 4. On the air-gapped side, check before you push anything. Both sha256 lines must match the values you received by the other channel:
 
    <!-- illustrative -->
    ```sh
-   shasum -a 256 sealift-0.12.0.tgz sealift-import-0.12.0.image.tar
+   shasum -a 256 sealift-import-0.12.0.tgz sealift-import-0.12.0.image.tar
    docker load -i sealift-import-0.12.0.image.tar
    docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:0.12.0
    ```
@@ -158,7 +162,7 @@ Everything before the key happens on the connected side. Nothing here was run en
    docker tag ghcr.io/morgankryze/sealift-import:0.12.0 <harbor-host>/<harbor-project>/sealift-import:0.12.0
    docker push <harbor-host>/<harbor-project>/sealift-import:0.12.0
    helm registry login <harbor-host>
-   helm push sealift-0.12.0.tgz oci://<harbor-host>/<harbor-project>/charts
+   helm push sealift-import-0.12.0.tgz oci://<harbor-host>/<harbor-project>/charts
    ```
 
    Use the robot account that pushes. When Harbor's certificate comes from an internal authority, give `helm` its file with `--ca-file`, and install the authority for Docker as Docker's documentation says.
@@ -227,7 +231,7 @@ A controller that serves a default certificate for `<import-host>` is the altern
 
 ## The values in Git
 
-Create `<values-path>/values.yaml` in `<values-repo-url>`. It starts from `charts/sealift/values-example.yaml`, which is also inside the chart:
+Create `<values-path>/values.yaml` in `<values-repo-url>`. It starts from `charts/sealift-import/values-example.yaml`, which is also inside the chart:
 
 <!-- illustrative -->
 ```yaml
@@ -274,7 +278,7 @@ When several internal authorities sign Nexus, MinIO and Keycloak, build one file
 
 ## The ingress and sign-in values
 
-The chart's Ingress carries three annotations from the values: `auth-url`, `auth-signin` and `auth-response-headers`, the last one from `token.header`. The rest of ingress-nginx and oauth2-proxy belongs to your team. This section gives the values to paste.
+The chart's Ingress carries three annotations from the values: `auth-url`, `auth-signin` and `auth-response-headers`, the last one from `token.header`. The rest of ingress-nginx and oauth2-proxy belongs to your team. This section gives the values to paste. When an nginx in front of the cluster signs users in, `ingress.auth.enabled: false` removes the three annotations, and [sign-in at a proxy outside the cluster](#sign-in-at-a-proxy-outside-the-cluster) replaces the three sections that follow.
 
 What the lab proved: the oauth2-proxy settings below, which ran in `lab/compose.yaml`, and the path of the header, which ran at commit 4ca9743 with the service reading `X-Auth-Request-Access-Token` behind the lab's nginx. In that run, a request through the gateway with a forged value in both `X-Auth-Request-Access-Token` and `X-Access-Token` answered for the signed-in user, and a request straight to the service with no token answered 401 with the check `absent`.
 
@@ -311,7 +315,7 @@ A fallback exists for a controller that lacks `auth-always-set-cookie`, and only
       add_header Set-Cookie $auth_cookie always;
 ```
 
-The chart refuses to render an Ingress with an empty `auth-url` or `auth-signin`, and the chart's three sign-in annotations win over a same-named annotation in `ingress.annotations`.
+While sign-in is on, the chart refuses to render an Ingress with an empty `auth-url` or `auth-signin`, and the chart's three sign-in annotations win over a same-named annotation in `ingress.annotations`.
 
 ### The route of `/oauth2/`
 
@@ -372,12 +376,126 @@ These ran in the lab, except the values that differ on a cluster (the cookie nam
 
 If your team reuses an oauth2-proxy instance of another application, these settings change that application's behaviour: the access token is passed to every upstream, the `X-Auth-Request` headers are set, the session is refreshed every minute, the cookie name is shared, and the client and redirect URL belong to the import. Run an instance of the import's own.
 
+### Sign-in at a proxy outside the cluster
+
+Some platforms run an nginx in front of the cluster that already signs users in for another application, with `auth_request` and a shared oauth2-proxy. The import can sit behind the same front. With `ingress.auth.enabled: false`, the chart renders its Ingress with no sign-in annotation, the nginx in front signs users in, and the service still checks every token in `token.header` against the realm's keys. The three sections above do not apply in this layout: no annotation, no `/oauth2/` route on `<import-host>`, no oauth2-proxy of the import's own.
+
+Start from [the values in Git](#the-values-in-git), replace its `auth` block, and remove `auth-always-set-cookie` from `ingress.annotations`, since the proxy in front passes the cookie:
+
+<!-- illustrative -->
+```yaml
+ingress:
+  className: nginx
+  host: <import-host>
+  tls:
+    secretName: <import-tls-secret>
+  auth:
+    enabled: false
+```
+
+Only the boolean `false` turns sign-in off. Write it unquoted: the chart refuses `"false"` with `ingress.auth.enabled must be true or false`, and a deleted or empty `enabled` keeps sign-in on. Leave `ingress.auth.url` and `ingress.auth.signin` out: a value left there is refused with `ingress.auth.url must be empty while ingress.auth.enabled is false`, or the same words for `ingress.auth.signin`.
+
+The nginx in front needs this shape in the server block of `<import-host>`. The sign-in subrequest goes to the cluster's ingress over HTTP, with `Host` set to the sign-in host, and a user who is not signed in is sent to oauth2-proxy's start page:
+
+<!-- illustrative -->
+```nginx
+location = /oauth2/auth {
+    internal;
+    proxy_pass http://<cluster-ingress-http>;
+    proxy_set_header Host <auth-host>;
+    proxy_set_header X-Scheme $scheme;
+    proxy_set_header X-Auth-Request-Redirect $scheme://$host$request_uri;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Content-Length "";
+    proxy_pass_request_body off;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+}
+
+location / {
+    proxy_pass https://<cluster-ingress-https>;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate <front-ca-path>;
+    auth_request /oauth2/auth;
+    error_page 401 = https://<auth-host>/oauth2/start?rd=$scheme://$host$request_uri;
+
+    auth_request_set $auth_token $upstream_http_x_auth_request_access_token;
+    proxy_set_header X-Auth-Request-Access-Token $auth_token;
+    auth_request_set $auth_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $auth_cookie always;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_http_version 1.1;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+```
+
+Both hops from the front to the cluster carry credentials. The sign-in subrequest is plain HTTP: the user's session cookie reaches `<cluster-ingress-http>` in clear, and the access token comes back in clear in its answer. Anyone who reads that path can act as the user: keep it on a network that only the front and the cluster share, or send the subrequest to `<cluster-ingress-https>` with the same `proxy_ssl_` lines and `proxy_ssl_name <auth-host>`. The main hop sends the token over HTTPS, where nginx checks no certificate by default. The four `proxy_ssl_` lines of `location /` send `<import-host>` as the TLS server name, so the ingress answers with the certificate of `<import-tls-secret>`. nginx then refuses a certificate that is not for `<import-host>` or that no authority in `<front-ca-path>` signed.
+
+A front that only checks for a session needs none of the three additions below. The import needs the user's identity, and each addition prevents a failure:
+
+| Addition | Lines | Without it |
+| --- | --- | --- |
+| The token header | `auth_request_set $auth_token ...` and `proxy_set_header X-Auth-Request-Access-Token $auth_token` | The service receives no token, and every call answers 401 with `token rejected: absent check failed`. Without `proxy_set_header`, the client's own header passes on, so the client chooses the token |
+| The renewed cookie | `auth_request_set $auth_cookie ...` and `add_header Set-Cookie $auth_cookie always` | The browser keeps the old cookie, and oauth2-proxy renews the session on every request. Without `always`, nginx drops the cookie from a 4xx or 5xx answer |
+| The 16k buffer | `proxy_buffer_size 16k` and `proxy_buffers 4 16k` in the subrequest's location | About a minute after sign-in, the first renewal answers 500 or 502, and the front's error log says `upstream sent too big header`: the sign-in answer carries a session cookie of about 3.3 KiB next to the token. Without `proxy_buffers`, nginx refuses the 16k size at its configuration check: `"proxy_busy_buffers_size" must be less than the size of all "proxy_buffers" minus one buffer` |
+
+The header the proxy sets must be the exact `token.header` of the values, `X-Auth-Request-Access-Token` by default. The service reads that one header and no other, so another name answers every call with 401 `absent`. `$upstream_http_x_auth_request_access_token` keeps its name: it reads oauth2-proxy's answer, not the request.
+
+The shared oauth2-proxy needs:
+
+- `--set-xauthrequest=true` and `--pass-access-token=true`, which make `X-Auth-Request-Access-Token` exist in its answer.
+- `--cookie-domain=.<base-domain>` and `--whitelist-domain=.<base-domain>`, so that the cookie set on `<auth-host>` reaches `<import-host>` and the return to `<import-host>` after sign-in is allowed. `<import-host>` must end in `.<base-domain>`.
+- A server block for `<auth-host>` at the front, which serves the sign-in page and its callback. Without it, the browser sent to `https://<auth-host>/oauth2/start` lands on the front's default server.
+
+Each flag changes the shared instance for every application behind it, as [the oauth2-proxy settings](#the-oauth2-proxy-settings) say. The tokens it passes are issued to its own Keycloak client, so set `keycloak.audience` to that client, or `keycloak.clientId` when `keycloak.audience` is empty, and check that it is in their `aud` claim: check 10 below shows a mismatch. Sharing also widens who can act as a user on the import. The browser sends the session cookie, which is enough to get a token through the front, to every host under `.<base-domain>`, a compromised one included. The import accepts every token issued to the shared client, so any application behind the front that receives a user's access token can replay it to the import in that user's name.
+
+The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with both buffer lines in the subrequest's location as above: [The session](deployment.md#the-session) says what each one fixed. The subrequest to the cluster's ingress with another `Host`, the sign-in host, the cookie domain, the redirect whitelist and the `proxy_ssl_` checks of the main hop are not proven in the lab. The checks below are their test.
+
+| Check | Expected result | A failure means |
+| --- | --- | --- |
+| 1. The render with sign-in off, the first command under this table | `0` | An `auth-` annotation is left in `ingress.annotations`, such as `auth-always-set-cookie`. Delete it |
+| 2. The render with sign-in on, the second command | `3` | The chart predates the switch |
+| 3. The render with sign-in on and an empty address, the third command | It fails with `ingress.auth.url is required` | A render that passes: the chart predates the switch |
+| 4. The pod and the Ingress, the fourth and fifth commands | `1/1 Running`, then `0` | Step 1 of [the checklist](#the-checklist) for the pod. A number above `0`: the release runs other values than step 1's |
+| 5. Sign in, the sixth command | `302` and an address under `https://<auth-host>/oauth2/start`. In a browser, Keycloak's page, then the **Archives** screen with your name | A `403` at once: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in). A `500` or a loop: the subrequest does not reach oauth2-proxy, so check `proxy_pass`, `Host <auth-host>` and the server block of `<auth-host>`. A `502` and `upstream SSL certificate verify error` in the front's error log: `<front-ca-path>` lacks the authority that signed the certificate of `<import-tls-secret>`, or the chain is deeper than nginx's default `proxy_ssl_verify_depth` of 1, so raise it |
+| 6. A private window | The same `302`, never a `403` | The chain in front refuses before sign-in: [the 403 note](troubleshooting.md#403-forbidden-at-sign-in) |
+| 7. A reload more than a minute after sign-in | The screen still answers, with no new sign-in | A `500` or `502` and `upstream sent too big header` in the front's error log: the 16k buffer is missing from the subrequest's location. A sign-in every minute: the cookie addition is missing |
+| 8. A forged header, with [step 9's commands](#step-9-the-forged-header-check) sent to `https://<import-host>` | Both answer `200` with your name | Through the proxy, a `401` there is a failure: the proxy must replace the header from the sign-in answer, so a 401 shows that the forged value reached the service. A name other than yours: the proxy passes the client's header on |
+| 9. Past the proxy, the seventh and eighth commands | `401` with the check `absent`: `token rejected: absent check failed` | `cannot create resource "pods/portforward"`: ask the administrators for that right. `connection refused`: the Service listens on another port than `8080`, so use `service.port` |
+| 10. The service's log, the last command | No `refused a request` line with the check `issuer` or `audience` | `issuer`: `keycloak.realmUrl` differs from the token's `iss`. `audience`: `keycloak.audience`, or `keycloak.clientId` when `keycloak.audience` is empty, is not in the token's `aud` |
+
+<!-- illustrative -->
+```sh
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.12.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
+kubectl -n <namespace> get pods
+kubectl -n <namespace> get ingress sealift-import -o yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+curl --cacert ca.pem -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<import-host>/
+kubectl -n <namespace> port-forward svc/sealift-import 18080:8080
+curl -s -w '\n%{http_code}\n' http://127.0.0.1:18080/api/me
+kubectl -n <namespace> logs deploy/sealift-import
+```
+
+The render commands run where the chart and the values are, the port-forward in a second terminal while `curl` runs. The NetworkPolicy admits only the ingress controller's namespace, and the importer holds no `curl`, so the check past the proxy goes through `kubectl port-forward` from your machine.
+
 ## Argo CD
 
 Edit the two files of `deploy/argocd/` in the Git repository of your team, replacing every `<name>`:
 
 - `repository.yaml` registers Harbor's chart path. Its `url` has no `oci://` prefix and the file holds no credential. Apply it, then add the pull robot's `username` and `password` to the Secret in the cluster with `kubectl -n argocd edit secret sealift-charts`, never to the file.
 - `application.yaml` reads the chart from Harbor at the release in `targetRevision`, reads the values from `<values-repo-url>` as `$values`, creates the namespace, and syncs by hand.
+
+The Application is named `sealift-import`, and Argo CD names the Helm release after it, so the commands of this page name the Deployment, the Service and the Ingress `sealift-import`. A release upgraded from the `sealift` chart keeps the name `sealift`, as [the upgrade](#from-the-sealift-chart) explains: in its commands, write `sealift` where this page writes `sealift-import`.
 
 <!-- illustrative -->
 ```sh
@@ -389,12 +507,12 @@ The chart marks the claim it creates so that `helm uninstall` and an Argo CD pru
 
 ## The sync
 
-In Argo CD, open the Application `sealift`, review the diff, and sync. Read the diff of `publicKey`, `ca`, `keycloak.*`, `token.header`, `nexus.url` and `minio.url` line by line, as [the drop-in values](#the-drop-in-values) say. A render error names the value's key, since the chart fails before anything reaches the cluster. Then watch the pod:
+In Argo CD, open the Application `sealift-import`, review the diff, and sync. Read the diff of `publicKey`, `ca`, `keycloak.*`, `token.header`, `nexus.url` and `minio.url` line by line, as [the drop-in values](#the-drop-in-values) say. A render error names the value's key, since the chart fails before anything reaches the cluster. Then watch the pod:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <namespace> get pods -w
-kubectl -n <namespace> logs deploy/sealift
+kubectl -n <namespace> logs deploy/sealift-import
 ```
 
 Argo CD renders the chart with `helm template` and shows no install notes. This page holds what the notes would print: the log command, the Secret, the key check and the network policy check.
@@ -411,20 +529,20 @@ Run the steps in order. A step is done when its expected result shows. The list 
 | | | `Pending` | Check the claim's storage class and the `amd64` node selector |
 | | | The sync fails with `admission webhook "validate.nginx.ingress.kubernetes.io" denied the request` and a message such as `annotation group ConfigurationSnippet contains risky annotation` | The controller refuses snippet annotations. Remove `configuration-snippet` from `ingress.annotations` and use `auth-always-set-cookie` as [the annotations](#annotations-on-the-imports-ingress) say. The pod can be `Running` while the Ingress does not exist, so check `kubectl -n <namespace> get ingress` |
 | 2. TLS to the three services | The log shows no certificate error after the first request that reads MinIO, Nexus or Keycloak | `x509: certificate signed by unknown authority` | Give the authority in `ca.pem`, one bundle file for all three |
-| 3. Sign in | Opening `https://<import-host>/` sends you to Keycloak, and back to the **Archives** screen with your name in the header | A redirect loop or a 500 at `/oauth2/` | Check the `/oauth2/` route and `--redirect-url` |
-| 4. The token | **Archives** lists your folder without an error | 401 naming `issuer`, `audience` or `signature` | Compare `keycloak.realmUrl` with the token's `iss`, `keycloak.clientId` with `aud`, and `keycloak.keySetUrl` with the realm's keys |
+| 3. Sign in | Opening `https://<import-host>/` sends you to Keycloak, and back to the **Archives** screen with your name in the header | A redirect loop or a 500 at `/oauth2/` | Check the `/oauth2/` route and `--redirect-url`. With a proxy outside the cluster, run checks 5 and 6 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
+| 4. The token | **Archives** lists your folder without an error | 401 naming `issuer`, `audience` or `signature` | Compare `keycloak.realmUrl` with the token's `iss`, `keycloak.audience` (`keycloak.clientId` when it is empty) with `aud`, and `keycloak.keySetUrl` with the realm's keys |
 | | | 401 `absent` on every call after sign-in | The ingress forwards another header than `token.header`, or oauth2-proxy does not pass the access token. Check `auth-response-headers` and `--pass-access-token` |
-| 5. A minute after sign-in | Reload the screen: it still answers | `upstream sent too big header`, or a 502 | Set `proxy-buffer-size` to `16k` and `auth-always-set-cookie` to `"true"` |
+| 5. A minute after sign-in | Reload the screen: it still answers | `upstream sent too big header`, or a 502 | Set `proxy-buffer-size` to `16k` and `auth-always-set-cookie` to `"true"`. With a proxy outside the cluster, run check 7 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 6. MinIO | **Archives** says `No archive in your folder` or lists archives | `MinIO is not configured` | The values hold no `minio.url`, or the settings file has no `minio` section |
 | | | `MinIO has no bucket user-<name> yet: nothing to list` | Ask the administrators for the bucket `user-<name>` of the signed-in user |
 | | | **Archives** shows `MinIO could not list packages/pip/: ` and MinIO's reason | The MinIO policy does not cover `packages/pip/`. Ask the administrators for the policy of [the request](admin-request.md#minio) |
 | 7. The trusted key | The `Public key sha256` under Trusted key on the Instance page equals the fingerprint that step 3 of [the connected side](#the-connected-side) wrote down, as you received it by [another channel](#values-that-cross-by-another-channel) | A different value | The key in the values is from another volume. Download it again from the volume that exports |
 | 8. The network policy | First run the command under this table with `-n <ingress-namespace>`: it must print `resolved` and an address, then `reached`, which proves the name, the address and the port. Then run it from a pod in another namespace: the pod starts, prints `resolved` and an address, then `blocked: timeout`. Only `blocked: timeout` on the connect line proves the policy, and a timeout without the first run proves nothing (a wrong port also times out) | `reached` on the connect line | The network plugin ignores the NetworkPolicy. Ask the administrators to enable enforcement before anyone relies on the policy |
 | | | `not resolved: timeout`, and no connect line | The other namespace blocks DNS, so the check proved nothing. Take a namespace that allows egress and DNS |
-| | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
-| | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
+| | | `not resolved: unknown name`, and no connect line | The address is wrong: the name `sealift-import.<namespace>.svc` did not resolve. The check proved nothing. Correct `<namespace>` and run it again |
+| | | `blocked: Connection refused` | A host answered with a refusal, so no packet was dropped. Run `kubectl -n <namespace> get endpoints sealift-import`: with no address, the service has no ready pod and the check proved nothing. With an address, the policy does not drop the traffic: ask the administrators whether the plugin enforces NetworkPolicy and how it treats a denied connection |
 | | | The pod never starts (`ErrImagePull`, `Pending`), or kubectl ends with `timed out waiting for the condition`, and no line is printed | The check proved nothing. Fix the pull (see below) and run it again |
-| 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers` |
+| 9. A forged header | Run the commands under this table. The first answers 200 with your user name. The second, with forged headers added, answers 200 with the same name | Any 401, a name other than yours, or a 200 without the cookie | The ingress does not replace the header on every request. Check `auth-response-headers`. With a proxy outside the cluster, run checks 8 and 9 of [its section](#sign-in-at-a-proxy-outside-the-cluster) |
 | 10. An import | In **Archives**, start the archive from [the connected side](#the-connected-side) with its sha256 in `Expected sha256 (optional)`, an npm archive and a Python one. Each import ends `Complete` | `Refused` with the signature check named | The trusted key differs from the exporting key. Redo step 7 |
 | | | `Refused` with `the settings name no pip repository: set nexus.pip.repository` | The values hold no `nexus.pipRepository`. Set it and sync |
 | | | `Incomplete` | Retry. Never remove anything: [the worst cases](#worst-cases-on-the-shared-repository) say why |
@@ -435,13 +553,13 @@ Run the steps in order. A step is done when its expected result shows. The list 
 
 ### Step 8, the network policy check
 
-Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the importer that Harbor already serves, with its `bash` and `getent`, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`, and it must allow egress and DNS: a policy there that drops the probe's own traffic also ends in a timeout, and proves nothing. The service is named `sealift` after the Application:
+Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod of the cluster can reach the service, which still checks every token. The check runs the importer that Harbor already serves, with its `bash` and `getent`, so no other image crosses. `<other-namespace>` is any namespace that is neither `<namespace>` nor `<ingress-namespace>`, and it must allow egress and DNS: a policy there that drops the probe's own traffic also ends in a timeout, and proves nothing. The service is named `sealift-import` after the Application:
 
 <!-- illustrative -->
 ```sh
 kubectl -n <other-namespace> run reach-check --rm -i --restart=Never \
   --image=<harbor-host>/<harbor-project>/sealift-import:0.12.0 \
-  --command -- bash -c 'addr=$(timeout 5 getent hosts sealift.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
+  --command -- bash -c 'addr=$(timeout 5 getent hosts sealift-import.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
 ```
 
 The pod prints a resolve line, then a connect line when the name resolves. The resolve line has its own timeout, so a blocked DNS never reads as a dropped connection. The expected result is `resolved` and an address, then `blocked: timeout`: the packet was dropped, so the policy is enforced. `reached` means the policy is not enforced. `not resolved: timeout`, `not resolved: unknown name` and `blocked: Connection refused` are not a pass: the table says what each means. In the lab, at commit 56d33ff, the importer printed each of the five lines in the case the table gives it.
@@ -476,7 +594,7 @@ Each prints a JSON body with `"user"` and then `200`. Both must name you. If the
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- grep -rlE '"status": "(queued|running)"' /data/imports
+kubectl -n <namespace> exec deploy/sealift-import -- grep -rlE '"status": "(queued|running)"' /data/imports
 ```
 
 The check passes when the command prints no path and kubectl ends with `command terminated with exit code 1`, which is grep's answer for no match. Each printed path is an import with a queued or running attempt: wait, and run the command again. An `exit code 2`, a `No such file or directory` line or any kubectl error means the check did not run, and proves nothing.
@@ -493,12 +611,45 @@ Nothing else changes on the import side: the records, the Secret and the other v
 
 1. Take [the backup](#backup-and-restore) of the import's records, and of the collection's volume when the connected side changes.
 2. Carry the new importer and chart through [Harbor](#from-ghcr-through-the-key-into-harbor).
-3. Bump `targetRevision` in `application.yaml` to the new release, and `image.tag` if you pin it.
+3. Bump `targetRevision` in `application.yaml` to the new release, and `image.tag` if you pin it. From 0.12.0, follow [the move to the new chart name](#from-the-sealift-chart) instead.
 4. Run [the check](#checking-that-no-import-runs) until it passes.
 5. For the first release that imports Python packages: have the MinIO policy extended to `packages/pip/`, as [the request](admin-request.md#minio) gives it, or **Archives** shows `MinIO could not list packages/pip/: ` with MinIO's reason on every refresh. Set `nexus.pipRepository`, and `nexus.pipUser` with its Secret key when the role is on a second user, or a Python archive is refused with `the settings name no pip repository: set nexus.pip.repository`.
 6. Sync. An import that is running at the sync ends `interrupted`, and a retry continues it.
 
 The connected side changes `SEALIFT_IMAGE` in `.env`, then `docker compose pull && docker compose up -d`. Sessions, archives, settings and the key carry over. From 0.7.0, copy the release's `compose.yaml` first, for its longer healthcheck start, as [Deployment](deployment.md#from-070) describes with the rollback.
+
+### From the sealift chart
+
+Up to 0.12.0, the chart was named `sealift`. From the next release it is named `sealift-import`, as the image it runs, and every name it renders derives from the chart's name. A release that changes only its chart renders a new Deployment, Service and Ingress beside the old ones, so two Ingresses claim one host. It also renders a new empty claim beside the one that holds the import records. Helm and Argo CD keep that old claim, so no record is lost, but the service no longer reads it. The line `nameOverride: sealift` makes the new chart render the names, the selectors and the claim that the `sealift` chart rendered.
+
+Keep the Application's name `sealift`. Argo CD names the release after the Application, and the release's name and `nameOverride` together give every object its name. Never replace the old Application with the example of `deploy/argocd/`, which is named `sealift-import`: `helm template sealift-import sealift-import-0.12.0.tgz --set nameOverride=sealift` renders the claim `sealift-import`, a new empty claim.
+
+1. Take [the backup](#backup-and-restore) and run [the check](#checking-that-no-import-runs), as steps 1 and 4 above say, on `deploy/sealift` in place of `deploy/sealift-import`: the release keeps the name `sealift` before and after the upgrade.
+2. Carry the new chart through [Harbor](#from-ghcr-through-the-key-into-harbor). It lands beside the old one, under the name `sealift-import`.
+3. Add this line to `<values-path>/values.yaml`, and commit it before you change the Application:
+
+   <!-- illustrative -->
+   ```yaml
+   nameOverride: sealift
+   ```
+
+4. In the Application `sealift`, change the source's `chart: sealift` to `chart: sealift-import`, and `targetRevision` to the new release. Keep its name and every other field.
+5. In Argo CD, read the diff before you sync. It must change existing objects only, such as their `helm.sh/chart` label and the image tag. When it shows an object to create or to delete, stop: the render did not read the override. Check that the values file Argo CD reads holds the line, refresh, and read the diff again.
+6. Sync. **Imports** lists the same imports as before the upgrade.
+
+When a sync ran without the line, the release holds objects whose names start with `sealift-sealift-import`, a claim among them. Check that the new claim holds no import:
+
+<!-- illustrative -->
+```sh
+kubectl -n <namespace> exec deploy/sealift-sealift-import -- ls -A /data/imports
+```
+
+An empty answer means it holds none. A listed folder is an import that ran after the sync and lives only on that claim: back it up with the commands of [the backup](#backup-and-restore), run on `deploy/sealift-sealift-import`, and keep the claim. Then add the line as in step 3, resync, and let Argo CD delete the objects whose names start with `sealift-sealift-import`. The chart keeps every claim it creates, so the new claim stays. Delete it by hand only when the check printed nothing:
+
+<!-- illustrative -->
+```sh
+kubectl -n <namespace> delete pvc sealift-sealift-import
+```
 
 ## Backup and restore
 
@@ -508,8 +659,8 @@ The import's records, under `/data/imports`. Count the records, write the backup
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- sh -c 'find /data/imports -name import.json | wc -l'
-kubectl -n <namespace> exec deploy/sealift -- tar czf - -C /data imports > imports-backup.tgz && echo "backup written"
+kubectl -n <namespace> exec deploy/sealift-import -- sh -c 'find /data/imports -name import.json | wc -l'
+kubectl -n <namespace> exec deploy/sealift-import -- tar czf - -C /data imports > imports-backup.tgz && echo "backup written"
 tar tzf imports-backup.tgz > /dev/null && echo "backup readable"
 ```
 
@@ -519,17 +670,17 @@ To restore, use a pod whose `/data/imports` is empty. Restoring over records ove
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- ls -A /data/imports
+kubectl -n <namespace> exec deploy/sealift-import -- ls -A /data/imports
 ```
 
 The command must print nothing. A `No such file or directory` line means the claim is new and empty: that is fine as well. When it lists anything, stop: the pod holds records, and the restore would replace them. Then extract the backup, restart the pod, and count the records again:
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec -i deploy/sealift -- tar xzf - -C /data < imports-backup.tgz
-kubectl -n <namespace> rollout restart deploy/sealift
-kubectl -n <namespace> rollout status deploy/sealift
-kubectl -n <namespace> exec deploy/sealift -- sh -c 'find /data/imports -name import.json | wc -l'
+kubectl -n <namespace> exec -i deploy/sealift-import -- tar xzf - -C /data < imports-backup.tgz
+kubectl -n <namespace> rollout restart deploy/sealift-import
+kubectl -n <namespace> rollout status deploy/sealift-import
+kubectl -n <namespace> exec deploy/sealift-import -- sh -c 'find /data/imports -name import.json | wc -l'
 ```
 
 The restart makes the service read the restored records, and the count must equal the one taken before the backup. The pod runs as user 10000, which owns what it extracts, so no `chown` is needed. The claim itself survives `helm uninstall` and an Argo CD prune.
@@ -552,7 +703,7 @@ tar tzf sealift-data.tar.gz | grep private/signing-key.pem
 
 | Side | Command |
 | --- | --- |
-| Import service | `kubectl -n <namespace> logs deploy/sealift` |
+| Import service | `kubectl -n <namespace> logs deploy/sealift-import` |
 | Collection | `docker compose logs -f sealift` |
 
 ## Worst cases on the shared repository
@@ -604,8 +755,8 @@ The records sit under `/data/imports/<user>/<id>/import.json`. `sealift rollback
 
 <!-- illustrative -->
 ```sh
-kubectl -n <namespace> exec deploy/sealift -- ls /data/imports/<user>
-kubectl -n <namespace> exec deploy/sealift -- sealift rollback-list /data/imports/<user>/<id>/import.json
+kubectl -n <namespace> exec deploy/sealift-import -- ls /data/imports/<user>
+kubectl -n <namespace> exec deploy/sealift-import -- sealift rollback-list /data/imports/<user>/<id>/import.json
 ```
 
 The output has three parts:
@@ -627,7 +778,7 @@ Steps for the administrator:
 
    <!-- illustrative -->
    ```sh
-   kubectl -n <namespace> exec deploy/sealift -- grep -rl '"name": "<name>"' /data/imports
+   kubectl -n <namespace> exec deploy/sealift-import -- grep -rl '"name": "<name>"' /data/imports
    ```
 
    Each path is an import that carries that package, possibly at that version, this import included. Any of them that did not end `Complete` publishes the version again on its next retry, or on a new start of its archive, because an upload sends every version Nexus lacks. So, for a version you remove because it is bad: before you delete it, have each such archive removed from its user's MinIO folder, or tell its users not to retry or start it again. An import that ended `Complete` has no archive left to publish from; its users need a fresh export, imported again, if they still need a good version.

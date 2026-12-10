@@ -20,15 +20,24 @@ Warning: {{ $key }} uses http. The service sends its credentials to that address
 Warning: persistence is off. /data lives in an emptyDir. The import records, and an import that is running, are lost when the pod is replaced.
 {{- end }}
 
+{{- $signIn := include "sealift.signIn" . }}
+{{- $auth := default dict .Values.ingress.auth }}
 {{- if .Values.ingress.enabled }}
 
 Address: {{ if .Values.ingress.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}{{ .Values.ingress.path }}
-{{- else }}
+{{- else if $signIn }}
 
 The ingress is off. The service {{ include "sealift.fullname" . }} listens on port {{ .Values.service.port }}. An Ingress you write by hand needs these annotations, so that ingress-nginx signs users in and forwards the token header the service reads. They are not proven in the lab.
-  nginx.ingress.kubernetes.io/auth-url: {{ default "<oauth2-proxy-auth-url>" .Values.ingress.auth.url }}
-  nginx.ingress.kubernetes.io/auth-signin: {{ default "<oauth2-proxy-signin-url>" .Values.ingress.auth.signin }}
+  nginx.ingress.kubernetes.io/auth-url: {{ default "<oauth2-proxy-auth-url>" $auth.url }}
+  nginx.ingress.kubernetes.io/auth-signin: {{ default "<oauth2-proxy-signin-url>" $auth.signin }}
   nginx.ingress.kubernetes.io/auth-response-headers: {{ .Values.token.header }}
+{{- else }}
+
+The ingress is off. The service {{ include "sealift.fullname" . }} listens on port {{ .Values.service.port }}.
+{{- end }}
+{{- if not $signIn }}
+
+Sign-in: ingress.auth.enabled is false, so no Ingress annotation signs users in. The proxy in front of the cluster must sign users in and send the others to sign in, set the header {{ include "sealift.value" (list "token.header" .Values.token.header) }} from the sign-in answer on every request, replacing any value the client sent, and pass the renewed session cookie to the browser on every answer, errors included, with a 16k buffer for the sign-in answer. The runbook's section Sign-in at a proxy outside the cluster shows how.
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}
 

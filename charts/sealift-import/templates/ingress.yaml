@@ -1,21 +1,26 @@
 {{- if .Values.ingress.enabled }}
 {{- $host := include "sealift.value" (list "ingress.host" .Values.ingress.host) }}
-{{- $authURL := include "sealift.value" (list "ingress.auth.url" .Values.ingress.auth.url) }}
-{{- $signin := include "sealift.value" (list "ingress.auth.signin" .Values.ingress.auth.signin) }}
 {{- $header := include "sealift.value" (list "token.header" .Values.token.header) }}
+{{- $auth := default dict .Values.ingress.auth }}
+{{- $user := omit (default dict .Values.ingress.annotations) "nginx.ingress.kubernetes.io/auth-url" "nginx.ingress.kubernetes.io/auth-signin" "nginx.ingress.kubernetes.io/auth-response-headers" }}
+{{- $signIn := include "sealift.signIn" . }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "sealift.fullname" . }}
   labels:
     {{- include "sealift.labels" . | nindent 4 }}
+  {{- if or $user $signIn }}
   annotations:
-    {{- with omit (default dict .Values.ingress.annotations) "nginx.ingress.kubernetes.io/auth-url" "nginx.ingress.kubernetes.io/auth-signin" "nginx.ingress.kubernetes.io/auth-response-headers" }}
+    {{- with $user }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-    nginx.ingress.kubernetes.io/auth-url: {{ $authURL | quote }}
-    nginx.ingress.kubernetes.io/auth-signin: {{ $signin | quote }}
+    {{- if $signIn }}
+    nginx.ingress.kubernetes.io/auth-url: {{ include "sealift.address" (list "ingress.auth.url" $auth.url) | quote }}
+    nginx.ingress.kubernetes.io/auth-signin: {{ include "sealift.address" (list "ingress.auth.signin" $auth.signin) | quote }}
     nginx.ingress.kubernetes.io/auth-response-headers: {{ $header | quote }}
+    {{- end }}
+  {{- end }}
 spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}

@@ -12,15 +12,46 @@
 {{- $s -}}
 {{- end -}}
 
+{{/* sealift.address takes (list "<key>" <value>) and returns the value as sealift.value does, or fails when it is not an http or https address. */}}
+{{- define "sealift.address" -}}
+{{- $s := include "sealift.value" . -}}
+{{- if not (regexMatch "^(?i)https?://" $s) -}}
+{{- fail (printf "%s must be an http or https address, got %s" (index . 0) $s) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+
+{{/* sealift.signIn returns true unless ingress.auth.enabled is the boolean false. A null switch or a null auth block reads as true, since Helm drops a key set to null; any other value fails. */}}
+{{- define "sealift.signIn" -}}
+{{- $auth := default dict .Values.ingress.auth -}}
+{{- $on := true -}}
+{{- if not (kindIs "invalid" $auth.enabled) -}}
+{{- if not (kindIs "bool" $auth.enabled) -}}
+{{- fail "ingress.auth.enabled must be true or false" -}}
+{{- end -}}
+{{- $on = $auth.enabled -}}
+{{- end -}}
+{{- if $on }}true{{ end -}}
+{{- end -}}
+
+{{/* sealift.name is nameOverride when set, else the chart's name. Every object name and the app.kubernetes.io/name label derive from it. A null override reads as unset; a number or a boolean fails, so a typo cannot fall back to the chart's name and a new claim. */}}
 {{- define "sealift.name" -}}
-{{- .Chart.Name | trunc 63 | trimSuffix "-" -}}
+{{- $override := .Values.nameOverride -}}
+{{- if not (or (kindIs "invalid" $override) (kindIs "string" $override)) -}}
+{{- fail (printf "nameOverride must be a DNS label, got %v" $override) -}}
+{{- end -}}
+{{- if and $override (not (and (le (len $override) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $override))) -}}
+{{- fail (printf "nameOverride must be a DNS label, got %s" $override) -}}
+{{- end -}}
+{{- default .Chart.Name $override | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "sealift.fullname" -}}
-{{- if contains .Chart.Name .Release.Name -}}
+{{- $name := include "sealift.name" . -}}
+{{- if contains $name .Release.Name -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
 

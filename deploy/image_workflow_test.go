@@ -471,6 +471,28 @@ func TestImageWorkflowChecksBothVersionsBeforeTheChart(t *testing.T) {
 	}
 }
 
+func TestImageWorkflowPublishesTheChartAsSealiftImport(t *testing.T) {
+	chart := job(t, imageWorkflow(t), "chart")
+	if got := chart.needs(); !slices.Equal(got, []string{"check-version"}) {
+		t.Errorf("chart needs %v, want check-version only", got)
+	}
+	lines := runLines(chart)
+	for cmd, want := range map[string]string{
+		"helm package": `helm package charts/sealift-import --version "$version" --app-version "$version"`,
+		"helm push":    `helm push "sealift-import-${version}.tgz" oci://ghcr.io/morgankryze/charts`,
+	} {
+		var runs []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, cmd+" ") || strings.Contains(line, "$("+cmd+" ") {
+				runs = append(runs, line)
+			}
+		}
+		if len(runs) != 1 || !strings.Contains(runs[0], want) {
+			t.Errorf("chart runs %s as %q, want one line with %s", cmd, runs, want)
+		}
+	}
+}
+
 var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
 func TestImageWorkflowPinsActionsAndCredentials(t *testing.T) {

@@ -77,5 +77,5 @@ web-build:
 
 # Lint the Helm chart and run its render tests; they fail instead of skipping without helm.
 chart:
-    helm lint --strict charts/sealift -f charts/testdata/values.yaml
+    helm lint --strict charts/sealift-import -f charts/testdata/values.yaml
     SEALIFT_CHART=1 go test -count=1 ./charts/

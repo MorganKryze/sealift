@@ -3,6 +3,11 @@
 # No value holds a credential. The Nexus password and the MinIO keys come
 # from the Secret that secret.name names.
 
+# Names every object and the app.kubernetes.io/name label. Empty means the
+# chart's name. Set it to sealift when upgrading a release of the chart
+# sealift, so the claim and every name stay.
+nameOverride: ""
+
 image:
   repository: ghcr.io/morgankryze/sealift-import
   # Empty means the chart's appVersion.
@@ -38,7 +43,8 @@ keycloak:
 
 token:
   # The one request header the service reads the access token from. The
-  # ingress must set it on every request.
+  # ingress, or the proxy in front of the cluster, must set it on every
+  # request.
   header: X-Auth-Request-Access-Token
 
 minio:
@@ -86,13 +92,21 @@ ingress:
   host: ""
   path: /
   pathType: Prefix
-  # Extra annotations, merged with the three sign-in annotations.
+  # Extra annotations, merged with the three sign-in annotations. The chart
+  # drops your own auth-url, auth-signin and auth-response-headers.
   annotations: {}
   tls:
     enabled: true
     # Empty means <fullname>-tls.
     secretName: ""
   auth:
+    # True: the Ingress signs users in through the two addresses below. Set
+    # false when a proxy outside the cluster signs users in and sets the
+    # header token.header names; url and signin then stay empty. Only the
+    # boolean false turns sign-in off. YAML reads an unquoted no, off or n
+    # as that false; a null enabled reads as true; a quoted "false" is
+    # refused.
+    enabled: true
     # The oauth2-proxy address ingress-nginx asks before it serves a request.
     url: ""
     # Where ingress-nginx sends a user who is not signed in.
