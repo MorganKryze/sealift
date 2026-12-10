@@ -429,6 +429,10 @@ func TestRunbookNamesTheReleaseSealiftImport(t *testing.T) {
 	oldObject := regexp.MustCompile(`(deploy/sealift|svc/sealift|endpoints sealift|ingress sealift)([^-\w]|$)|\bsealift\.<namespace>\.svc`)
 	runbook := readDoc(t, "docs", "runbook.md")
 	for i, line := range strings.Split(runbook, "\n") {
+		// The upgrade from the sealift chart names the Deployment that release kept.
+		if strings.Contains(line, "in place of `deploy/sealift-import`") {
+			continue
+		}
 		if m := oldObject.FindString(line); m != "" {
 			t.Errorf("runbook.md:%d names %q, where a new install names sealift-import", i+1, m)
 		}
@@ -449,7 +453,9 @@ func TestUpgradeFromTheSealiftChartSetsTheOverrideFirst(t *testing.T) {
 		// the example named sealift-import renders a new empty claim.
 		"Keep the Application's name `sealift`", "a new empty claim",
 		// The recovery when the override was missed.
-		"resync", "by hand", "holds no import")
+		"resync", "by hand", "holds no import",
+		// The backup and the check run on the Deployment the release kept.
+		"on `deploy/sealift` in place of `deploy/sealift-import`")
 }
 
 func TestChangelogMarksTheRenameBreaking(t *testing.T) {
