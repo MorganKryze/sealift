@@ -207,6 +207,13 @@ const crossing = (name: string) => screen.getByRole("heading", { level: 3, name 
 // The line under a crossing's name: its step, its state and what the state carries.
 const meta = (name: string) => screen.getByRole("heading", { level: 3, name }).nextElementSibling as HTMLElement
 
+// A later export of the 20 Nov crossing, the one its row reads, stopped in the given state.
+function stopSeal(project: Project, state: Export["state"], failure?: Export["failure"]) {
+  const sealed = project.analyses?.find((a) => a.createdAt === local(11, 20, 9)) as Analysis
+  const late = new Date(new Date(sealed.createdAt).getTime() + 60 * 60_000).toISOString()
+  project.exports = [...(project.exports ?? []), { id: id(late), projectId: "web-portal", analysisId: sealed.id, state, createdAt: late, ...(failure ? { failure } : {}) }]
+}
+
 describe("ProjectPage", () => {
   it("lists a project's crossings newest first with their states", async () => {
     await renderIn(<ProjectPage project={webPortal()} />)
@@ -353,14 +360,16 @@ describe("ProjectPage", () => {
 
   it("shows a failed export's cause in words", async () => {
     const project = webPortal()
-    const sealed = project.analyses?.find((a) => a.createdAt === local(11, 20, 9)) as Analysis
-    const late = new Date(new Date(sealed.createdAt).getTime() + 60 * 60_000).toISOString()
-    project.exports = [
-      ...(project.exports ?? []),
-      { id: id(late), projectId: "web-portal", analysisId: sealed.id, state: "failed", createdAt: late, failure: { step: "download", message: "GET https://registry.npmjs.org/express: ETIMEDOUT\nretrying" } },
-    ]
+    stopSeal(project, "failed", { step: "download", message: "GET https://registry.npmjs.org/express: ETIMEDOUT\nretrying" })
     await renderIn(<ProjectPage project={project} />)
     expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*No answer from registry\.npmjs\.org$/)
+  })
+
+  it("shows a failed export's own cause as its first line", async () => {
+    const project = webPortal()
+    stopSeal(project, "failed", { step: "archive", message: "jobs: write packages_npm.tar.gz: no space left on device\nsecond line of the log" })
+    await renderIn(<ProjectPage project={project} />)
+    expect(meta("web-portal · 20 Nov")).toHaveTextContent(/^Update\s*Failed at Seal\s*jobs: write packages_npm\.tar\.gz: no space left on device$/)
   })
 
   it("offers no Update or Add on a project", async () => {
