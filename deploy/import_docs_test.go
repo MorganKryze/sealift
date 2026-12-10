@@ -427,6 +427,17 @@ func TestDocsRunNoHelmCommandOnTheOldChart(t *testing.T) {
 	}
 }
 
+// TestTroubleshootingGivesTheSettingsReadFixes pins the fix for each cause
+// the import names when a settings file cannot be read.
+func TestTroubleshootingGivesTheSettingsReadFixes(t *testing.T) {
+	doc := readDoc(t, "docs", "troubleshooting.md")
+	holds(t, "the permission section", section(t, doc, "### cannot be read: permission denied for uid 10000 gid 2000"),
+		"`nexus.passwordFile`", "`settings file`",
+		"sudo chown -R root:2000 import", "sudo chmod 750 import", "sudo chmod 640 import/*", "`fsGroup: 2000`")
+	holds(t, "the directory section", section(t, doc, "### cannot be read: it is a directory"),
+		"remove the directory on the host, copy the file to that path")
+}
+
 // TestDocsNameNoUnpublishedImportChart reads the import docs for a
 // sealift-import archive older than 0.13.0, the first release of that name.
 func TestDocsNameNoUnpublishedImportChart(t *testing.T) {

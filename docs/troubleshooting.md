@@ -254,6 +254,22 @@ The archive is a pip archive and the settings file has no `nexus.pip` section, s
 
 The import and the service start only with a trusted key. They exit with code 2 and one line naming the field when `publicKeyFile` is absent from the settings file (`publicKeyFile is required`), the file does not exist or cannot be read, is larger than 4096 bytes, or does not hold exactly one Ed25519 `PUBLIC KEY` PEM block (`publicKeyFile is not one Ed25519 PUBLIC KEY PEM block: ...`, ending with the problem). Download the key again from the connected side's Instance page, or take it from `GET /api/signing-key`, and save the whole block, `-----BEGIN PUBLIC KEY-----` to `-----END PUBLIC KEY-----`, in the file. LF and CRLF line endings both work.
 
+### cannot be read: permission denied for uid 10000 gid 2000
+
+The import and the service exit with code 2 when the settings file, or a file it names, is closed to the user they run as. The line starts with the field, such as `nexus.passwordFile`, or with `settings file` for the settings file itself. The uid and gid are the process's own: the image runs as uid 10000 in group 2000. The file often reads fine for the operator who wrote it, as a file saved with mode 0600 does. Give the folder mounted at `/import` and its files to group 2000, then start again:
+
+```sh
+sudo chown -R root:2000 import
+sudo chmod 750 import
+sudo chmod 640 import/*
+```
+
+On Kubernetes, the chart mounts the Secret with mode 0440 for group 2000. A values file that changes `podSecurityContext` must keep `fsGroup: 2000`.
+
+### cannot be read: it is a directory
+
+A directory sits where the settings expect a file. Docker creates an empty directory when a bind mount names a file that does not exist on the host, so the file was missing when the container first started. Stop the container, remove the directory on the host, copy the file to that path, and start again.
+
 ### signatureKeyFile is an unknown field
 
 A settings file written for 0.4 still holds `signatureKeyFile`. Remove the line and add `publicKeyFile`, as [The air gap](air-gap.md#the-import) shows.
