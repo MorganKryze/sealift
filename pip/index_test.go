@@ -160,6 +160,30 @@ func TestNeedsPython(t *testing.T) {
 	}
 }
 
+func TestNeedsPythonBoundsTheSpecifier(t *testing.T) {
+	tests := []struct {
+		name     string
+		requires string
+		block    Blocking
+		python   string
+	}{
+		{"over 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 33), OtherPlatforms, ""},
+		{"over 200 bytes in spaces", ">=3.11.5" + strings.Repeat(" ", 200) + ",<4", OtherPlatforms, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []IndexFile{{Filename: "x-1.0-py3-none-any.whl", URL: "http://x/x", Sha256: sha, RequiresPython: tc.requires}}
+			if _, block := ChooseWheel(files, host); block != tc.block {
+				t.Fatalf("ChooseWheel kind = %q, want %q", block, tc.block)
+			}
+			spec, python := NeedsPython(files, host)
+			if len(spec) > 200 || (tc.block != RequiresPython && spec != "") || python != tc.python {
+				t.Fatalf("NeedsPython = %q (%d bytes), %q; want at most 200 bytes and %q", spec, len(spec), python, tc.python)
+			}
+		})
+	}
+}
+
 const jsonType = "application/vnd.pypi.simple.v1+json"
 
 func serve(t *testing.T, status int, ctype, body string) *Client {
