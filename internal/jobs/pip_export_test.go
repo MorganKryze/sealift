@@ -2684,7 +2684,7 @@ func TestCheckExportAnswersTheSamePipNeedsAsTheExportAsks(t *testing.T) {
 func TestCheckExportAnswersSetNotResolvedWhileTheChosenSetResolves(t *testing.T) {
 	f := newSelectionFixture(t)
 	f.svc.selectionSlot <- struct{}{}
-	if _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); err != nil {
+	if _, _, _, err := f.svc.ResolveSelection(f.a.Project.ID, f.analysis, map[string]string{"attrs": "23.1.0", "zipp": "3.19.2"}); err != nil {
 		t.Fatal(err)
 	}
 	check, err := f.svc.CheckExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: map[string][]string{"attrs": {"23.1.0"}, "zipp": {"3.19.2"}}})

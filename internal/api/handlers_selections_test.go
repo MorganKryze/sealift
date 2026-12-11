@@ -99,6 +99,24 @@ func TestResolveSelectionAnswers202WithARunningSetThen200WithTheKeptSet(t *testi
 	if err := json.Unmarshal(data, &again); err != nil || status != http.StatusOK || again.Key != first.Key || again.State != "resolved" {
 		t.Errorf("POST again = %d %s, want 200 with the kept set", status, data)
 	}
+	// A Review opened again reads the set from this answer alone: without
+	// it, the page shows the proposal's wheels and advisories.
+	if again.Set == nil || len(again.Set.Packages) != 1 || again.Set.Packages[0].Version != "2.32.4" {
+		t.Errorf("POST again = %s, want the kept set with requests 2.32.4", data)
+	}
+}
+
+func TestResolveSelectionAnswersAProblemForAKeptSetThatDoesNotRead(t *testing.T) {
+	h, srv, project, analysisID := selectionServer(t)
+	sel := map[string]string{"requests": "2.32.4"}
+	ended := time.Date(2026, time.December, 5, 9, 1, 0, 0, time.UTC)
+	if err := h.Store.WriteSelection(project.ID, analysisID, store.SelectionInfo{Key: jobs.SelectionKey(sel), Selection: sel, State: store.SelectionResolved, Started: ended.Add(-time.Minute), Ended: &ended}); err != nil {
+		t.Fatal(err)
+	}
+	status, data := postSelection(t, srv, project.ID, analysisID, `{"selection":{"requests":"2.32.4"}}`)
+	if status < http.StatusBadRequest {
+		t.Errorf("POST = %d %s, want a problem rather than the record without its set", status, data)
+	}
 }
 
 func TestGetSelectionAnswersTheSetsAdvisoriesAndTheReadOfItsOwnPackages(t *testing.T) {

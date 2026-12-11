@@ -12,7 +12,8 @@ import (
 )
 
 // ResolveSelection checks a pip review's choices and resolves the set they
-// make, answering 202 while it resolves and 200 once it is kept.
+// make, answering 202 while it resolves and 200 once it is kept, with
+// the set as GetSelection answers it.
 func (h *Handlers) ResolveSelection(_ context.Context, req ResolveSelectionRequestObject) (ResolveSelectionResponseObject, error) {
 	if req.Body == nil {
 		return ResolveSelectiondefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "resolve selection", errors.New("a selection request body is required"))), nil
@@ -23,11 +24,11 @@ func (h *Handlers) ResolveSelection(_ context.Context, req ResolveSelectionReque
 	if bound := selectionBound(req.Body.Selection); bound != "" {
 		return ResolveSelectiondefaultApplicationProblemPlusJSONResponse(problemBody{Body: NewProblem(http.StatusBadRequest, "selection too large", bound), StatusCode: http.StatusBadRequest}), nil
 	}
-	info, kept, err := h.Service.ResolveSelection(req.ProjectId, req.AnalysisId, req.Body.Selection)
+	info, set, kept, err := h.Service.ResolveSelection(req.ProjectId, req.AnalysisId, req.Body.Selection)
 	if err != nil {
 		return ResolveSelectiondefaultApplicationProblemPlusJSONResponse(selectionProblem(err)), nil
 	}
-	out, err := selectionToAPI(info, nil)
+	out, err := selectionToAPI(info, set)
 	if err != nil {
 		return ResolveSelectiondefaultApplicationProblemPlusJSONResponse(autoProblem("resolve selection", err)), nil
 	}
