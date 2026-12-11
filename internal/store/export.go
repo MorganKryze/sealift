@@ -249,10 +249,11 @@ func readRequirementsInfo(path string) (*RequirementsInfo, error) {
 // unreadable manifest.json still yields an ExportInfo: CreatedAt falls
 // back to the ID's own timestamp, and AnalysisID stays empty.
 //
-// status.json, present only for a failed or cancelled export, overrides
-// State and AnalysisID and fills Failure, using the same first-failed-step
-// rule readAnalysisInfo uses, and Selection. It is excluded from Files: it is bookkeeping
-// for this package, not one of the export's own deliverables.
+// status.json, present only for a failed, cancelled or interrupted
+// export, overrides State and AnalysisID, fills Failure by the same
+// first-failed-step rule readAnalysisInfo uses, and fills Selection. It
+// is excluded from Files: it is bookkeeping for this package, not one of
+// the export's own deliverables.
 func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 	createdAt, err := JobCreatedAt(id)
 	if err != nil {
