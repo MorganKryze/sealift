@@ -4,7 +4,7 @@ import type { DependencyResult, Export } from "@/api/projects"
 
 import type { PinRow } from "@/lib/pipReview"
 
-import { askedChoice, askedSelection, exportSelection, pickedFrom, pipSelection, sealedChoice } from "./exportSelection"
+import { askedChoice, askedSelection, exportSelection, latestExportAt, pickedFrom, pipSelection, sealedChoice } from "./exportSelection"
 
 const dep = (name: string, current: string, best: string): DependencyResult =>
   ({ name, current, best, vector: [0, 0, 0, 0, 0], cves: [], candidates: [] }) as DependencyResult
@@ -87,6 +87,20 @@ describe("askedSelection", () => {
     expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z")], "a")).toBeUndefined()
     expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "b")).toBeUndefined()
     expect(askedSelection(undefined, "a")).toBeUndefined()
+  })
+})
+
+describe("latestExportAt", () => {
+  const record = (id: string, state: Export["state"], createdAt: string, analysisId = "a"): Export => ({ id, projectId: "p", analysisId, state, createdAt })
+
+  it("reads when the latest export of the analysis was asked for, whatever its state", () => {
+    const exports = [record("e1", "cancelled", "2026-12-05T10:00:00Z"), record("e2", "queued", "2026-12-05T11:00:00Z"), record("e3", "done", "2026-12-05T12:00:00Z", "b")]
+    expect(latestExportAt(exports, "a")).toBe("2026-12-05T11:00:00Z")
+  })
+
+  it("reads none for an analysis with no export", () => {
+    expect(latestExportAt([record("e3", "done", "2026-12-05T12:00:00Z", "b")], "a")).toBeUndefined()
+    expect(latestExportAt(undefined, "a")).toBeUndefined()
   })
 })
 

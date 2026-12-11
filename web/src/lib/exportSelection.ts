@@ -66,13 +66,20 @@ export interface Asked {
   selection: Record<string, string[]>
 }
 
+const latestOf = (exports: Export[] | undefined, analysisId: string) => latestByDate(exports?.filter((e) => e.analysisId === analysisId))
+
+/** When the latest export of an analysis the page knows was asked for, whatever its state: a pick made now comes after it. */
+export function latestExportAt(exports: Export[] | undefined, analysisId: string): string | undefined {
+  return latestOf(exports, analysisId)?.createdAt
+}
+
 /**
  * The selection the latest export of an analysis was asked for, when that export stopped short of an
  * archive, so sealing again sends the same picks in any tab. Undefined once a later export is done or
  * running, and for a record written before exports kept their selection.
  */
 export function askedSelection(exports: Export[] | undefined, analysisId: string): Asked | undefined {
-  const latest = latestByDate(exports?.filter((e) => e.analysisId === analysisId))
+  const latest = latestOf(exports, analysisId)
   if (!latest || !STOPPED.has(latest.state) || !latest.selection) return undefined
   return { createdAt: latest.createdAt, selection: latest.selection }
 }

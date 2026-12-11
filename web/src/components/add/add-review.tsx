@@ -16,7 +16,7 @@ import { useAskedState, useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { addAfter, addSelection, askedRemoved, cvesOf, hiddenBy, nameOf, namedOf, needGroups, peerFact, reasonsFor, refusalWords, refusedNames, sealWaitsFor, vectorOf, type AddedPackage, type NeedGroup } from "@/lib/addReview"
-import { askedSelection } from "@/lib/exportSelection"
+import { askedSelection, latestExportAt } from "@/lib/exportSelection"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { cn } from "@/lib/utils"
 
@@ -62,7 +62,7 @@ export function AddReview({ project, analysis, result, onNavigateStep }: AddRevi
   const navigate = useNavigate()
   const reasons = useReasons(analysis.id)
   // Opened again after a stopped export, Review leaves out what that export left out.
-  const [removed, setRemoved] = useAskedState<ReadonlySet<string>>(askedSelection(project.exports, analysis.id), (selection) => askedRemoved(result, selection), () => new Set())
+  const [removed, setRemoved] = useAskedState<ReadonlySet<string>>(askedSelection(project.exports, analysis.id), latestExportAt(project.exports, analysis.id), (selection) => askedRemoved(result, selection), () => new Set())
   const [opened, setOpened] = useState<string | null>(null)
   const [open, setOpen] = useState({ added: true, hidden: false })
   const [all, setAll] = useState(false)

@@ -14,7 +14,7 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 - An analysis or a seal running when the server stops reads Analysis interrupted or Sealing interrupted, with **Start again**, as after a crash. It used to read stopped with no cause, and its log ended on `context canceled`.
 - `sealift import` and `sealift import-server` name why a settings file, or a file it points to, cannot be read: `permission denied for uid <uid> gid <gid>` or `it is a directory`, where they said `cannot be read` alone. A `caFile` that is a directory now stops the start. [Troubleshooting](docs/troubleshooting.md) gives the fix for each.
-- A cancelled, failed or interrupted export keeps the versions it was asked to seal. Review opens again on those picks, in any tab and after a reload, and **Start again** or **Retry** seals them, for npm, an add and pip. It used to seal the proposal, or the picks one browser tab still held.
+- A cancelled, failed or interrupted export keeps the versions it was asked to seal. Review opens again on those picks, in any tab and after a reload, and **Start again** or **Retry** seals them, for npm, an add and pip. A tab where the picks changed after the seal keeps its own. It used to seal the proposal, or the picks one browser tab still held.
 
 ## [0.13.0] - 2026-12-10
 

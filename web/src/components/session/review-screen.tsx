@@ -21,7 +21,7 @@ import { useReasons, useSelection } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
-import { exportSelection, askedSelection, pickedFrom } from "@/lib/exportSelection"
+import { exportSelection, askedSelection, latestExportAt, pickedFrom } from "@/lib/exportSelection"
 import { parseManifestPreview } from "@/lib/manifestPreview"
 import { pinReasons, reasonKey, reasonProblem, reasonsToSend, requiredReasons } from "@/lib/requiredReasons"
 import { afterVectorOf, cveFix, cvesOf, familyOf, groupDependencies, npmJump, npmOptions, pickedOf, type ReviewGroupKey } from "@/lib/reviewGroups"
@@ -50,7 +50,7 @@ const SETTLE_MS = 250
 export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreenProps) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const selection = useSelection(analysis.id)
+  const selection = useSelection(analysis.id, latestExportAt(project.exports, analysis.id))
   const reasons = useReasons(analysis.id)
   const [open, setOpen] = useState<Set<ReviewGroupKey>>(new Set())
   // The dependencies whose versions are open in place; a pick that moves one to another group opens that group.
@@ -71,7 +71,7 @@ export function ReviewScreen({ project, analysis, onNavigateStep }: ReviewScreen
     staleTime: Infinity,
   })
 
-  // Set to the picks a stopped export of this analysis was asked for, when this tab holds none newer, or else
+  // Set to the picks a stopped export of this analysis was asked for, unless the tab's picks came after it, or else
   // seeded from the proposal, so a first Seal sends them untouched; re-runs when the analysis changes under
   // the same mounted screen, and when a stopped export's record arrives after it, as a cancel sends the page
   // back before the project reads again.

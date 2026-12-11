@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type SetStateAction } from "react"
 
 import type { Asked } from "@/lib/exportSelection"
 
@@ -54,11 +54,13 @@ function after(at: string | undefined, since: string | undefined): boolean {
 /**
  * Holds the export selection (dependency name to the list of its chosen
  * versions) in sessionStorage, keyed by analysis, so it survives a
- * navigation to the export screen and back.
+ * navigation to the export screen and back. known is when the latest
+ * export of the analysis the page knows was asked for.
  */
-export function useSelection(analysisId: string) {
+export function useSelection(analysisId: string, known?: string) {
   const storageKey = `sealift:selection:${analysisId}`
-  // When the stopped export whose picks the tab holds was asked for.
+  // When the latest export the tab's picks account for was asked for: the
+  // stopped one they came from, or the latest the page knew at a hand pick.
   const asOfKey = `sealift:selection-as-of:${analysisId}`
   const [map, setMap] = useStoredMap<SelectionMap>(storageKey)
 
@@ -67,9 +69,14 @@ export function useSelection(analysisId: string) {
     return map[dependency]?.[0] ?? current
   }
 
-  /** Replaces whatever was picked for dependency with version, or clears it when version is current. */
+  /**
+   * Replaces whatever was picked for dependency with version, or clears it
+   * when version is current. The pick comes after every export the page
+   * knows, so the record of none of them replaces it.
+   */
   function pick(dependency: string, version: string, current: string) {
     setMap((prev) => ({ ...prev, [dependency]: version === current ? [] : [version] }))
+    if (after(known, readStorage<{ at?: string }>(asOfKey).at)) writeStorage(asOfKey, { at: known })
   }
 
   function seedDefaults(defaults: SelectionMap) {
@@ -88,8 +95,9 @@ export function useSelection(analysisId: string) {
 
   /**
    * Replaces the stored picks with a stopped export's when that export was
-   * asked for after the one whose picks the tab holds: a seeded proposal
-   * holds none, and an older record never replaces a newer one's picks.
+   * asked for after every one the tab's picks account for: a seeded
+   * proposal accounts for none, and an older record never replaces newer
+   * picks.
    */
   function adopt(asked: Asked, picks: SelectionMap) {
     if (!after(asked.createdAt, readStorage<{ at?: string }>(asOfKey).at)) return
@@ -107,16 +115,23 @@ export function useSelection(analysisId: string) {
  * analysis was asked for, or else from opened. That export's record can
  * arrive after the page opened, since a cancel sends the page back before
  * the project reads again, so a record asked for later sets the state
- * again, and an older one never does.
+ * again, and an older one never does. known is when the latest export of
+ * the analysis the page knows was asked for. The setter it returns marks
+ * a change of the developer's own, which the record of no export known
+ * then replaces; the third entry sets the state without that mark.
  */
-export function useAskedState<T>(asked: Asked | undefined, from: (selection: SelectionMap) => T, opened: () => T) {
+export function useAskedState<T>(asked: Asked | undefined, known: string | undefined, from: (selection: SelectionMap) => T, opened: () => T) {
   const [state, setState] = useState<T>(() => (asked ? from(asked.selection) : opened()))
   const [asOf, setAsOf] = useState(asked?.createdAt)
   if (asked && after(asked.createdAt, asOf)) {
     setAsOf(asked.createdAt)
     setState(from(asked.selection))
   }
-  return [state, setState] as const
+  function change(next: SetStateAction<T>) {
+    setAsOf((was) => (after(known, was) ? known : was))
+    setState(next)
+  }
+  return [state, change, setState] as const
 }
 
 /**

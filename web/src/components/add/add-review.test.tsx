@@ -360,6 +360,26 @@ describe("AddReview", () => {
     expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
   })
 
+  it("keeps a package left out while an export was queued out when its cancelled record arrives", async () => {
+    // Review stays open in another tab while the seal of both packages waits; that tab leaves xlsx out, then the seal is cancelled.
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { xlsx: ["0.18.5"], "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [{ ...cancelled, state: "queued", selection: undefined }] } as unknown as Project)
+    fireEvent.click(await screen.findByRole("button", { name: "Decide xlsx" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.click(within(panel).getByRole("radio", { name: "Leave out" }))
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await screen.findByRole("button", { name: /1 package added/ })
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddReview project={{ ...project, exports: [cancelled] } as unknown as Project} analysis={review.analysis} result={review.result} />
+      </QueryClientProvider>,
+    )
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+  })
+
   it("keeps what a later stopped export asked for when an earlier one reads as the latest again", async () => {
     // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
     const earlier = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }

@@ -765,6 +765,24 @@ describe("an npm dependency's versions in place", () => {
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
   })
 
+  it("keeps a pick made while an export was queued over the picks its cancelled record arrives with, after a reload", async () => {
+    // Review stays open in another tab while the seal waits; that tab moves express to 4.19.2, then the seal is cancelled.
+    const queued = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "2026-12-05T10:20:00Z" } as Export
+    const cancelled = { ...queued, state: "cancelled", selection: { lodash: ["4.17.21"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(choosing, { exports: [queued] })
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.19\.2, / }))
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    exportsRead([cancelled])
+    cleanup()
+    renderReview(choosing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
+  })
+
   it("keeps the picks of a later stopped export when an earlier one reads as the latest again, after a reload", async () => {
     // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
     const earlier = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "cancelled", createdAt: "2026-12-05T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export

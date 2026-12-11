@@ -25,7 +25,7 @@ import { useAskedState, useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
-import { askedChoice, askedSelection, pipSelection, sealedChoice } from "@/lib/exportSelection"
+import { askedChoice, askedSelection, latestExportAt, pipSelection, sealedChoice } from "@/lib/exportSelection"
 import { pipCheckedNeeds } from "@/lib/requiredReasons"
 import {
   onChosenSet,
@@ -245,12 +245,12 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // the one the last done export sealed.
   const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
   const askedFor = askedSelection(project.exports, analysis.id)
-  const [chosen, setChosen] = useAskedState(askedFor, (selection) => askedChoice(analysis.pipResult?.pins ?? [], selection), () => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
+  const [chosen, setChosen, seedChosen] = useAskedState(askedFor, latestExportAt(project.exports, analysis.id), (selection) => askedChoice(analysis.pipResult?.pins ?? [], selection), () => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
   const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
   const [seeded, setSeeded] = useState(false)
   if (moved.state === "none" && !seeded) {
     setSeeded(true)
-    if (!askedFor && Object.keys(chosen).length === 0) setChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
+    if (!askedFor && Object.keys(chosen).length === 0) seedChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
   }
   const causeId = useId()
   // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.
