@@ -59,6 +59,11 @@ export function queueAnalysis(projectId: string, retry?: string, without?: strin
   return apiFetch<Analysis>(`/projects/${projectId}/analyses${query}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) })
 }
 
+/** Moves a pip project's target to another Python; the platform and uv's version stay. */
+export function setPipPython(projectId: string, python: string): Promise<Project> {
+  return apiFetchProblem<Project>(`/projects/${projectId}/pip-target`, { method: "PUT", body: JSON.stringify({ python }) })
+}
+
 export function cancelAnalysis(projectId: string, analysisId: string): Promise<Analysis> {
   return apiFetch<Analysis>(`/projects/${projectId}/analyses/${analysisId}/cancel`, { method: "POST" })
 }

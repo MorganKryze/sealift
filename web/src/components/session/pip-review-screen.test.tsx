@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
+import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, setPipPython, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn(), setPipPython: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -90,6 +90,7 @@ beforeEach(() => {
   vi.mocked(getProject).mockReset()
   vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
   vi.mocked(queueAnalysis).mockReset()
+  vi.mocked(setPipPython).mockReset()
   vi.mocked(resolveSelection).mockReset().mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
   // Resolved at the first read, with no set of its own, so the review reads the proposal's set.
   vi.mocked(getSelection).mockReset().mockImplementation(async () => ({ key: "k1", selection: { jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
@@ -790,6 +791,35 @@ describe("a review on the proposed versions", () => {
     const row = within(screen.getByRole("region", { name: "Reasons" })).getByText("orjson").closest("li") as HTMLElement
     expect(row.textContent).toMatch(/fixed in 3\.9\.15, which needs Python >=3\.11\.5/)
     expect(row.textContent).not.toMatch(/no wheel for the target/)
+  })
+
+  const needingPython = () => {
+    const needsPython = { ...ORJSON, noWheelFix: { version: "3.9.15", publishes: "requires-python" as const, requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }
+    const swap = (list: PipPackage[]) => list.map((p) => (p.name === "orjson" ? { ...p, cves: [needsPython] } : p))
+    return { ...proposal, packages: swap(proposal.packages), proposed: { ...proposal.proposed!, packages: swap(proposal.proposed!.packages) } }
+  }
+
+  it("moves the target to the Python the fix needs, then analyses again", async () => {
+    vi.mocked(setPipPython).mockResolvedValue({} as Project)
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261211T100000Z" } as Analysis)
+    renderReview(needingPython())
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261211T100000Z" } }))
+    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.5")
+    expect(queueAnalysis).toHaveBeenCalledWith("ledger-service")
+    expect(vi.mocked(setPipPython).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(queueAnalysis).mock.invocationCallOrder[0])
+  })
+
+  it("shows the route's refusal in Decide and analyses nothing", async () => {
+    const detail = "a job is still writing to this project: analysis 20261211T090000Z is queued or running"
+    vi.mocked(setPipPython).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "set python", status: 409, detail }))
+    renderReview(needingPython())
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    expect(await within(screen.getByRole("dialog")).findByText(detail)).toBeInTheDocument()
+    expect(queueAnalysis).not.toHaveBeenCalled()
+    expect(router.navigate).not.toHaveBeenCalled()
   })
 
   it("explains the wheel beside the head of CVEs with no fix for the target", () => {

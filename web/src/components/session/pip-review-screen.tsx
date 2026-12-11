@@ -4,7 +4,7 @@ import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, Corne
 import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, getSelection, queueAnalysis, queueExport, setPipPython, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
@@ -335,6 +335,19 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     },
   })
   const leaveError = leave.error instanceof ApiError ? leave.error : null
+
+  // The target moves to the Python a fix needs, then a new analysis reads it; the crossing opens on it.
+  const raise = useMutation({
+    mutationFn: async (python: string) => {
+      await setPipPython(project.id, python)
+      return queueAnalysis(project.id)
+    },
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["project", project.id] })
+      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id }, search: { analysis: created.id } })
+    },
+  })
+  const raiseError = raise.error instanceof ProblemError ? (raise.error.problem?.detail ?? raise.error.problem?.title ?? raise.error.message) : raise.error?.message
 
   const sealMutation = useMutation({
     mutationFn: () => queueExport(project.id, analysis.id, request),
@@ -685,6 +698,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
           onRecord={record(opened.kind, openedPkg.name)}
           onReplace={replace}
           onClose={() => setOpened(null)}
+          raise={{ pending: raise.isPending, error: raiseError, onRaise: (python) => raise.mutate(python) }}
         />
       ) : null}
     </div>

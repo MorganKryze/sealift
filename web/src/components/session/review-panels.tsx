@@ -917,13 +917,23 @@ interface PipDecidePanelProps {
   onRecord: (reason: string) => void
   onReplace: () => void
   onClose: () => void
+  /** Moves the target to the Python a fix needs and analyses again, offered when Requires-Python alone holds every fix back. */
+  raise?: { pending: boolean; error?: string; onRaise: (python: string) => void }
+}
+
+/** The higher of two Python versions written 3.x.y. */
+function higherPython(a: string, b: string): string {
+  const pa = a.split(".").map(Number)
+  const pb = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return (pa[i] ?? 0) > (pb[i] ?? 0) ? a : b
+  return a
 }
 
 /**
  * A pip package that keeps a CVE no version fixes, or whose release the index yanked: a reason, or new
  * files. A pip export carries the whole set, so there is no Carry or Leave out.
  */
-export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord, onReplace, onClose }: PipDecidePanelProps) {
+export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord, onReplace, onClose, raise }: PipDecidePanelProps) {
   const [text, setText] = useState(reason)
   const cves = pkg.cves.filter(withoutFix).map(pipCve)
   const fixes = kind === "cve-without-fix" ? [...new Map(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [[cve.noWheelFix.version, cve.noWheelFix] as const] : []))).values()] : []
@@ -932,6 +942,7 @@ export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord
   // Every fix held back by one Requires-Python says which Python it needs.
   const specs = new Set(fixes.map((fix) => (fix.publishes === "requires-python" ? fix.requiresPython : undefined)))
   const needed = specs.size === 1 ? [...specs][0] : undefined
+  const python = fixes.length > 0 && fixes.every((fix) => fix.lowestPython) ? fixes.map((fix) => fix.lowestPython!).reduce(higherPython) : undefined
 
   return (
     <Panel open onClose={onClose} tone="warn" heading="Decision" icon={CircleAlert}>
@@ -995,7 +1006,23 @@ export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord
       <ReasonField value={text} onChange={setText} help={help} />
       <RecordAction cause={cause} onRecord={() => onRecord(text.trim())}>
         <ReplaceFiles onReplace={onReplace} />
+        {python && raise ? (
+          <Button type="button" variant="outline" size="page" disabled={raise.pending} onClick={() => raise.onRaise(python)}>
+            <Wrench aria-hidden="true" />
+            {`Use Python ${python} and analyse again`}
+          </Button>
+        ) : null}
       </RecordAction>
+      {python && raise ? (
+        <>
+          <p className="mt-2 text-[13px] text-muted">{`The runtime that installs these packages must run Python ${python} too.`}</p>
+          {raise.error ? (
+            <p role="alert" className="mt-2 text-[13px] text-bad [overflow-wrap:anywhere]">
+              {raise.error}
+            </p>
+          ) : null}
+        </>
+      ) : null}
     </Panel>
   )
 }
