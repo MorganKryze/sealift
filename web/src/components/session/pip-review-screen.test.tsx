@@ -868,6 +868,17 @@ describe("a review on the proposed versions", () => {
     vi.unstubAllGlobals()
   })
 
+  it("opens on the proposal a cancelled export asked for, after an export that moved no pin", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed, stopped({})])
+    await waitFor(() => expect(fetched).toHaveBeenCalled())
+    await new Promise((settle) => setTimeout(settle, 50))
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    vi.unstubAllGlobals()
+  })
+
   it("says the sealed choice did not read and never shows the proposal as sealed", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ title: "requirements index damaged" }), { status: 500 })))
     const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
