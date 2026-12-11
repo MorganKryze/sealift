@@ -18,8 +18,8 @@ import (
 // it came from, its state, and the files ready to download once it is
 // done. A committed export directory can hold any terminal state: a
 // successful one reports Done from manifest.json alone, while a failed or
-// cancelled one keeps its directory too, with a status.json Export.Run
-// wrote on its way out (see internal/jobs).
+// cancelled one keeps its directory too, with a status.json its run wrote
+// on its way out, or the queue's cancel before it ran (see internal/jobs).
 type ExportInfo struct {
 	ID         string
 	ProjectID  string
@@ -40,6 +40,11 @@ type ExportInfo struct {
 	// RequirementsErr is why requirements.json, present, did not read;
 	// Requirements is then nil though the seal may have rewritten files.
 	RequirementsErr error `json:"-"`
+	// Selection is what a failed, cancelled or interrupted export was
+	// asked for, as status.json keeps it, so sealing again can send it.
+	// Nil for a done export and for a record written before it was kept;
+	// an empty map asked for the proposal.
+	Selection map[string][]string
 }
 
 // RequirementsInfo is what a pip seal did to the project's requirements
@@ -129,9 +134,10 @@ type exportManifest struct {
 // exportStatus is the subset of a failed or cancelled export's status.json
 // this package reads back. internal/jobs writes the full shape.
 type exportStatus struct {
-	State      State             `json:"state"`
-	AnalysisID string            `json:"analysisId"`
-	Steps      []analysisStepRow `json:"steps"`
+	State      State               `json:"state"`
+	AnalysisID string              `json:"analysisId"`
+	Steps      []analysisStepRow   `json:"steps"`
+	Selection  map[string][]string `json:"selection"`
 }
 
 // Exports lists every committed export of a project, newest first.
@@ -243,10 +249,11 @@ func readRequirementsInfo(path string) (*RequirementsInfo, error) {
 // unreadable manifest.json still yields an ExportInfo: CreatedAt falls
 // back to the ID's own timestamp, and AnalysisID stays empty.
 //
-// status.json, present only for a failed or cancelled export, overrides
-// State and AnalysisID and fills Failure, using the same first-failed-step
-// rule readAnalysisInfo uses. It is excluded from Files: it is bookkeeping
-// for this package, not one of the export's own deliverables.
+// status.json, present only for a failed, cancelled or interrupted
+// export, overrides State and AnalysisID, fills Failure by the same
+// first-failed-step rule readAnalysisInfo uses, and fills Selection. It
+// is excluded from Files: it is bookkeeping for this package, not one of
+// the export's own deliverables.
 func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 	createdAt, err := JobCreatedAt(id)
 	if err != nil {
@@ -276,6 +283,7 @@ func readExportInfo(projectID, id, dir string) (ExportInfo, error) {
 		if status.AnalysisID != "" {
 			info.AnalysisID = status.AnalysisID
 		}
+		info.Selection = status.Selection
 		for _, step := range status.Steps {
 			if step.State == string(Failed) {
 				info.Failure = &StepFailure{Step: step.Name, Message: step.Error}

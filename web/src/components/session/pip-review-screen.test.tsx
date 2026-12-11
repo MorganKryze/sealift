@@ -69,12 +69,14 @@ function renderReview(result: PipAnalysisResult, reasons?: Record<string, string
   const onNavigateStep = vi.fn()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (yankedRule) client.setQueryData(["instance"], { policy: { review: { proposeOtherMajors: false, majorJump: "reason", cveWithoutFix: "reason", yanked: yankedRule } } })
-  render(
+  const on = (exports: Export[]) => (
     <QueryClientProvider client={client}>
       <PipReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { onNavigateStep }
+  const view = render(on(exports))
+  // The project as it reads again later, the analysis unchanged.
+  return { onNavigateStep, exportsRead: (later: Export[]) => view.rerender(on(later)) }
 }
 
 const seal = () => screen.getByRole("button", { name: /^Seal/ })
@@ -823,6 +825,61 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
+  const stopped = (selection: Record<string, string[]>) => ({ id: "20261205T150000Z", projectId: "ledger-service", analysisId: ID, state: "cancelled", createdAt: "2026-12-05T15:00:00Z", selection }) as Export
+
+  it("opens again on the choice a cancelled export was asked for and seals it again", async () => {
+    const set = { packages: proposedSet.map((p) => (p.name === "jinja2" ? { ...p, version: "3.1.5", cves: [finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] } : p)) }
+    vi.mocked(getSelection).mockResolvedValue({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z", set })
+    vi.mocked(queueExport).mockResolvedValue({ id: "20261205T151000Z", projectId: "ledger-service", analysisId: ID, state: "queued", createdAt: "2026-12-05T15:10:00Z" } as Export)
+    renderReview(choosing, { "cve-without-fix:orjson": "No wheel for glibc 2.28; JSON input is our own" }, undefined, [stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    expect(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ })).toBeChecked()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+  })
+
+  it("takes the choice of a cancelled export whose record arrives after Review opened on it queued", async () => {
+    const asked = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [{ ...asked, state: "queued", selection: undefined }])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    exportsRead([asked])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("keeps a choice made while an export was queued over the one its cancelled record arrives with", async () => {
+    // Review stays open in another tab while the seal waits; that tab picks Jinja2 3.1.5, then the seal is cancelled.
+    const asked = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [{ ...asked, state: "queued", selection: undefined }])
+    fireEvent.click(within(openVersions("Jinja2")).getByRole("radio", { name: /^3\.1\.5\b/ }))
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+    exportsRead([asked])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("keeps the choice of a later stopped export when an earlier one reads as the latest again", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })
+    const later = { ...stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }), id: "20261205T151000Z", state: "failed", createdAt: "2026-12-05T15:10:00Z" } as Export
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [earlier])
+    exportsRead([earlier, later])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    exportsRead([earlier])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
+  it("opens on the proposal a cancelled export asked for, over the choice an earlier archive sealed", async () => {
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z", requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: [{ name: "Jinja2", line: 4, from: "3.0.3", to: "3.1.5", before: [], after: [] }] }], unchanged: 1, inArchive: true, readAt: "2026-12-05T14:41:00Z" } } as Export
+    renderReview(choosing, undefined, undefined, [sealed, stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).queryByText("Your choice")).toBeNull()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    expect(resolveSelection).not.toHaveBeenCalled()
+  })
+
   it("opens again on the pins as written after an export that moved none", async () => {
     const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
     vi.stubGlobal("fetch", fetched)
@@ -831,6 +888,28 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.11"], jinja2: ["3.0.3"] }))
     expect(fetched).toHaveBeenCalledWith("/api/projects/ledger-service/exports/20261205T144132Z/requirements.zip", undefined)
     expect(screen.queryByText(/did not read/)).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("opens on the proposal a cancelled export asked for, after an export that moved no pin", async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 }))
+    vi.stubGlobal("fetch", fetched)
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    renderReview(choosing, undefined, undefined, [sealed, stopped({})])
+    await waitFor(() => expect(fetched).toHaveBeenCalled())
+    await new Promise((settle) => setTimeout(settle, 50))
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] }))
+    vi.unstubAllGlobals()
+  })
+
+  it("takes the choice of a cancelled export whose record arrives after Review opened on the pins an export moving none left", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ title: "not found" }), { status: 404 })))
+    const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z" } as Export
+    const asked = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [sealed, { ...asked, state: "queued", selection: undefined }])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2023.7.22"], django: ["4.2.11"], jinja2: ["3.0.3"] }))
+    exportsRead([sealed, asked])
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
     vi.unstubAllGlobals()
   })
 

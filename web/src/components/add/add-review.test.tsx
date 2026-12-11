@@ -147,6 +147,7 @@ async function sealWhenReady() {
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   vi.mocked(queueExport).mockReset()
   vi.mocked(checkReview).mockReset()
   vi.mocked(getAnalysisLog).mockReset().mockResolvedValue("")
@@ -333,6 +334,72 @@ describe("AddReview", () => {
     show(reviewOf(), server)
     const band = (await screen.findByText("Refused")).closest("[data-add-refused]") as HTMLElement
     expect(within(band).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove xlsx"])
+  })
+
+  it("opens again without the packages a cancelled export left out, and seals what it asked for", async () => {
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    show(reviewOf(), usual, { ...project, exports: [cancelled] } as unknown as Project)
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+    expect(screen.getByRole("button", { name: /1 package added/ })).toBeInTheDocument()
+  })
+
+  it("leaves out what a cancelled export left out when its record arrives after Review opened on it queued", async () => {
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [{ ...cancelled, state: "queued", selection: undefined }] } as unknown as Project)
+    await screen.findByRole("button", { name: /2 packages added/ })
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddReview project={{ ...project, exports: [cancelled] } as unknown as Project} analysis={review.analysis} result={review.result} />
+      </QueryClientProvider>,
+    )
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+  })
+
+  it("keeps a package left out while an export was queued out when its cancelled record arrives", async () => {
+    // Review stays open in another tab while the seal of both packages waits; that tab leaves xlsx out, then the seal is cancelled.
+    const cancelled = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { xlsx: ["0.18.5"], "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [{ ...cancelled, state: "queued", selection: undefined }] } as unknown as Project)
+    fireEvent.click(await screen.findByRole("button", { name: "Decide xlsx" }))
+    const panel = await screen.findByRole("dialog")
+    fireEvent.click(within(panel).getByRole("radio", { name: "Leave out" }))
+    fireEvent.click(within(panel).getByRole("button", { name: "Record" }))
+    await screen.findByRole("button", { name: /1 package added/ })
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddReview project={{ ...project, exports: [cancelled] } as unknown as Project} analysis={review.analysis} result={review.result} />
+      </QueryClientProvider>,
+    )
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+  })
+
+  it("keeps what a later stopped export asked for when an earlier one reads as the latest again", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    const later = { ...earlier, id: "e1", state: "failed", createdAt: "2026-11-30T10:50:00Z", selection: { xlsx: ["0.18.5"], "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [earlier] } as unknown as Project)
+    const read = (exports: object[]) =>
+      rerender(
+        <QueryClientProvider client={client}>
+          <AddReview project={{ ...project, exports } as unknown as Project} analysis={review.analysis} result={review.result} />
+        </QueryClientProvider>,
+      )
+    await screen.findByRole("button", { name: /1 package added/ })
+    read([earlier, later])
+    await screen.findByRole("button", { name: /2 packages added/ })
+    read([earlier])
+    await decide("xlsx", "Reads the sheets our own staff upload")
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ xlsx: ["0.18.5"], "date-fns": ["4.1.0"] })
   })
 
   it("keeps Seal disabled with what opens it", async () => {

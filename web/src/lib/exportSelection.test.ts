@@ -4,7 +4,7 @@ import type { DependencyResult, Export } from "@/api/projects"
 
 import type { PinRow } from "@/lib/pipReview"
 
-import { exportSelection, pipSelection, sealedChoice } from "./exportSelection"
+import { askedChoice, askedSelection, exportSelection, latestExportAt, pickedFrom, pipSelection, sealedChoice } from "./exportSelection"
 
 const dep = (name: string, current: string, best: string): DependencyResult =>
   ({ name, current, best, vector: [0, 0, 0, 0, 0], cves: [], candidates: [] }) as DependencyResult
@@ -66,5 +66,68 @@ describe("sealedChoice", () => {
     expect(sealedChoice(pins, { ...sealed([]), requirements: undefined })).toEqual({})
     expect(sealedChoice(pins, { ...sealed([{ name: "requests", from: "2.28.1", to: "2.32.4" }]), state: "failed" })).toEqual({})
     expect(sealedChoice(pins, undefined)).toEqual({})
+  })
+})
+
+describe("askedSelection", () => {
+  const record = (id: string, state: Export["state"], createdAt: string, selection?: Record<string, string[]>): Export => ({ id, projectId: "p", analysisId: "a", state, createdAt, ...(selection ? { selection } : {}) })
+
+  it("reads the selection the latest export of the analysis was asked for, and when, once it stopped short of an archive", () => {
+    const exports = [record("e1", "done", "2026-12-05T10:00:00Z"), record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })]
+    expect(askedSelection(exports, "a")).toEqual({ createdAt: "2026-12-05T11:00:00Z", selection: { lodash: ["4.17.21"] } })
+    expect(askedSelection([record("e3", "failed", "2026-12-05T12:00:00Z", {})], "a")).toEqual({ createdAt: "2026-12-05T12:00:00Z", selection: {} })
+  })
+
+  it("reads the selection of an export the server's restart interrupted", () => {
+    expect(askedSelection([record("e4", "interrupted", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "a")).toEqual({ createdAt: "2026-12-05T11:00:00Z", selection: { lodash: ["4.17.21"] } })
+  })
+
+  it("reads none after a done export, from a record that names none, or for another analysis", () => {
+    expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] }), record("e3", "done", "2026-12-05T12:00:00Z")], "a")).toBeUndefined()
+    expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z")], "a")).toBeUndefined()
+    expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "b")).toBeUndefined()
+    expect(askedSelection(undefined, "a")).toBeUndefined()
+  })
+})
+
+describe("latestExportAt", () => {
+  const record = (id: string, state: Export["state"], createdAt: string, analysisId = "a"): Export => ({ id, projectId: "p", analysisId, state, createdAt })
+
+  it("reads when the latest export of the analysis was asked for, whatever its state", () => {
+    const exports = [record("e1", "cancelled", "2026-12-05T10:00:00Z"), record("e2", "queued", "2026-12-05T11:00:00Z"), record("e3", "done", "2026-12-05T12:00:00Z", "b")]
+    expect(latestExportAt(exports, "a")).toBe("2026-12-05T11:00:00Z")
+  })
+
+  it("reads none for an analysis with no export", () => {
+    expect(latestExportAt([record("e3", "done", "2026-12-05T12:00:00Z", "b")], "a")).toBeUndefined()
+    expect(latestExportAt(undefined, "a")).toBeUndefined()
+  })
+})
+
+describe("pickedFrom", () => {
+  const deps = [dep("axios", "0.21.1", "0.33.0"), dep("lodash", "4.17.20", "4.18.1"), dep("left-pad", "1.3.0", "")]
+
+  it("keeps at its current version each dependency the selection leaves out, so the same selection goes out again", () => {
+    const picked = pickedFrom(deps, { axios: ["1.6.0"] })
+    expect(picked).toEqual({ axios: ["1.6.0"], lodash: [], "left-pad": [] })
+    expect(exportSelection(deps, picked)).toEqual({ axios: ["1.6.0"] })
+  })
+})
+
+describe("askedChoice", () => {
+  const pins = [
+    { name: "requests", version: "2.28.1", proposed: "2.33.0" },
+    { name: "idna", version: "3.4", proposed: "3.15" },
+    { name: "jinja2", version: "3.1.2" },
+  ]
+
+  it("reads the picks off the proposal a pip selection holds", () => {
+    expect(askedChoice(pins, { requests: ["2.32.4"], idna: ["3.15"], jinja2: ["3.1.2"] })).toEqual({ requests: "2.32.4" })
+    expect(askedChoice(pins, { requests: ["2.28.1"], idna: ["3.15"] })).toEqual({ requests: "2.28.1" })
+  })
+
+  it("reads nothing from the proposal or an empty selection", () => {
+    expect(askedChoice(pins, { requests: ["2.33.0"], idna: ["3.15"] })).toEqual({})
+    expect(askedChoice(pins, {})).toEqual({})
   })
 })

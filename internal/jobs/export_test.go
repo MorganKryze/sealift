@@ -801,6 +801,9 @@ func TestExportRunCancelledDuringDownloadWritesCancelledStatus(t *testing.T) {
 	if status.State != store.Cancelled {
 		t.Errorf("status.json state = %q, want %q", status.State, store.Cancelled)
 	}
+	if !reflect.DeepEqual(status.Selection, exp.Request.Selection) {
+		t.Errorf("status.json selection = %v, want the request's %v", status.Selection, exp.Request.Selection)
+	}
 }
 
 func TestValidateSelectionListsEveryBadEntry(t *testing.T) {

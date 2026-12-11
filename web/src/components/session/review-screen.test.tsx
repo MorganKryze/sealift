@@ -46,8 +46,8 @@ function analysisOf(id: string, dependencies: DependencyResult[], families?: { n
     result: { target, before, dependencies, warnings: [], ...(families ? { families } : {}) },
   } as Analysis
 }
-const projectOf = (analysis: Analysis) =>
-  ({ id: "demo", name: "kiosk-ui", target, createdAt: "2026-11-24T10:14:00Z", analyses: [analysis], exports: [] }) as unknown as Project
+const projectOf = (analysis: Analysis, exports: Export[] = []) =>
+  ({ id: "demo", name: "kiosk-ui", target, createdAt: "2026-11-24T10:14:00Z", analyses: [analysis], exports }) as unknown as Project
 
 // One reason missing: html-minifier keeps a CVE that no version fixes; lodash and express update; esbuild keeps its major.
 const oneMissing = analysisOf("20261124T101500Z", [
@@ -99,16 +99,19 @@ const lastReasons = {
   "cve-without-fix:request": "Called once at deploy time against our own host",
 }
 
-function renderReview(analysis: Analysis, storage: { selection?: object; reasons?: object } = {}) {
+function renderReview(analysis: Analysis, storage: { selection?: object; reasons?: object; exports?: Export[] } = {}) {
   if (storage.selection) sessionStorage.setItem(`sealift:selection:${analysis.id}`, JSON.stringify(storage.selection))
   if (storage.reasons) sessionStorage.setItem(`sealift:reasons:${analysis.id}`, JSON.stringify(storage.reasons))
   const onNavigateStep = vi.fn()
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
-      <ReviewScreen project={projectOf(analysis)} analysis={analysis} onNavigateStep={onNavigateStep} />
-    </QueryClientProvider>,
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const on = (exports?: Export[]) => (
+    <QueryClientProvider client={client}>
+      <ReviewScreen project={projectOf(analysis, exports)} analysis={analysis} onNavigateStep={onNavigateStep} />
+    </QueryClientProvider>
   )
-  return { onNavigateStep }
+  const view = render(on(storage.exports))
+  // The project as it reads again later, the analysis unchanged.
+  return { onNavigateStep, exportsRead: (exports: Export[]) => view.rerender(on(exports)) }
 }
 
 const seal = () => screen.getByRole("button", { name: "Seal" })
@@ -289,6 +292,52 @@ describe("ReviewScreen", () => {
       includeProject: false,
       reasons: [{ kind: "cve-without-fix", dependencies: ["html-minifier"], text: "build tool, never shipped" }],
     })
+  })
+
+  // lodash moves as proposed and express stays at 4.18.2 by hand, where the proposal takes it to 4.21.2.
+  const cancelled = { id: "20261124T102000Z", projectId: "demo", analysisId: oneMissing.id, state: "cancelled", createdAt: "2026-11-24T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+  const minifier = { "cve-without-fix:html-minifier": "build tool, never shipped" }
+
+  it("opens on the picks a cancelled export was asked for after a reload, and seals them again", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { reasons: minifier, exports: [cancelled] })
+    expect(screen.getByText("Not checked together")).toBeInTheDocument()
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
+  it("opens on the cancelled export's picks over the proposal this tab opened Review on before the cancel", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { reasons: minifier })
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`sealift:selection:${oneMissing.id}`) ?? "{}")).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] }))
+    cleanup()
+    renderReview(oneMissing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
+  it("opens on the picks an interrupted export was asked for, as Start again seals them", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { reasons: minifier, exports: [{ ...cancelled, state: "interrupted" }] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
+  it("takes the cancelled export's picks when its record arrives after Review opened on it queued", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(oneMissing, { reasons: minifier, exports: [{ ...cancelled, state: "queued", selection: undefined }] })
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`sealift:selection:${oneMissing.id}`) ?? "{}")).toEqual({ lodash: ["4.17.21"], express: ["4.21.2"] }))
+    exportsRead([cancelled])
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
   })
 
   it("offers no Jump where none was recorded", () => {
@@ -698,6 +747,56 @@ describe("an npm dependency's versions in place", () => {
     fireEvent.click(group)
     expect(screen.getByRole("button", { name: "Versions of express" })).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByRole("radiogroup", { name: "Version of express" })).toBeNull()
+  })
+
+  it("keeps a pick made after a cancel over the cancelled export's picks, after a reload", async () => {
+    // The cancelled seal moved lodash alone: express stayed at 4.18.2.
+    const cancelled = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "cancelled", createdAt: "2026-12-05T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(choosing, { exports: [cancelled] })
+    fireEvent.click(screen.getByRole("button", { name: /^1 package kept on their major/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.19\.2, / }))
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    cleanup()
+    renderReview(choosing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
+  })
+
+  it("keeps a pick made while an export was queued over the picks its cancelled record arrives with, after a reload", async () => {
+    // Review stays open in another tab while the seal waits; that tab moves express to 4.19.2, then the seal is cancelled.
+    const queued = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "2026-12-05T10:20:00Z" } as Export
+    const cancelled = { ...queued, state: "cancelled", selection: { lodash: ["4.17.21"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(choosing, { exports: [queued] })
+    fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))
+    fireEvent.click(within(openVersions("express")).getByRole("radio", { name: /^4\.19\.2, / }))
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    exportsRead([cancelled])
+    cleanup()
+    renderReview(choosing, { exports: [cancelled] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
+  })
+
+  it("keeps the picks of a later stopped export when an earlier one reads as the latest again, after a reload", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "cancelled", createdAt: "2026-12-05T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+    const later = { ...earlier, id: "20261205T103000Z", state: "failed", createdAt: "2026-12-05T10:30:00Z", selection: { lodash: ["4.17.21"], express: ["4.19.2"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(choosing, { exports: [earlier] })
+    exportsRead([earlier, later])
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    cleanup()
+    renderReview(choosing, { exports: [earlier] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
   })
 
   it("lists no versions in the unchanged group", () => {

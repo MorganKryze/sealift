@@ -21,11 +21,11 @@ import { StepBar, type StepId } from "@/components/step-bar"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
 import { useMovedPins } from "@/hooks/use-moved-pins"
-import { useReasons } from "@/hooks/use-selection"
+import { useAskedState, useReasons } from "@/hooks/use-selection"
 import { useSettled } from "@/hooks/use-settled"
 import { askWhileToolsMissing, toolsMissing, useToolsWait } from "@/hooks/use-tools-wait"
 import { needGroups, needKey, reasonsFor } from "@/lib/addReview"
-import { pipSelection, sealedChoice } from "@/lib/exportSelection"
+import { askedChoice, askedSelection, latestExportAt, pipSelection, sealedChoice } from "@/lib/exportSelection"
 import { pipCheckedNeeds } from "@/lib/requiredReasons"
 import {
   onChosenSet,
@@ -241,14 +241,16 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // The ranked pin whose jump out of its major is open.
   const [jumping, setJumping] = useState<string | null>(null)
   // The developer's own pick per pin, where it differs from the proposal.
-  // Opened again, Review starts on the choice the last done export of this analysis sealed.
+  // Opened again, Review starts on the choice a stopped export of this analysis was asked for, or else on
+  // the one the last done export sealed.
   const lastSealed = latestByDate(project.exports?.filter((e) => e.analysisId === analysis.id && e.state === "done"))
-  const [chosen, setChosen] = useState<Record<string, string>>(() => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
+  const askedFor = askedSelection(project.exports, analysis.id)
+  const [chosen, setChosen, seedChosen] = useAskedState(askedFor, latestExportAt(project.exports, analysis.id), (selection) => askedChoice(analysis.pipResult?.pins ?? [], selection), () => sealedChoice(analysis.pipResult?.pins ?? [], lastSealed))
   const moved = useMovedPins(project.id, lastSealed, Boolean(analysis.pipResult && ranked(analysis.pipResult)))
   const [seeded, setSeeded] = useState(false)
   if (moved.state === "none" && !seeded) {
     setSeeded(true)
-    if (Object.keys(chosen).length === 0) setChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
+    if (!askedFor && Object.keys(chosen).length === 0) seedChosen(sealedChoice(analysis.pipResult?.pins ?? [], lastSealed, true))
   }
   const causeId = useId()
   // A ranked analysis is reviewed on the set its proposal ships: its reasons, wheels and counts.

@@ -73,6 +73,9 @@ type PipExport struct {
 	Settings store.Settings
 	Analysis PipAnalysisRef
 	Reasons  []Reason // as CheckPipReasons accepted them; the signed review carries them
+	// Selection is the selection the export was asked for, which Result
+	// already applies; a failed or cancelled run records it.
+	Selection map[string][]string
 	// OSV is asked once more about every package the export ships; nil
 	// refuses the export.
 	OSV     *osv.Client
@@ -836,7 +839,7 @@ func (e *PipExport) failed(ctx context.Context, steps []stepRecord) {
 	if ctx.Err() != nil {
 		state = store.Cancelled
 	}
-	status := exportStatusFile{State: state, AnalysisID: e.Analysis.ID, Steps: steps}
+	status := exportStatusFile{State: state, AnalysisID: e.Analysis.ID, Steps: steps, Selection: recordedSelection(e.Selection)}
 	if err := e.Store.WriteJSON(filepath.Join(e.Dir, "status.json"), status); err != nil {
 		slog.Warn("jobs: write pip export status.json after failure", "error", withoutPath(err))
 	}

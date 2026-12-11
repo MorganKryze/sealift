@@ -146,6 +146,33 @@ func TestExportInfoReadsFailedStatus(t *testing.T) {
 	}
 }
 
+// A failed or cancelled export's status.json names the selection it was
+// asked for, so sealing again can send it. One written before the field
+// reads with none, and an empty one stays told apart from none.
+func TestExportInfoReadsTheSelectionAStoppedExportWasAskedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   map[string][]string
+	}{
+		{"picks", `{"state":"cancelled","analysisId":"a1","steps":[],"selection":{"widgets":["1.1.0"]}}`, map[string][]string{"widgets": {"1.1.0"}}},
+		{"the proposal", `{"state":"cancelled","analysisId":"a1","steps":[],"selection":{}}`, map[string][]string{}},
+		{"a record without the field", `{"state":"cancelled","analysisId":"a1","steps":[]}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			writeExportDir(t, s, "20260917T101502Z", map[string]string{"status.json": tc.status})
+			got, err := s.ExportInfo("proj-1", "20260917T101502Z")
+			if err != nil {
+				t.Fatalf("ExportInfo: %v", err)
+			}
+			if !reflect.DeepEqual(got.Selection, tc.want) {
+				t.Errorf("Selection = %#v, want %#v", got.Selection, tc.want)
+			}
+		})
+	}
+}
+
 func TestExportInfoUnknownIDReturnsErrNotFound(t *testing.T) {
 	s := openTestStore(t)
 	if _, err := s.ExportInfo("proj-1", "20260917T101502Z"); !errors.Is(err, ErrNotFound) {

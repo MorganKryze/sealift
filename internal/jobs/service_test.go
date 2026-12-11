@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MorganKryze/sealift/archive"
+	"github.com/MorganKryze/sealift/internal/osv"
 	"github.com/MorganKryze/sealift/internal/piptest"
 	"github.com/MorganKryze/sealift/internal/policy"
 	"github.com/MorganKryze/sealift/internal/runner"
@@ -1579,6 +1583,106 @@ func TestServiceKeepsAnExportCancelledWhileQueued(t *testing.T) {
 	}
 }
 
+// An export cancelled while it waits behind another job keeps the
+// selection it was asked for, hand-changed picks included, so sealing
+// again sends that selection and not the proposal.
+func TestAnExportCancelledWhileQueuedKeepsItsSelection(t *testing.T) {
+	svc, p, id := doneNpmAnalysis(t, Result{Dependencies: []DependencyResult{
+		{Name: "widgets", Current: "1.0.0", Best: "1.2.0", Candidates: []Candidate{{Version: "1.2.0"}, {Version: "1.1.0"}}},
+	}})
+	sel := map[string][]string{"widgets": {"1.1.0"}}
+	queued, err := svc.QueueExport(p.ID, id, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatalf("QueueExport: %v", err)
+	}
+	if _, err := svc.Cancel(p.ID, "export", queued.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	waitForTerminal(t, svc, p.ID, "export", queued.ID)
+
+	info, err := svc.store.ExportInfo(p.ID, queued.ID)
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+		t.Errorf("ExportInfo = %+v, want cancelled with selection %v", info, sel)
+	}
+}
+
+// A pip export cancelled while queued keeps its selection too: a chosen set
+// as the review sent it, and an empty one for the proposal, which reads
+// apart from a record that names none.
+func TestAPipExportCancelledWhileQueuedKeepsItsSelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"})
+	holdWorker(t, f.svc)
+	for _, sel := range []map[string][]string{
+		{"attrs": {"23.1.1"}, "zipp": {"3.19.2"}},
+		{},
+	} {
+		queued, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: sel})
+		if err != nil {
+			t.Fatalf("QueueExport(%v): %v", sel, err)
+		}
+		if _, err := f.svc.Cancel(f.a.Project.ID, "export", queued.ID); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		waitForTerminal(t, f.svc, f.a.Project.ID, "export", queued.ID)
+		info, err := f.st.ExportInfo(f.a.Project.ID, queued.ID)
+		if err != nil {
+			t.Fatalf("ExportInfo: %v", err)
+		}
+		if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+			t.Errorf("ExportInfo = %+v, want cancelled with selection %#v", info, sel)
+		}
+	}
+}
+
+// A pip export cancelled while it runs records the selection its request
+// named, which the run itself writes on its way out.
+func TestAPipExportCancelledWhileRunningKeepsItsSelection(t *testing.T) {
+	f := newSelectionFixture(t)
+	f.resolve(t, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"})
+	// The run's malware check waits on this OSV until the cancel ends it.
+	asked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(asked) })
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		stalled.Close()
+	})
+	f.svc.SetOSV(&osv.Client{URL: stalled.URL})
+
+	sel := map[string][]string{"attrs": {"23.1.1"}, "zipp": {"3.19.2"}}
+	queued, err := f.svc.QueueExport(f.a.Project.ID, f.analysis, ExportRequest{Selection: sel})
+	if err != nil {
+		t.Fatalf("QueueExport: %v", err)
+	}
+	select {
+	case <-asked:
+	case <-time.After(jobHangLimit):
+		t.Fatal("the export never reached its malware check")
+	}
+	if _, err := f.svc.Cancel(f.a.Project.ID, "export", queued.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	waitForTerminal(t, f.svc, f.a.Project.ID, "export", queued.ID)
+
+	info, err := f.st.ExportInfo(f.a.Project.ID, queued.ID)
+	if err != nil {
+		t.Fatalf("ExportInfo: %v", err)
+	}
+	if info.State != store.Cancelled || !reflect.DeepEqual(info.Selection, sel) {
+		t.Errorf("ExportInfo = %+v, want cancelled with selection %#v", info, sel)
+	}
+}
+
 // An export cancelled while running has already written its own
 // status.json, with the steps it got through. The queued-cancel record must
 // not overwrite it: the run's steps and failure cause would be lost.
@@ -1915,3 +2019,10 @@ func TestQueueExportFailsWithoutAReadableProjectScan(t *testing.T) {
 
 // emptyProjectScan is a lockfile scan that finds nothing.
 const emptyProjectScan = `{"SchemaVersion": 2, "Results": []}`
+
+func TestRecordedSelectionKeepsARequestWithoutPicksAsAnEmptyMap(t *testing.T) {
+	got := recordedSelection(nil)
+	if got == nil || len(got) != 0 {
+		t.Errorf("recordedSelection(nil) = %#v, want an empty map that reads apart from a record without a selection", got)
+	}
+}

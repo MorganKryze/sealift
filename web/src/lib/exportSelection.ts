@@ -1,5 +1,6 @@
 import type { DependencyResult, Export } from "@/api/projects"
 import type { PinRow } from "@/lib/pipReview"
+import { latestByDate } from "@/lib/utils"
 
 /**
  * The selection an export sends: sealift's proposal for every dependency,
@@ -51,6 +52,53 @@ export function sealedChoice(pins: { name: string; version: string; proposed?: s
   for (const pin of pins) {
     const proposed = pin.proposed && pin.proposed !== pin.version ? pin.proposed : pin.version
     const to = moved.get(normalized(pin.name)) ?? pin.version
+    if (to !== proposed) choice[pin.name] = to
+  }
+  return choice
+}
+
+/** The states of an export that stopped short of an archive. */
+const STOPPED = new Set<Export["state"]>(["cancelled", "failed", "interrupted"])
+
+/** A stopped export's selection, with when that export was asked for it. */
+export interface Asked {
+  createdAt: string
+  selection: Record<string, string[]>
+}
+
+const latestOf = (exports: Export[] | undefined, analysisId: string) => latestByDate(exports?.filter((e) => e.analysisId === analysisId))
+
+/** When the latest export of an analysis the page knows was asked for, whatever its state: a pick made now comes after it. */
+export function latestExportAt(exports: Export[] | undefined, analysisId: string): string | undefined {
+  return latestOf(exports, analysisId)?.createdAt
+}
+
+/**
+ * The selection the latest export of an analysis was asked for, when that export stopped short of an
+ * archive, so sealing again sends the same picks in any tab. Undefined once a later export is done or
+ * running, and for a record written before exports kept their selection.
+ */
+export function askedSelection(exports: Export[] | undefined, analysisId: string): Asked | undefined {
+  const latest = latestOf(exports, analysisId)
+  if (!latest || !STOPPED.has(latest.state) || !latest.selection) return undefined
+  return { createdAt: latest.createdAt, selection: latest.selection }
+}
+
+/** The picks an npm selection holds, in the stored form: a dependency it leaves out keeps its current version. */
+export function pickedFrom(dependencies: DependencyResult[], selection: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(dependencies.map((d) => [d.name, selection[d.name] ?? []]))
+}
+
+/**
+ * The picks off the proposal a pip selection holds. A pin the selection leaves out moves as the proposal
+ * does, so it is no pick.
+ */
+export function askedChoice(pins: { name: string; version: string; proposed?: string }[], selection: Record<string, string[]>): Record<string, string> {
+  const asked = new Map(Object.entries(selection).map(([name, versions]) => [normalized(name), versions[0]] as const))
+  const choice: Record<string, string> = {}
+  for (const pin of pins) {
+    const proposed = pin.proposed && pin.proposed !== pin.version ? pin.proposed : pin.version
+    const to = asked.get(normalized(pin.name)) ?? proposed
     if (to !== proposed) choice[pin.name] = to
   }
   return choice
