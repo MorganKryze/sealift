@@ -30,6 +30,11 @@ export function withoutFix(cve: PipFinding): boolean {
   return cve.noWheelFix !== undefined || !cve.fixedVersions.some((v) => v.trim() !== "")
 }
 
+/** The Python a release's Requires-Python asks for, beside the one the target runs: "Python >=3.11.5, the target runs 3.11.2". */
+export function pythonNeed(spec: string | undefined, python?: string): string {
+  return `${spec ? `Python ${spec}` : "another Python"}${python ? `, the target runs ${python}` : ""}`
+}
+
 function needs(pkg: PipPackage, kind: PipReasonKind): boolean {
   if (kind === "major-jump") return pkg.previous?.majorJump === true
   if (kind === "cve-without-fix") return pkg.cves.some(withoutFix)

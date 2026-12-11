@@ -266,6 +266,13 @@ describe("what holds Seal", () => {
     expect(router.navigate).toHaveBeenCalledWith({ to: "/update", search: { from: "ledger-service" } })
   })
 
+  it("says the Python a blocked pin's wheels need in the no-wheel block", () => {
+    renderReview({ ...withNoWheel, blocking: [{ name: "psycopg2", version: "2.9.10", kind: "requires-python", detail: "wheels that need Python >=3.11.5, and the target runs 3.11.2", requiresPython: ">=3.11.5", lowestPython: "3.11.5", pinnedAt: at("requirements.txt", 4) }] })
+    const block = screen.getByRole("region", { name: "1 package with no wheel for the target" })
+    expect(within(block).getByText("Needs Python >=3.11.5, the target runs 3.11.2.")).toBeDefined()
+    expect(block.textContent).not.toMatch(/other platforms/)
+  })
+
   it("draws three reason bands", () => {
     renderReview(withNoWheel)
     const reasons = screen.getByRole("region", { name: "Reasons" })
@@ -774,6 +781,15 @@ describe("a review on the proposed versions", () => {
     const row = within(reasons).getByText("orjson").closest("li") as HTMLElement
     expect(within(row).getByText("requirements.txt:6")).toBeDefined()
     expect(row.textContent).toMatch(/fixed in 3\.9\.15, no wheel for the target/)
+  })
+
+  it("names the Python the fixing release needs on a reason row", () => {
+    const needsPython = { ...ORJSON, noWheelFix: { version: "3.9.15", publishes: "requires-python" as const, requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }
+    const swap = (list: PipPackage[]) => list.map((p) => (p.name === "orjson" ? { ...p, cves: [needsPython] } : p))
+    renderReview({ ...proposal, packages: swap(proposal.packages), proposed: { ...proposal.proposed!, packages: swap(proposal.proposed!.packages) } })
+    const row = within(screen.getByRole("region", { name: "Reasons" })).getByText("orjson").closest("li") as HTMLElement
+    expect(row.textContent).toMatch(/fixed in 3\.9\.15, which needs Python >=3\.11\.5/)
+    expect(row.textContent).not.toMatch(/no wheel for the target/)
   })
 
   it("explains the wheel beside the head of CVEs with no fix for the target", () => {

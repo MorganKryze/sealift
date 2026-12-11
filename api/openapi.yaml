@@ -935,12 +935,29 @@ components:
           description: >-
             What the release holds instead: source-only when it has no
             wheel, other-platforms when its wheels are all for other
-            platforms, no-files when it has no file. Present only for
-            no-wheel.
+            platforms, requires-python when a wheel fits the platform and
+            its Requires-Python refuses the target's Python, no-files when
+            it has no file. Present only for no-wheel.
           enum:
             - source-only
             - other-platforms
+            - requires-python
             - no-files
+        requiresPython:
+          type: string
+          maxLength: 200
+          example: ">=3.11.5"
+          description: >-
+            The Requires-Python of the wheel the target would install, each
+            clause written as its operator then its version, joined by a
+            comma and a space. Present only for files requires-python.
+        lowestPython:
+          type: string
+          example: 3.11.5
+          description: >-
+            The lowest Python above the target's, as 3.<minor>.<patch>,
+            that installs a wheel of the release. Present only for files
+            requires-python, when the specifier names one.
       required:
         - kind
     Pin:
@@ -2792,8 +2809,26 @@ components:
           description: The lowest fixing release above the package's version.
         publishes:
           type: string
-          enum: [source-only, other-platforms, no-files]
-          description: What the index publishes for that release.
+          enum: [source-only, other-platforms, requires-python, no-files]
+          description: >-
+            What the index publishes for that release. requires-python is a
+            wheel that fits the platform and whose Requires-Python refuses
+            the target's Python.
+        requiresPython:
+          type: string
+          maxLength: 200
+          example: ">=3.11.5"
+          description: >-
+            The Requires-Python of the wheel the target would install, each
+            clause written as its operator then its version, joined by a
+            comma and a space. Present only for requires-python.
+        lowestPython:
+          type: string
+          example: 3.11.5
+          description: >-
+            The lowest Python above the target's, as 3.<minor>.<patch>,
+            that installs a wheel of that release. Present only for
+            requires-python, when the specifier names one.
         files:
           type: array
           maxItems: 20
@@ -3088,10 +3123,13 @@ components:
             a pin whose project the index does not know, or whose version it
             names in no file and, from api-version 1.1, not in its versions
             list. An analysis written before sealift told them apart says
-            `no-files` for both.
+            `no-files` for both. `requires-python` is a wheel that fits the
+            platform and whose Requires-Python refuses the target's Python;
+            an analysis written before this release says `other-platforms`.
           enum:
             - source-only
             - other-platforms
+            - requires-python
             - no-files
             - hash-mismatch
             - missing
@@ -3104,6 +3142,23 @@ components:
             For kind `missing`, the host, and port when given, of the index
             asked; never its credentials. Absent for any other kind, and
             from an analysis written before sealift recorded it.
+        requiresPython:
+          type: string
+          maxLength: 200
+          example: ">=3.11.5"
+          description: >-
+            For kind `requires-python`, the Requires-Python of the wheel the
+            target would install, each clause written as its operator then
+            its version, joined by a comma and a space. Absent for any other
+            kind.
+        lowestPython:
+          type: string
+          example: 3.11.5
+          description: >-
+            For kind `requires-python`, the lowest Python above the
+            target's, as 3.<minor>.<patch>, that installs a wheel of the
+            version. Absent for any other kind, and when the specifier names
+            none.
         pinnedAt:
           type: array
           description: >-

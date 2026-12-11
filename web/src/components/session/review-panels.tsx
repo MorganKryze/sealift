@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Panel } from "@/components/ui/panel"
 import { Term } from "@/components/ui/term"
 import { needKey } from "@/lib/addReview"
-import { pinnedPlaces, pipName, pipVector, withoutFix, type PipFinding, type PipPackage } from "@/lib/pipReview"
+import { pinnedPlaces, pipName, pipVector, pythonNeed, withoutFix, type PipFinding, type PipPackage } from "@/lib/pipReview"
 import { MAX_REASON_CHARACTERS, reasonProblem } from "@/lib/requiredReasons"
 import { cveFix, cvesOf, distinctCves, type Cve, type Family } from "@/lib/reviewGroups"
 import { kindWords } from "@/lib/signals"
@@ -903,6 +903,7 @@ type NoWheelFix = NonNullable<PipFinding["noWheelFix"]>
 const PUBLISHES: Record<NoWheelFix["publishes"], string> = {
   "source-only": "its source only",
   "other-platforms": "wheels for other platforms only",
+  "requires-python": "wheels for another Python only",
   "no-files": "no file",
 }
 
@@ -928,6 +929,9 @@ export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord
   const fixes = kind === "cve-without-fix" ? [...new Map(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [[cve.noWheelFix.version, cve.noWheelFix] as const] : []))).values()] : []
   const cause = reasonCause(text)
   const indexReason = pkg.yanked?.reason.trim() ?? ""
+  // Every fix held back by one Requires-Python says which Python it needs.
+  const specs = new Set(fixes.map((fix) => (fix.publishes === "requires-python" ? fix.requiresPython : undefined)))
+  const needed = specs.size === 1 ? [...specs][0] : undefined
 
   return (
     <Panel open onClose={onClose} tone="warn" heading="Decision" icon={CircleAlert}>
@@ -950,7 +954,7 @@ export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord
         {fixes.length > 0 ? (
           <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-bad-line bg-bad-tint px-2.5 text-[13px] font-semibold text-bad">
             <CircleX aria-hidden="true" className="size-3.5" />
-            Fix has no wheel for the target
+            {needed ? `Fix needs Python ${needed}` : "Fix has no wheel for the target"}
           </span>
         ) : null}
         <span className="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-rule-2 px-2.5 text-[13px] text-ink-2">
@@ -968,7 +972,7 @@ export function PipDecidePanel({ pkg, kind, advisories, target, reason, onRecord
             <FlawFact cves={pkg.cves.filter(withoutFix)} advisories={advisories} />
             {fixes.map((fix) => (
               <Fact key={fix.version} label="Fixed in" className="border-t border-rule">
-                <span>{`${fix.version} and later; the index publishes ${PUBLISHES[fix.publishes]}${fix.files?.length ? ":" : "."}`}</span>
+                <span>{`${fix.version} and later; ${fix.publishes === "requires-python" ? `the fix needs ${pythonNeed(fix.requiresPython, target?.python)}` : `the index publishes ${PUBLISHES[fix.publishes]}`}${fix.files?.length ? ":" : "."}`}</span>
                 {(fix.files ?? []).map((file) => (
                   <span key={file} className="mt-1 block font-mono text-[12.5px] text-ink-2 [font-variant-ligatures:none] [overflow-wrap:anywhere]">
                     {file}

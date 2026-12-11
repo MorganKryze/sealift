@@ -637,25 +637,34 @@ const (
 	OtherPlatforms Blocking = "other-platforms"
 	// NoFiles means the index lists no file for the version.
 	NoFiles Blocking = "no-files"
+	// RequiresPython means the target's tags accept a wheel whose
+	// Requires-Python refuses the target's Python.
+	RequiresPython Blocking = "requires-python"
 )
 
 // ChooseWheel picks the wheel the target's installer prefers. The second
 // result is empty when a wheel is chosen.
 func ChooseWheel(files []IndexFile, p Platform) (IndexFile, Blocking) {
+	best, _, kind := chooseWheel(files, p)
+	return best, kind
+}
+
+// chooseWheel is ChooseWheel, with the wheel the target's tags accept and
+// would prefer when only its Requires-Python, readable, refuses it.
+func chooseWheel(files []IndexFile, p Platform) (best, refused IndexFile, kind Blocking) {
 	if len(files) == 0 {
-		return IndexFile{}, NoFiles
+		return IndexFile{}, IndexFile{}, NoFiles
 	}
 	tags, err := Tags(p)
 	if err != nil {
-		return IndexFile{}, OtherPlatforms
+		return IndexFile{}, IndexFile{}, OtherPlatforms
 	}
 	rank := make(map[Tag]int, len(tags))
 	for i, t := range tags {
 		rank[t] = i
 	}
-	var best IndexFile
-	var bestName WheelName
-	bestRank := -1
+	var bestName, refusedName WheelName
+	bestRank, refusedRank := -1, -1
 	sawWheel := false
 	for _, f := range files {
 		w, err := ParseWheelName(f.Filename)
@@ -663,9 +672,6 @@ func ChooseWheel(files []IndexFile, p Platform) (IndexFile, Blocking) {
 			continue
 		}
 		sawWheel = true
-		if !requiresPythonAllows(f.RequiresPython, p.Python) {
-			continue
-		}
 		r := -1
 		for _, t := range w.Tags {
 			if i, ok := rank[t]; ok && (r < 0 || i < r) {
@@ -675,18 +681,97 @@ func ChooseWheel(files []IndexFile, p Platform) (IndexFile, Blocking) {
 		if r < 0 {
 			continue
 		}
+		if !requiresPythonAllows(f.RequiresPython, p.Python) {
+			if _, ok := readSpec(f.RequiresPython); ok && (refusedRank < 0 || r < refusedRank || (r == refusedRank && preferred(f, w, refused, refusedName))) {
+				refused, refusedName, refusedRank = f, w, r
+			}
+			continue
+		}
 		if bestRank < 0 || r < bestRank || (r == bestRank && preferred(f, w, best, bestName)) {
 			best, bestName, bestRank = f, w, r
 		}
 	}
 	switch {
 	case bestRank >= 0:
-		return best, ""
+		return best, IndexFile{}, ""
+	case refusedRank >= 0:
+		return IndexFile{}, refused, RequiresPython
 	case sawWheel:
-		return IndexFile{}, OtherPlatforms
+		return IndexFile{}, IndexFile{}, OtherPlatforms
 	default:
-		return IndexFile{}, SourceOnly
+		return IndexFile{}, IndexFile{}, SourceOnly
 	}
+}
+
+// NeedsPython reads, for files ChooseWheel refuses as RequiresPython, the
+// Requires-Python of the wheel the target would prefer, in one spelling,
+// and the lowest Python above the target's, written 3.<minor>.<patch>,
+// that one of its clauses names and with which ChooseWheel picks a wheel.
+// python is empty when no clause names one; both are empty for files
+// ChooseWheel does not refuse as RequiresPython.
+func NeedsPython(files []IndexFile, p Platform) (spec, python string) {
+	_, refused, kind := chooseWheel(files, p)
+	if kind != RequiresPython {
+		return "", ""
+	}
+	clauses, _ := readSpec(refused.RequiresPython)
+	spec = strings.Join(clauses, ", ")
+	target, ok := releaseOf(p.Python)
+	if !ok {
+		return spec, ""
+	}
+	var lows [][]int
+	for _, c := range clauses {
+		op := strings.TrimRight(c, "0123456789.*")
+		v, ok := releaseOf(strings.TrimSuffix(c[len(op):], ".*"))
+		if !ok || op == "<" || op == "<=" || op == "!=" {
+			continue
+		}
+		v = append(v, 0, 0)[:3]
+		if op == ">" {
+			v[2]++
+		}
+		lows = append(lows, v)
+	}
+	slices.SortFunc(lows, compareRelease)
+	for _, v := range lows {
+		at := p
+		at.Python = fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2])
+		if v[0] != 3 || v[1] > 999 || v[2] > 999 || compareRelease(v, target) <= 0 || !requiresPythonAllows(spec, at.Python) {
+			continue
+		}
+		if _, kind := ChooseWheel(files, at); kind == "" {
+			return spec, at.Python
+		}
+	}
+	return spec, ""
+}
+
+// maxSpecBytes bounds the Requires-Python NeedsPython reads back.
+const maxSpecBytes = 200
+
+// readSpec returns the clauses of a requires-python specifier, each
+// written as its operator then its version with no space, when every
+// clause is one requiresPythonAllows reads.
+func readSpec(spec string) ([]string, bool) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || len(spec) > maxSpecBytes {
+		return nil, false
+	}
+	var clauses []string
+	for _, clause := range strings.Split(spec, ",") {
+		clause = strings.TrimSpace(clause)
+		if _, valid := clauseAllows(clause, []int{3}); !valid {
+			return nil, false
+		}
+		for _, o := range operators {
+			if rest, ok := strings.CutPrefix(clause, o); ok {
+				clauses = append(clauses, o+strings.TrimSpace(rest))
+				break
+			}
+		}
+	}
+	return clauses, true
 }
 
 // preferred reports whether a beats b on equal rank: the higher build tag,

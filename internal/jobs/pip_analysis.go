@@ -179,10 +179,14 @@ type PipFinding struct {
 type PipBlocking struct {
 	Name     string     `json:"name"`
 	Version  string     `json:"version"`
-	Kind     string     `json:"kind"` // source-only, other-platforms, no-files, hash-mismatch, missing
+	Kind     string     `json:"kind"` // source-only, other-platforms, requires-python, no-files, hash-mismatch, missing
 	Detail   string     `json:"detail"`
 	PinnedAt []PipPlace `json:"pinnedAt,omitempty"` // absent for a transitive package
 	Registry string     `json:"registry,omitempty"` // the index's host, for kind missing
+	// For kind requires-python, the wheel's Requires-Python and the
+	// lowest Python that installs it, empty when the specifier names none.
+	RequiresPython string `json:"requiresPython,omitempty"`
+	LowestPython   string `json:"lowestPython,omitempty"`
 }
 
 // shownProblems bounds the items a failure or a warning names: requirements

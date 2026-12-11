@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { useJobEvents } from "@/hooks/use-job-events"
 import { about, currentStep, elapsed, estimateOf, timeLeft, type AnalysisEventsState } from "@/lib/analysisEvents"
 import { crossingName } from "@/lib/crossings"
+import { pythonNeed } from "@/lib/pipReview"
 import { sessionSteps } from "@/lib/sessionSteps"
 import { JOB_POLL_INTERVAL_MS } from "@/lib/utils"
 
@@ -88,6 +89,12 @@ export const PUBLISHES: Record<string, string> = {
   "other-platforms": "Publishes wheels for other platforms only.",
   "no-files": "Publishes no file for this version.",
   "hash-mismatch": "Its --hash options list no wheel this target installs.",
+}
+
+/** What the index says of a blocked version, as a sentence; a wheel its Requires-Python refuses names the Python it needs. */
+export function publishes(blocking: { kind: string; requiresPython?: string }, python?: string): string {
+  if (blocking.kind === "requires-python") return `Needs ${pythonNeed(blocking.requiresPython, python)}.`
+  return PUBLISHES[blocking.kind] ?? "Publishes no wheel for the target."
 }
 
 // internal/jobs words a validate failure "<n> problems in the requirements files: <place>: <line>: <reason>; ...",
@@ -174,7 +181,7 @@ function pipCause(analysis: Pick<Analysis, "failure" | "pipResult">, message: st
       title: blocking.length === 1 ? "A package has no wheel for the target" : `${blocking.length.toLocaleString("en-US")} packages have no wheel for the target`,
       count: `${blocking.length.toLocaleString("en-US")} ${blocking.length === 1 ? "package" : "packages"}`,
       items: blocking.map((b) => ({ name: b.name, value: b.version })),
-      diagnosis: `${blocking.map((b) => `${b.name} ${(PUBLISHES[b.kind] ?? "Publishes no wheel for the target.").replace(/^P/, "p")}`).join(" ")} A retry gives the same answer: the version comes from your requirements files.`,
+      diagnosis: `${blocking.map((b) => `${b.name} ${publishes(b, analysis.pipResult?.target.python).replace(/^[NP]/, (c) => c.toLowerCase())}`).join(" ")} A retry gives the same answer: the version comes from your requirements files.`,
       action: "replace",
     }
   }

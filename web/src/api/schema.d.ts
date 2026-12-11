@@ -600,10 +600,20 @@ export interface components {
             /** @description The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one. */
             alternative?: string;
             /**
-             * @description What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+             * @description What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, requires-python when a wheel fits the platform and its Requires-Python refuses the target's Python, no-files when it has no file. Present only for no-wheel.
              * @enum {string}
              */
-            files?: "source-only" | "other-platforms" | "no-files";
+            files?: "source-only" | "other-platforms" | "requires-python" | "no-files";
+            /**
+             * @description The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for files requires-python.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the release. Present only for files requires-python, when the specifier names one.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
         };
         /** @description A package at an exact version. */
         Pin: {
@@ -1396,10 +1406,20 @@ export interface components {
             /** @description The lowest fixing release above the package's version. */
             version: string;
             /**
-             * @description What the index publishes for that release.
+             * @description What the index publishes for that release. requires-python is a wheel that fits the platform and whose Requires-Python refuses the target's Python.
              * @enum {string}
              */
-            publishes: "source-only" | "other-platforms" | "no-files";
+            publishes: "source-only" | "other-platforms" | "requires-python" | "no-files";
+            /**
+             * @description The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for requires-python.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of that release. Present only for requires-python, when the specifier names one.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
             /** @description That release's file names in full, sorted, at most 20; absent when it has none. */
             files?: string[];
         };
@@ -1522,13 +1542,23 @@ export interface components {
             name: string;
             version: string;
             /**
-             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both. `requires-python` is a wheel that fits the platform and whose Requires-Python refuses the target's Python; an analysis written before this release says `other-platforms`.
              * @enum {string}
              */
-            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch" | "missing";
+            kind: "source-only" | "other-platforms" | "requires-python" | "no-files" | "hash-mismatch" | "missing";
             detail: string;
             /** @description For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it. */
             registry?: string;
+            /**
+             * @description For kind `requires-python`, the Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Absent for any other kind.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description For kind `requires-python`, the lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the version. Absent for any other kind, and when the specifier names none.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };

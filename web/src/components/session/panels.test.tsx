@@ -375,6 +375,21 @@ describe("the pip panels", () => {
     expect(within(dialog).getByText("Target").nextElementSibling).toHaveTextContent("Python 3.11.2 · linux x86_64 · glibc 2.28")
   })
 
+  it("says the Python a fix needs in Decide when its Requires-Python refuses the target", () => {
+    const soupsieve: PipPackage = {
+      name: "soupsieve", version: "2.10", files: ["requirements.txt"], pinnedAt: [{ file: "requirements.txt", line: 9 }], wheel: wheel("soupsieve", "2.10"),
+      cves: [{ id: "CVE-2026-1001", severity: "HIGH", fixedVersions: ["3.0.2"], noWheelFix: { version: "3.0.2", publishes: "requires-python", files: ["soupsieve-3.0.2-py3-none-any.whl"], requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }],
+    }
+    const target = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
+    render(<PipDecidePanel pkg={soupsieve} kind="cve-without-fix" target={target} reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
+    const dialog = panel()
+    expect(within(dialog).getByText("Fix needs Python >=3.11.5")).toBeInTheDocument()
+    expect(within(dialog).queryByText("Fix has no wheel for the target")).toBeNull()
+    expect(within(dialog).getByText("Fixed in").nextElementSibling).toHaveTextContent(/^3\.0\.2 and later; the fix needs Python >=3\.11\.5, the target runs 3\.11\.2:/)
+    expect(dialog).not.toHaveTextContent(/other platforms/)
+    expect(within(dialog).getByText("soupsieve-3.0.2-py3-none-any.whl")).toBeInTheDocument()
+  })
+
   it("explains CVE and yanked in Decide and major jump in Jump", () => {
     const { unmount } = render(<PipDecidePanel pkg={{ ...requests, cves: ecdsa.cves }} kind="yanked" reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
     expect(within(panel()).getAllByRole("button", { name: "What a yanked release is" })).toHaveLength(1)

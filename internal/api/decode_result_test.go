@@ -319,6 +319,31 @@ func TestDecodePipResultAnswersWhatTheAnalysisRecords(t *testing.T) {
 	}
 }
 
+func TestDecodePipResultAnswersThePythonAFixAndAPinNeed(t *testing.T) {
+	raw := strings.Replace(pipRecorded, `"blocking": [`, `"blocking": [
+    {"name":"beautifulsoup4","version":"4.14.0","kind":"requires-python","detail":"wheels that need Python >=3.11.5, and the target runs 3.11.2","requiresPython":">=3.11.5","lowestPython":"3.11.5"},`, 1)
+	raw = strings.Replace(raw, `"cves":[],
+     "yanked"`, `"cves":[{"id":"CVE-2026-0001","severity":"HIGH","fixedVersions":["3.0.2"],
+       "noWheelFix":{"version":"3.0.2","publishes":"requires-python","files":["soupsieve-3.0.2-py3-none-any.whl"],"requiresPython":">=3.11.5","lowestPython":"3.11.5"}}],
+     "yanked"`, 1)
+	result, ok := decodePipResult(json.RawMessage(raw))
+	if !ok {
+		t.Fatal("decodePipResult rejected the analysis")
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, want := range []string{
+		`"kind":"requires-python","lowestPython":"3.11.5","name":"beautifulsoup4","requiresPython":"\u003e=3.11.5"`,
+		`"noWheelFix":{"files":["soupsieve-3.0.2-py3-none-any.whl"],"lowestPython":"3.11.5","publishes":"requires-python","requiresPython":"\u003e=3.11.5","version":"3.0.2"}`,
+	} {
+		if !strings.Contains(string(encoded), want) {
+			t.Errorf("the answer = %s, want it to hold %s", encoded, want)
+		}
+	}
+}
+
 func TestDecodeA070PipResultAnswersWithoutTheNewFields(t *testing.T) {
 	result, ok := decodePipResult(json.RawMessage(pip070))
 	if !ok {

@@ -87,6 +87,7 @@ type pipFile struct {
 	name, upload, provenance, metadata string
 	key, answer                        string
 	yanked                             bool
+	requiresPython                     string
 }
 
 // fakeIndex serves the simple page of "demo", each file's core metadata
@@ -130,6 +131,9 @@ func (f *fakeIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if file.yanked {
 				e += `,"yanked":true`
+			}
+			if file.requiresPython != "" {
+				e += fmt.Sprintf(`,"requires-python":%q`, file.requiresPython)
 			}
 			entries = append(entries, e+"}")
 		}
@@ -1040,6 +1044,18 @@ func TestLookupOfANameLeftOnlyWithNPMsSecurityHolderStaysNotAvailableWhenOSVDoes
 				t.Errorf("lookup = %+v, want not available with no version, nothing read and no check time", got)
 			}
 		})
+	}
+}
+
+func TestLookupNamesThePythonARefusedPipReleaseNeeds(t *testing.T) {
+	svc, _ := newLookupService(t, nil, &fakeIndex{files: []pipFile{
+		{name: "demo-3.0.2-py3-none-any.whl", upload: "2026-01-01T00:00:00Z", requiresPython: ">=3.11.5"},
+		{name: "demo-3.0.2.tar.gz", upload: "2026-01-01T00:00:00Z", requiresPython: ">=3.11.5"},
+	}})
+	got := lookup(t, svc, LookupRequest{Ecosystem: store.Pip, Name: "demo", Version: "3.0.2"})
+	want := Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64", Files: "requires-python", RequiresPython: ">=3.11.5", LowestPython: "3.11.5"}
+	if got.State != LookupRefused || got.Refused == nil || !reflect.DeepEqual(*got.Refused, want) {
+		t.Errorf("lookup = %+v, refused %+v; want refused %+v", got, got.Refused, want)
 	}
 }
 

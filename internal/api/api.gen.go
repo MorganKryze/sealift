@@ -141,6 +141,7 @@ func (e LookupPublisherState) Valid() bool {
 const (
 	LookupRefusalFilesNoFiles        LookupRefusalFiles = "no-files"
 	LookupRefusalFilesOtherPlatforms LookupRefusalFiles = "other-platforms"
+	LookupRefusalFilesRequiresPython LookupRefusalFiles = "requires-python"
 	LookupRefusalFilesSourceOnly     LookupRefusalFiles = "source-only"
 )
 
@@ -150,6 +151,8 @@ func (e LookupRefusalFiles) Valid() bool {
 	case LookupRefusalFilesNoFiles:
 		return true
 	case LookupRefusalFilesOtherPlatforms:
+		return true
+	case LookupRefusalFilesRequiresPython:
 		return true
 	case LookupRefusalFilesSourceOnly:
 		return true
@@ -209,6 +212,7 @@ const (
 	PipBlockingKindMissing        PipBlockingKind = "missing"
 	PipBlockingKindNoFiles        PipBlockingKind = "no-files"
 	PipBlockingKindOtherPlatforms PipBlockingKind = "other-platforms"
+	PipBlockingKindRequiresPython PipBlockingKind = "requires-python"
 	PipBlockingKindSourceOnly     PipBlockingKind = "source-only"
 )
 
@@ -222,6 +226,8 @@ func (e PipBlockingKind) Valid() bool {
 	case PipBlockingKindNoFiles:
 		return true
 	case PipBlockingKindOtherPlatforms:
+		return true
+	case PipBlockingKindRequiresPython:
 		return true
 	case PipBlockingKindSourceOnly:
 		return true
@@ -258,6 +264,7 @@ func (e PipCandidateBlocks) Valid() bool {
 const (
 	PipNoWheelFixPublishesNoFiles        PipNoWheelFixPublishes = "no-files"
 	PipNoWheelFixPublishesOtherPlatforms PipNoWheelFixPublishes = "other-platforms"
+	PipNoWheelFixPublishesRequiresPython PipNoWheelFixPublishes = "requires-python"
 	PipNoWheelFixPublishesSourceOnly     PipNoWheelFixPublishes = "source-only"
 )
 
@@ -267,6 +274,8 @@ func (e PipNoWheelFixPublishes) Valid() bool {
 	case PipNoWheelFixPublishesNoFiles:
 		return true
 	case PipNoWheelFixPublishesOtherPlatforms:
+		return true
+	case PipNoWheelFixPublishesRequiresPython:
 		return true
 	case PipNoWheelFixPublishesSourceOnly:
 		return true
@@ -913,18 +922,24 @@ type LookupRefusal struct {
 	// Entries The list's entries naming the version, withdrawn ones left out, sorted by id, at most 3. Present only for malicious.
 	Entries *[]MaliciousEntry `json:"entries,omitempty"`
 
-	// Files What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+	// Files What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, requires-python when a wheel fits the platform and its Requires-Python refuses the target's Python, no-files when it has no file. Present only for no-wheel.
 	Files *LookupRefusalFiles `json:"files,omitempty"`
 	Kind  LookupRefusalKind   `json:"kind"`
+
+	// LowestPython The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the release. Present only for files requires-python, when the specifier names one.
+	LowestPython *string `json:"lowestPython,omitempty"`
 
 	// Platform The target's platform. Present only for no-wheel.
 	Platform *string `json:"platform,omitempty"`
 
 	// Python The target's Python version. Present only for no-wheel.
 	Python *string `json:"python,omitempty"`
+
+	// RequiresPython The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for files requires-python.
+	RequiresPython *string `json:"requiresPython,omitempty"`
 }
 
-// LookupRefusalFiles What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+// LookupRefusalFiles What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, requires-python when a wheel fits the platform and its Requires-Python refuses the target's Python, no-files when it has no file. Present only for no-wheel.
 type LookupRefusalFiles string
 
 // LookupRefusalKind defines model for LookupRefusal.Kind.
@@ -1145,19 +1160,25 @@ type PipAnalysisResult struct {
 type PipBlocking struct {
 	Detail string `json:"detail"`
 
-	// Kind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+	// Kind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both. `requires-python` is a wheel that fits the platform and whose Requires-Python refuses the target's Python; an analysis written before this release says `other-platforms`.
 	Kind PipBlockingKind `json:"kind"`
-	Name string          `json:"name"`
+
+	// LowestPython For kind `requires-python`, the lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the version. Absent for any other kind, and when the specifier names none.
+	LowestPython *string `json:"lowestPython,omitempty"`
+	Name         string  `json:"name"`
 
 	// PinnedAt Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded.
 	PinnedAt *[]PipPlace `json:"pinnedAt,omitempty"`
 
 	// Registry For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it.
 	Registry *string `json:"registry,omitempty"`
-	Version  string  `json:"version"`
+
+	// RequiresPython For kind `requires-python`, the Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Absent for any other kind.
+	RequiresPython *string `json:"requiresPython,omitempty"`
+	Version        string  `json:"version"`
 }
 
-// PipBlockingKind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+// PipBlockingKind `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both. `requires-python` is a wheel that fits the platform and whose Requires-Python refuses the target's Python; an analysis written before this release says `other-platforms`.
 type PipBlockingKind string
 
 // PipCandidate A release newer than its pin. Absent from an analysis written before this release.
@@ -1212,14 +1233,20 @@ type PipNoWheelFix struct {
 	// Files That release's file names in full, sorted, at most 20; absent when it has none.
 	Files *[]string `json:"files,omitempty"`
 
-	// Publishes What the index publishes for that release.
+	// LowestPython The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of that release. Present only for requires-python, when the specifier names one.
+	LowestPython *string `json:"lowestPython,omitempty"`
+
+	// Publishes What the index publishes for that release. requires-python is a wheel that fits the platform and whose Requires-Python refuses the target's Python.
 	Publishes PipNoWheelFixPublishes `json:"publishes"`
+
+	// RequiresPython The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for requires-python.
+	RequiresPython *string `json:"requiresPython,omitempty"`
 
 	// Version The lowest fixing release above the package's version.
 	Version string `json:"version"`
 }
 
-// PipNoWheelFixPublishes What the index publishes for that release.
+// PipNoWheelFixPublishes What the index publishes for that release. requires-python is a wheel that fits the platform and whose Requires-Python refuses the target's Python.
 type PipNoWheelFixPublishes string
 
 // PipPackage One package of a pip analysis' set

@@ -558,6 +558,9 @@ func TestPipProposalRecordsAFixWithNoWheelForTheTarget(t *testing.T) {
 			&PipNoWheelFix{Version: "3.9.15", Publishes: "other-platforms", Files: []string{long, "orjson-3.9.15.tar.gz"}}},
 		{"lists the first 20 file names of a fixing release that publishes more",
 			many, &PipNoWheelFix{Version: "3.9.15", Publishes: "other-platforms", Files: first20}},
+		{"records a fix whose generic wheel needs a newer Python, with the Python it needs",
+			[]piptest.Dist{{Name: "orjson", Version: "3.9.15", Tag: "py3-none-any", RequiresPython: ">=3.11.5", Uploaded: released}},
+			&PipNoWheelFix{Version: "3.9.15", Publishes: "requires-python", Files: []string{"orjson-3.9.15-py3-none-any.whl", "orjson-3.9.15.tar.gz"}, RequiresPython: ">=3.11.5", LowestPython: "3.11.5"}},
 		{"counts a fix with a wheel for the target as a fix",
 			[]piptest.Dist{{Name: "orjson", Version: "3.10.0", Tag: "py3-none-any", Uploaded: released}}, nil},
 	} {
