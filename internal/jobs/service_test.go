@@ -2019,3 +2019,10 @@ func TestQueueExportFailsWithoutAReadableProjectScan(t *testing.T) {
 
 // emptyProjectScan is a lockfile scan that finds nothing.
 const emptyProjectScan = `{"SchemaVersion": 2, "Results": []}`
+
+func TestRecordedSelectionKeepsARequestWithoutPicksAsAnEmptyMap(t *testing.T) {
+	got := recordedSelection(nil)
+	if got == nil || len(got) != 0 {
+		t.Errorf("recordedSelection(nil) = %#v, want an empty map that reads apart from a record without a selection", got)
+	}
+}
