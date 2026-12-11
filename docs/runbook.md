@@ -119,14 +119,14 @@ Five values prove that what arrives is what left: the public key and its `Public
 
 ## From GHCR through the key into Harbor
 
-Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test. The image that crosses is the importer, `ghcr.io/morgankryze/sealift-import`; the exporter `ghcr.io/morgankryze/sealift` stays on the connected side. `0.13.0` is the release without its `v`, such as `1.2.3`.
+Everything before the key happens on the connected side. Nothing here was run end to end before the first install: it is the first run of this path, and the checks below are its test. The image that crosses is the importer, `ghcr.io/morgankryze/sealift-import`; the exporter `ghcr.io/morgankryze/sealift` stays on the connected side. `0.14.0` is the release without its `v`, such as `1.2.3`.
 
 1. Pull the importer for `linux/amd64` and record the digest of its amd64 manifest:
 
    <!-- illustrative -->
    ```sh
-   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.13.0
-   docker buildx imagetools inspect ghcr.io/morgankryze/sealift-import:0.13.0
+   docker pull --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.14.0
+   docker buildx imagetools inspect ghcr.io/morgankryze/sealift-import:0.14.0
    ```
 
    Write down the digest on the `Platform: linux/amd64` line. Docker Desktop keeps every platform it pulled under one tag, so `docker image inspect` on a Mac can print `arm64` even after this pull: the save below picks the platform.
@@ -134,10 +134,10 @@ Everything before the key happens on the connected side. Nothing here was run en
 
    <!-- illustrative -->
    ```sh
-   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.13.0 -o sealift-import-0.13.0.image.tar
-   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.13.0
-   tar -xOf sealift-import-0.13.0.image.tar index.json
-   shasum -a 256 sealift-import-0.13.0.tgz sealift-import-0.13.0.image.tar
+   docker save --platform linux/amd64 ghcr.io/morgankryze/sealift-import:0.14.0 -o sealift-import-0.14.0.image.tar
+   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.14.0
+   tar -xOf sealift-import-0.14.0.image.tar index.json
+   shasum -a 256 sealift-import-0.14.0.tgz sealift-import-0.14.0.image.tar
    ```
 
    `index.json` must name the amd64 digest of step 1 and no other platform. A second entry without a platform is that image's build attestation. A save without `--platform` writes every platform present, about twice the size. `--platform` needs Docker 28 or later.
@@ -148,9 +148,9 @@ Everything before the key happens on the connected side. Nothing here was run en
 
    <!-- illustrative -->
    ```sh
-   shasum -a 256 sealift-import-0.13.0.tgz sealift-import-0.13.0.image.tar
-   docker load -i sealift-import-0.13.0.image.tar
-   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:0.13.0
+   shasum -a 256 sealift-import-0.14.0.tgz sealift-import-0.14.0.image.tar
+   docker load -i sealift-import-0.14.0.image.tar
+   docker image inspect --format '{{.Architecture}}' ghcr.io/morgankryze/sealift-import:0.14.0
    ```
 
    The architecture must be `amd64`. The two sha256 lines prove the files; the id depends on the host's image store, so it is not compared. Stop on any difference.
@@ -159,10 +159,10 @@ Everything before the key happens on the connected side. Nothing here was run en
    <!-- illustrative -->
    ```sh
    docker login <harbor-host>
-   docker tag ghcr.io/morgankryze/sealift-import:0.13.0 <harbor-host>/<harbor-project>/sealift-import:0.13.0
-   docker push <harbor-host>/<harbor-project>/sealift-import:0.13.0
+   docker tag ghcr.io/morgankryze/sealift-import:0.14.0 <harbor-host>/<harbor-project>/sealift-import:0.14.0
+   docker push <harbor-host>/<harbor-project>/sealift-import:0.14.0
    helm registry login <harbor-host>
-   helm push sealift-import-0.13.0.tgz oci://<harbor-host>/<harbor-project>/charts
+   helm push sealift-import-0.14.0.tgz oci://<harbor-host>/<harbor-project>/charts
    ```
 
    Use the robot account that pushes. When Harbor's certificate comes from an internal authority, give `helm` its file with `--ca-file`, and install the authority for Docker as Docker's documentation says.
@@ -475,9 +475,9 @@ The three additions ran in the lab's gateway, `lab/gateway/gateway.conf`, with b
 
 <!-- illustrative -->
 ```sh
-helm template sealift-import sealift-import-0.13.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
-helm template sealift-import sealift-import-0.13.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
-helm template sealift-import sealift-import-0.13.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
+helm template sealift-import sealift-import-0.14.0.tgz -f values.yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.14.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url=https://<auth-host>/oauth2/auth --set ingress.auth.signin=https://<auth-host>/oauth2/start | grep -c 'nginx.ingress.kubernetes.io/auth-'
+helm template sealift-import sealift-import-0.14.0.tgz -f values.yaml --set ingress.auth.enabled=true --set ingress.auth.url= --set ingress.auth.signin=https://<auth-host>/oauth2/start
 kubectl -n <namespace> get pods
 kubectl -n <namespace> get ingress sealift-import -o yaml | grep -c 'nginx.ingress.kubernetes.io/auth-'
 curl --cacert ca.pem -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<import-host>/
@@ -558,7 +558,7 @@ Step 8 needs a network plugin that enforces NetworkPolicy. Without it, any pod o
 <!-- illustrative -->
 ```sh
 kubectl -n <other-namespace> run reach-check --rm -i --restart=Never \
-  --image=<harbor-host>/<harbor-project>/sealift-import:0.13.0 \
+  --image=<harbor-host>/<harbor-project>/sealift-import:0.14.0 \
   --command -- bash -c 'addr=$(timeout 5 getent hosts sealift-import.<namespace>.svc); case $? in 0) addr=${addr%% *}; echo "resolved $addr" ;; 124) echo "not resolved: timeout"; exit ;; *) echo "not resolved: unknown name"; exit ;; esac; out=$(timeout 5 bash -c "exec 3<>/dev/tcp/$addr/8080" 2>&1); case $? in 0) echo reached ;; 124) echo "blocked: timeout" ;; *) read -r line <<<"$out"; echo "blocked: ${line##*: }" ;; esac'
 ```
 
@@ -622,7 +622,7 @@ The connected side changes `SEALIFT_IMAGE` in `.env`, then `docker compose pull 
 
 Up to 0.12.0, the chart was named `sealift`. From 0.13.0 it is named `sealift-import`, as the image it runs, and every name it renders derives from the chart's name. A release that changes only its chart renders a new Deployment, Service and Ingress beside the old ones, so two Ingresses claim one host. It also renders a new empty claim beside the one that holds the import records. Helm and Argo CD keep that old claim, so no record is lost, but the service no longer reads it. The line `nameOverride: sealift` makes the new chart render the names, the selectors and the claim that the `sealift` chart rendered.
 
-Keep the Application's name `sealift`. Argo CD names the release after the Application, and the release's name and `nameOverride` together give every object its name. Never replace the old Application with the example of `deploy/argocd/`, which is named `sealift-import`: `helm template sealift-import sealift-import-0.13.0.tgz --set nameOverride=sealift` renders the claim `sealift-import`, a new empty claim.
+Keep the Application's name `sealift`. Argo CD names the release after the Application, and the release's name and `nameOverride` together give every object its name. Never replace the old Application with the example of `deploy/argocd/`, which is named `sealift-import`: `helm template sealift-import sealift-import-0.14.0.tgz --set nameOverride=sealift` renders the claim `sealift-import`, a new empty claim.
 
 1. Take [the backup](#backup-and-restore) and run [the check](#checking-that-no-import-runs), as steps 1 and 4 above say, on `deploy/sealift` in place of `deploy/sealift-import`: the release keeps the name `sealift` before and after the upgrade.
 2. Carry the new chart through [Harbor](#from-ghcr-through-the-key-into-harbor). It lands beside the old one, under the name `sealift-import`.

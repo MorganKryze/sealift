@@ -92,8 +92,8 @@ func TestImportDocProblemsCatchTheOldLines(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.13.0",
-		"   shasum -a 256 sealift-import-0.13.0.tgz sealift-import-0.13.0.image.tar",
+		"   helm pull oci://ghcr.io/morgankryze/charts/sealift-import --version 0.14.0",
+		"   shasum -a 256 sealift-import-0.14.0.tgz sealift-import-0.14.0.image.tar",
 		"`charts/sealift-import/values-example.yaml` lists the drop-ins with placeholders.",
 	} {
 		if p := importDocProblems("helm.md", line); len(p) != 0 {

@@ -15,7 +15,7 @@ docker compose up -d
 
 The import service exits with code 2 without `import/public-key.pem`, and a stopped `import-server` takes the gateway down with it, so the second line carries the connected sealift's public key before the rest of the stack starts. The key is generated per volume; [Cross the gap](#cross-the-gap) says when to carry it again.
 
-The connected side runs the published exporter, `ghcr.io/morgankryze/sealift:0.13.0`, and `SEALIFT_IMAGE` picks any other, such as `sealift:dev`. The air-gapped side, `import-server` and the `import` tool service, runs the importer `sealift-import:dev`, which `just image` builds beside `sealift:dev`. `SEALIFT_IMPORT_IMAGE` picks any other importer, such as `ghcr.io/morgankryze/sealift:0.10.0`, the last release that imports from the single image.
+The connected side runs the published exporter, `ghcr.io/morgankryze/sealift:0.14.0`, and `SEALIFT_IMAGE` picks any other, such as `sealift:dev`. The air-gapped side, `import-server` and the `import` tool service, runs the importer `sealift-import:dev`, which `just image` builds beside `sealift:dev`. `SEALIFT_IMPORT_IMAGE` picks any other importer, such as `ghcr.io/morgankryze/sealift:0.10.0`, the last release that imports from the single image.
 
 `setup.sh` waits for Nexus (about two minutes on a first start), sets its admin password, accepts its EULA, creates the `npm` and `pypi` hosted repositories, creates the MinIO buckets `user-alice` and `user-bob` with `packages/npm/` and `packages/pip/`, and creates the MinIO user `sealift-import` with `import/minio-policy.json`. Run it again at any time: it creates what is missing, and rewrites the import's roles and users, passwords included, from the files under `import/`.
 

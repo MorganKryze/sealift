@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - A project's crossings show the archive's size for a sealed crossing and why a failed one stopped, on one line. On the npm Review, each version a pin offers names its CVE ids, the most severe first.
@@ -440,7 +442,8 @@ Each removed route below answers 410 Gone, with Problem Details that name what r
 - Web interface to create a project, queue an analysis, choose versions, queue an export, and download the result.
 - Docker image with the web interface built in and Trivy and pnpm installed, ready to run on the connected side and produce archives an air-gapped registry can import.
 
-[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/MorganKryze/sealift/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/MorganKryze/sealift/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/MorganKryze/sealift/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/MorganKryze/sealift/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/MorganKryze/sealift/compare/v0.10.0...v0.11.0
