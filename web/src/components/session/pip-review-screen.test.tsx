@@ -840,6 +840,31 @@ describe("a review on the proposed versions", () => {
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
   })
 
+  it("opens again on a chosen set the server kept with that set's wheels, advisories and size", async () => {
+    // The server answers a kept set at once, with no running state to read it by its key.
+    const set = {
+      packages: proposedSet.map((p) => (p.name === "jinja2" ? { ...p, version: "3.1.5", wheel: { ...wheel("jinja2", "3.1.5"), size: 5000 }, cves: [finding("CVE-2025-27516", "MEDIUM", ["3.1.6"])] } : p)),
+      advisories: { "CVE-2024-27454": { title: "orjson does not limit the recursion of deeply nested JSON" } },
+    }
+    vi.mocked(resolveSelection).mockResolvedValue({ key: "k1", selection: { certifi: "2024.7.4", django: "4.2.16", jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z", ended: "2026-12-05T10:00:05Z", set })
+    renderReview(choosing, ORJSON_REASON, undefined, [stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })])
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    expect(getSelection).not.toHaveBeenCalled()
+    // Seven wheels of 1000 bytes and jinja2 3.1.5's of 5000; the proposal's eight weigh 7.8 KB.
+    const wheels = screen.getByRole("region", { name: /^Wheels for/ })
+    expect((wheels.querySelector("[data-total]") as HTMLElement).textContent).toMatch(/11\.7 KB/)
+    expect(screen.getByRole("button", { name: /^3 pins updated\s*4 known CVEs fixed$/ })).toBeDefined()
+    fireEvent.click(screen.getByRole("button", { name: "Change orjson" }))
+    expect(within(screen.getByRole("dialog")).getByText("orjson does not limit the recursion of deeply nested JSON")).toBeDefined()
+  })
+
+  it("shows why the chosen set did not read and keeps Seal closed", async () => {
+    vi.mocked(resolveSelection).mockRejectedValue(new ProblemError(404, { type: "about:blank", title: "resolve selection", status: 404, detail: "the chosen set is not on disk" }))
+    renderReview(choosing, ORJSON_REASON, undefined, [stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })])
+    expect(await screen.findByText("The set with your choices was not checked: the chosen set is not on disk")).toBeDefined()
+    expect(seal()).toHaveAttribute("aria-disabled", "true")
+  })
+
   it("takes the choice of a cancelled export whose record arrives after Review opened on it queued", async () => {
     const asked = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] })
     const { exportsRead } = renderReview(choosing, undefined, undefined, [{ ...asked, state: "queued", selection: undefined }])
