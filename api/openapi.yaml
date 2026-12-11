@@ -384,8 +384,8 @@ paths:
         chosen set in the background, held to the analysis's target and
         release cut and read from the server's current index, and keeps it beside the analysis, which does not
         change. It answers 202 with a running set, or 200 with a set kept
-        before, or with no set to resolve: the proposal and the pins as
-        written make no record. A selection that names a package other than
+        before, its packages included once it resolved, or with no set to
+        resolve: the proposal and the pins as written make no record. A selection that names a package other than
         a ranked pin, a version other than its pinned one or a candidate, or
         a blocked candidate answers 400 with the cause. An analysis keeps at
         most 50 chosen sets; the 51st answers 409.

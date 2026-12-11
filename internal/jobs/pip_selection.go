@@ -162,12 +162,31 @@ func (s *Service) clock() time.Time {
 // release cut and read from the server's current index. It answers the set's record at once, and true
 // when nothing is left to resolve: the set was kept before, or the
 // selection is the proposal or the pins as written, which make no record.
-func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]string) (store.SelectionInfo, bool, error) {
+// A set kept resolved comes with its packages, read as Selection reads
+// them; the proposal and the pins as written come with none.
+func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]string) (store.SelectionInfo, *PipSelectionSet, bool, error) {
+	info, kept, recorded, err := s.resolveSelection(projectID, analysisID, sel)
+	if err != nil || !recorded || info.State != store.SelectionResolved {
+		return info, nil, kept, err
+	}
+	// Read once the project's lock is let go, as a set reads up to 64 MiB.
+	// A resolved set stays resolved, so the record read again is the same.
+	info, set, err := s.Selection(projectID, analysisID, info.Key)
+	if err != nil {
+		return store.SelectionInfo{}, nil, false, err
+	}
+	return info, set, true, nil
+}
+
+// resolveSelection is ResolveSelection without the set's read; recorded is
+// true when the answer is a kept record, false for the proposal and the
+// pins as written.
+func (s *Service) resolveSelection(projectID, analysisID string, sel map[string]string) (store.SelectionInfo, bool, bool, error) {
 	s.mu.Lock()
 	uv, index, osvClient := s.uv, s.index, s.osv
 	s.mu.Unlock()
 	if uv == nil || index == nil {
-		return store.SelectionInfo{}, false, ErrPipNotSetUp
+		return store.SelectionInfo{}, false, false, ErrPipNotSetUp
 	}
 	// Held as a job is queued, so a delete or a cache purge either ends
 	// before the set is counted or finds it resolving.
@@ -177,32 +196,32 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	defer s.queueing.RUnlock()
 	project, err := s.store.Project(projectID)
 	if err != nil {
-		return store.SelectionInfo{}, false, err
+		return store.SelectionInfo{}, false, false, err
 	}
 	info, err := s.store.AnalysisInfo(projectID, analysisID)
 	if err != nil {
-		return store.SelectionInfo{}, false, err
+		return store.SelectionInfo{}, false, false, err
 	}
 	if project.Ecosystem != store.Pip {
-		return store.SelectionInfo{}, false, refuseSelection("only a pip analysis resolves a chosen set")
+		return store.SelectionInfo{}, false, false, refuseSelection("only a pip analysis resolves a chosen set")
 	}
 	if info.State != store.Done {
-		return store.SelectionInfo{}, false, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, info.State)
+		return store.SelectionInfo{}, false, false, fmt.Errorf("%w: analysis %s is %s", ErrAnalysisNotDone, analysisID, info.State)
 	}
 	var result PipResult
 	if err := json.Unmarshal(info.PipResult, &result); err != nil {
-		return store.SelectionInfo{}, false, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
+		return store.SelectionInfo{}, false, false, fmt.Errorf("%w: analysis %s has no readable result", ErrPipNotExportable, analysisID)
 	}
 	chosen, err := checkSelection(result, sel)
 	if err != nil {
-		return store.SelectionInfo{}, false, err
+		return store.SelectionInfo{}, false, false, err
 	}
 	key := SelectionKey(chosen)
 	if len(chosen) == 0 || maps.Equal(chosen, proposalOf(result)) {
-		return store.SelectionInfo{Key: key, Selection: chosen, State: store.SelectionResolved, Started: info.CreatedAt}, true, nil
+		return store.SelectionInfo{Key: key, Selection: chosen, State: store.SelectionResolved, Started: info.CreatedAt}, true, false, nil
 	}
 	if result.ReleaseCut == nil || result.PinCut == nil {
-		return store.SelectionInfo{}, false, refuseSelection("this analysis did not record its release cut; analyse again to choose versions")
+		return store.SelectionInfo{}, false, false, refuseSelection("this analysis did not record its release cut; analyse again to choose versions")
 	}
 
 	s.selections.Lock()
@@ -210,23 +229,23 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	kept, err := s.store.Selection(projectID, analysisID, key)
 	switch {
 	case err == nil && !resolvesAgain(kept):
-		return kept, kept.State != store.SelectionRunning, nil
+		return kept, kept.State != store.SelectionRunning, true, nil
 	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return store.SelectionInfo{}, false, err
+		return store.SelectionInfo{}, false, false, err
 	case err != nil:
 		all, err := s.store.Selections(projectID, analysisID)
 		if err != nil {
-			return store.SelectionInfo{}, false, err
+			return store.SelectionInfo{}, false, false, err
 		}
 		if len(all) >= maxKeptSelections {
-			return store.SelectionInfo{}, false, ErrSelectionLimit
+			return store.SelectionInfo{}, false, false, ErrSelectionLimit
 		}
 	}
 	rec := store.SelectionInfo{Key: key, Selection: chosen, State: store.SelectionRunning, Started: s.clock()}
 	// Written whole before the resolve starts, so a restart finds it
 	// running and the sweep marks it interrupted.
 	if err := s.store.WriteSelection(projectID, analysisID, rec); err != nil {
-		return store.SelectionInfo{}, false, err
+		return store.SelectionInfo{}, false, false, err
 	}
 	run := selectionRun{project: project, analysis: info, result: result, rec: rec, uv: uv, index: index, osv: osvClient}
 	s.mu.Lock()
@@ -238,7 +257,7 @@ func (s *Service) ResolveSelection(projectID, analysisID string, sel map[string]
 	ctx, cancel := context.WithTimeoutCause(s.life, limit,
 		fmt.Errorf("the resolve of the chosen set stopped after its time limit of %s", limit))
 	go s.runSelection(ctx, cancel, run)
-	return rec, false, nil
+	return rec, false, true, nil
 }
 
 // resolvesAgain is true for a kept set a new ask resolves again: one a

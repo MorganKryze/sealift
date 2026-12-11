@@ -166,7 +166,7 @@ func TestResolveSelectionWithUvResolvesTheChosenSet(t *testing.T) {
 	svc.SetOSV(&osv.Client{URL: fakeMalware(t, nil, nil, new([]string)).URL})
 	done := make(chan store.SelectionInfo, 4)
 	svc.selectionDone = func(info store.SelectionInfo) { done <- info }
-	if _, _, err := svc.ResolveSelection(a.Project.ID, a.ID, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"}); err != nil {
+	if _, _, _, err := svc.ResolveSelection(a.Project.ID, a.ID, map[string]string{"attrs": "23.1.1", "zipp": "3.19.2"}); err != nil {
 		t.Fatalf("ResolveSelection: %v", err)
 	}
 	var info store.SelectionInfo
