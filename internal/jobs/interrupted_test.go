@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -207,10 +208,11 @@ func TestAServerStopMarksARunningExportInterrupted(t *testing.T) {
 		t.Fatalf("NewDir: %v", err)
 	}
 	const analysisID = "20260917T101502Z"
+	sel := map[string][]string{"widgets": {"1.1.0"}}
 	run := func(ctx context.Context, _ func(Event)) error {
 		<-ctx.Done()
 		// As Export.failed records a run its context ended.
-		status := exportStatusFile{State: store.Cancelled, AnalysisID: analysisID, Steps: []stepRecord{{Name: "download", State: string(store.Cancelled)}}}
+		status := exportStatusFile{State: store.Cancelled, AnalysisID: analysisID, Steps: []stepRecord{{Name: "download", State: string(store.Cancelled)}}, Selection: sel}
 		if err := st.WriteJSON(filepath.Join(pending.Path(), "status.json"), status); err != nil {
 			t.Errorf("WriteJSON: %v", err)
 		}
@@ -232,5 +234,9 @@ func TestAServerStopMarksARunningExportInterrupted(t *testing.T) {
 	}
 	if info.State != store.Interrupted || info.Failure != nil {
 		t.Errorf("state = %q, failure = %+v, want interrupted with no failure cause", info.State, info.Failure)
+	}
+	// Start again seals the selection the run was asked for.
+	if !reflect.DeepEqual(info.Selection, sel) {
+		t.Errorf("selection = %v, want %v kept through the interrupt", info.Selection, sel)
 	}
 }

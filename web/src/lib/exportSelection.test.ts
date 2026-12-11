@@ -78,6 +78,10 @@ describe("askedSelection", () => {
     expect(askedSelection([record("e3", "failed", "2026-12-05T11:00:00Z", {})], "a")).toEqual({ exportId: "e3", selection: {} })
   })
 
+  it("reads the selection of an export the server's restart interrupted", () => {
+    expect(askedSelection([record("e4", "interrupted", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "a")).toEqual({ exportId: "e4", selection: { lodash: ["4.17.21"] } })
+  })
+
   it("reads none after a done export, from a record that names none, or for another analysis", () => {
     expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] }), record("e3", "done", "2026-12-05T12:00:00Z")], "a")).toBeUndefined()
     expect(askedSelection([record("e2", "cancelled", "2026-12-05T11:00:00Z")], "a")).toBeUndefined()

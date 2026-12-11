@@ -3395,10 +3395,10 @@ components:
         selection:
           type: object
           description: >-
-            The selection a failed or cancelled export was asked for, as
-            its request sent it, so sealing again can send it whole. Empty
-            when the request named none. Absent from a done export and from
-            an export recorded before sealift kept it.
+            The selection a failed, cancelled or interrupted export was
+            asked for, as its request sent it, so sealing again can send it
+            whole. Empty when the request named none. Absent from a done
+            export and from an export recorded before sealift kept it.
           additionalProperties:
             type: array
             items:

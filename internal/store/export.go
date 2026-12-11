@@ -40,10 +40,10 @@ type ExportInfo struct {
 	// RequirementsErr is why requirements.json, present, did not read;
 	// Requirements is then nil though the seal may have rewritten files.
 	RequirementsErr error `json:"-"`
-	// Selection is what a failed or cancelled export was asked for, as
-	// status.json keeps it, so sealing again can send it. Nil for a done
-	// export and for a record written before it was kept; an empty map
-	// asked for the proposal.
+	// Selection is what a failed, cancelled or interrupted export was
+	// asked for, as status.json keeps it, so sealing again can send it.
+	// Nil for a done export and for a record written before it was kept;
+	// an empty map asked for the proposal.
 	Selection map[string][]string
 }
 

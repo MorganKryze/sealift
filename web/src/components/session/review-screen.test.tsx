@@ -320,6 +320,15 @@ describe("ReviewScreen", () => {
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
   })
 
+  it("opens on the picks an interrupted export was asked for, as Start again seals them", async () => {
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
+    renderReview(oneMissing, { reasons: minifier, exports: [{ ...cancelled, state: "interrupted" }] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ lodash: ["4.17.21"] })
+  })
+
   it("takes the cancelled export's picks when its record arrives after Review opened on it queued", async () => {
     vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: oneMissing.id, state: "queued", createdAt: "" } as Export)
     const { exportsRead } = renderReview(oneMissing, { reasons: minifier, exports: [{ ...cancelled, state: "queued", selection: undefined }] })

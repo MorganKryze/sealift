@@ -1620,7 +1620,7 @@ export interface components {
             size?: number;
             failure?: components["schemas"]["Failure"];
             requirements?: components["schemas"]["ExportRequirements"];
-            /** @description The selection a failed or cancelled export was asked for, as its request sent it, so sealing again can send it whole. Empty when the request named none. Absent from a done export and from an export recorded before sealift kept it. */
+            /** @description The selection a failed, cancelled or interrupted export was asked for, as its request sent it, so sealing again can send it whole. Empty when the request named none. Absent from a done export and from an export recorded before sealift kept it. */
             selection?: {
                 [key: string]: string[];
             };

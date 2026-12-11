@@ -57,6 +57,9 @@ export function sealedChoice(pins: { name: string; version: string; proposed?: s
   return choice
 }
 
+/** The states of an export that stopped short of an archive. */
+const STOPPED = new Set<Export["state"]>(["cancelled", "failed", "interrupted"])
+
 /** A stopped export's selection, with the export that was asked for it. */
 export interface Asked {
   exportId: string
@@ -70,7 +73,7 @@ export interface Asked {
  */
 export function askedSelection(exports: Export[] | undefined, analysisId: string): Asked | undefined {
   const latest = latestByDate(exports?.filter((e) => e.analysisId === analysisId))
-  if ((latest?.state !== "cancelled" && latest?.state !== "failed") || !latest.selection) return undefined
+  if (!latest || !STOPPED.has(latest.state) || !latest.selection) return undefined
   return { exportId: latest.id, selection: latest.selection }
 }
 
