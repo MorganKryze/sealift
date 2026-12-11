@@ -353,6 +353,32 @@ func (s *Store) SetProjectTarget(id string, t Target) error {
 	return writeJSONFile(path, record, fileMode)
 }
 
+// SetPipPython changes the Python of a pip project's target, checked as
+// the creation's target is. The platform and uv's version stay.
+func (s *Store) SetPipPython(id, python string) error {
+	if err := validID(id); err != nil {
+		return err
+	}
+	path := filepath.Join(s.root, "projects", id, "project.json")
+	var record projectRecord
+	if err := readJSONFile(path, &record); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if record.Ecosystem != Pip {
+		return fmt.Errorf("%w: an npm project has no Python to change", ErrInvalidTarget)
+	}
+	target := record.PipTarget
+	target.Python = python
+	if err := ValidatePipTarget(target); err != nil {
+		return err
+	}
+	record.PipTarget = target
+	return writeJSONFile(path, record, fileMode)
+}
+
 // DeleteProjectUnguarded removes a project directory and everything under
 // it, without asking whether a job still writes there. Callers go through
 // jobs.Service.DeleteProject, which refuses while a job is queued or

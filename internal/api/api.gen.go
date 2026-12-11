@@ -1349,6 +1349,12 @@ type PipProposal struct {
 	TakenBack *[]PipTakenBack `json:"takenBack,omitempty"`
 }
 
+// PipPythonRequest The Python version a pip project's target moves to
+type PipPythonRequest struct {
+	// Python Python 3.<minor>.<patch>
+	Python string `json:"python"`
+}
+
 // PipRemoved A package of the previous crossing that the set no longer holds
 type PipRemoved struct {
 	// Cves Its findings at that version, from this analysis's own scan, sorted by severity, then id
@@ -1947,6 +1953,9 @@ type CheckReviewJSONRequestBody = ExportRequest
 // ResolveSelectionJSONRequestBody defines body for ResolveSelection for application/json ContentType.
 type ResolveSelectionJSONRequestBody = PipSelectionRequest
 
+// SetPipPythonJSONRequestBody defines body for SetPipPython for application/json ContentType.
+type SetPipPythonJSONRequestBody = PipPythonRequest
+
 // SetProjectTargetJSONRequestBody defines body for SetProjectTarget for application/json ContentType.
 type SetProjectTargetJSONRequestBody = Target
 
@@ -2167,6 +2176,9 @@ type ServerInterface interface {
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(w http.ResponseWriter, r *http.Request, projectId ProjectId)
+	// SetPipPython Change the Python of a pip project's target
+	// (PUT /projects/{projectId}/pip-target)
+	SetPipPython(w http.ResponseWriter, r *http.Request, projectId ProjectId)
 	// SetProjectTarget Change the project's target platform and toolchain
 	// (PUT /projects/{projectId}/target)
 	SetProjectTarget(w http.ResponseWriter, r *http.Request, projectId ProjectId)
@@ -2941,6 +2953,32 @@ func (siw *ServerInterfaceWrapper) GetProjectManifest(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// SetPipPython operation middleware
+func (siw *ServerInterfaceWrapper) SetPipPython(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetPipPython(w, r, projectId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetProjectTarget operation middleware
 func (siw *ServerInterfaceWrapper) SetProjectTarget(w http.ResponseWriter, r *http.Request) {
 
@@ -3120,6 +3158,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/projects/{projectId}", wrapper.DeleteProject)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}", wrapper.GetProject)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/projects/{projectId}/target", wrapper.SetProjectTarget)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/projects/{projectId}/pip-target", wrapper.SetPipPython)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/projects/{projectId}/analyses", wrapper.QueueAnalysis)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}", wrapper.DeleteAnalysis)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/projects/{projectId}/analyses/{analysisId}", wrapper.GetAnalysis)
@@ -4245,6 +4284,46 @@ func (response GetProjectManifestdefaultApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type SetPipPythonRequestObject struct {
+	ProjectId ProjectId `json:"projectId"`
+	Body      *SetPipPythonJSONRequestBody
+}
+
+type SetPipPythonResponseObject interface {
+	VisitSetPipPythonResponse(w http.ResponseWriter) error
+}
+
+type SetPipPython200JSONResponse Project
+
+func (response SetPipPython200JSONResponse) VisitSetPipPythonResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetPipPythondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response SetPipPythondefaultApplicationProblemPlusJSONResponse) VisitSetPipPythonResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetProjectTargetRequestObject struct {
 	ProjectId ProjectId `json:"projectId"`
 	Body      *SetProjectTargetJSONRequestBody
@@ -4438,6 +4517,9 @@ type StrictServerInterface interface {
 	// GetProjectManifest Get the package.json a project was created from, byte for byte
 	// (GET /projects/{projectId}/manifest)
 	GetProjectManifest(ctx context.Context, request GetProjectManifestRequestObject) (GetProjectManifestResponseObject, error)
+	// SetPipPython Change the Python of a pip project's target
+	// (PUT /projects/{projectId}/pip-target)
+	SetPipPython(ctx context.Context, request SetPipPythonRequestObject) (SetPipPythonResponseObject, error)
 	// SetProjectTarget Change the project's target platform and toolchain
 	// (PUT /projects/{projectId}/target)
 	SetProjectTarget(ctx context.Context, request SetProjectTargetRequestObject) (SetProjectTargetResponseObject, error)
@@ -5189,6 +5271,39 @@ func (sh *strictHandler) GetProjectManifest(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetProjectManifestResponseObject); ok {
 		if err := validResponse.VisitGetProjectManifestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetPipPython operation middleware
+func (sh *strictHandler) SetPipPython(w http.ResponseWriter, r *http.Request, projectId ProjectId) {
+	var request SetPipPythonRequestObject
+
+	request.ProjectId = projectId
+
+	var body SetPipPythonJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.SetPipPython(ctx, request.(SetPipPythonRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetPipPython")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetPipPythonResponseObject); ok {
+		if err := validResponse.VisitSetPipPythonResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

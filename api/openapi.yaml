@@ -213,6 +213,35 @@ paths:
                 $ref: "#/components/schemas/Project"
         default:
           $ref: "#/components/responses/Problem"
+  /projects/{projectId}/pip-target:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+    put:
+      operationId: setPipPython
+      tags:
+        - projects
+      summary: Change the Python of a pip project's target
+      description: >-
+        Sets the Python version of a pip project's target, checked as the
+        creation's `pipTarget.python` is. The platform and uv's version stay
+        as they are. An npm project answers 400. While a job of the project
+        is queued or running, the change is refused with 409 and a problem
+        naming the job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipPythonRequest"
+      responses:
+        "200":
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        default:
+          $ref: "#/components/responses/Problem"
   /projects/{projectId}/analyses:
     parameters:
       - $ref: "#/components/parameters/ProjectId"
@@ -1307,6 +1336,16 @@ components:
       enum:
         - npm
         - pip
+    PipPythonRequest:
+      type: object
+      description: The Python version a pip project's target moves to
+      properties:
+        python:
+          type: string
+          description: Python 3.<minor>.<patch>
+          example: 3.11.5
+      required:
+        - python
     PipTarget:
       type: object
       description: The system a pip resolution is prepared for

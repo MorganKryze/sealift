@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -323,4 +324,22 @@ func TestDeleteProjectAndAConcurrentExportNeverOverlap(t *testing.T) {
 		}
 	}
 	t.Logf("%d deleted, %d kept", len(deleted), len(kept))
+}
+
+func TestSetPipPythonRefusesWhileAJobIsQueued(t *testing.T) {
+	svc, st := newTestService(t)
+	project := mustCreateProject(t, st)
+	release := holdWorker(t, svc)
+	info, err := svc.QueueAnalysis(project.ID)
+	if err != nil {
+		t.Fatalf("QueueAnalysis: %v", err)
+	}
+	err = svc.SetPipPython(project.ID, "3.11.5")
+	if !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("SetPipPython with a queued analysis = %v, want ErrBusy", err)
+	}
+	if !strings.Contains(err.Error(), info.ID) {
+		t.Fatalf("error %q does not name the analysis %s", err, info.ID)
+	}
+	release()
 }

@@ -104,6 +104,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/pip-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the Python of a pip project's target
+         * @description Sets the Python version of a pip project's target, checked as the creation's `pipTarget.python` is. The platform and uv's version stay as they are. An npm project answers 400. While a job of the project is queued or running, the change is refused with 409 and a problem naming the job.
+         */
+        put: operations["setPipPython"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/analyses": {
         parameters: {
             query?: never;
@@ -766,6 +788,14 @@ export interface components {
          * @enum {string}
          */
         Ecosystem: "npm" | "pip";
+        /** @description The Python version a pip project's target moves to */
+        PipPythonRequest: {
+            /**
+             * @description Python 3.<minor>.<patch>
+             * @example 3.11.5
+             */
+            python: string;
+        };
         /** @description The system a pip resolution is prepared for */
         PipTarget: {
             /**
@@ -1945,6 +1975,33 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Target"];
+            };
+        };
+        responses: {
+            /** @description Updated project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    setPipPython: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipPythonRequest"];
             };
         };
         responses: {
