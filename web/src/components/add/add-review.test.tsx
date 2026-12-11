@@ -147,6 +147,7 @@ async function sealWhenReady() {
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   vi.mocked(queueExport).mockReset()
   vi.mocked(checkReview).mockReset()
   vi.mocked(getAnalysisLog).mockReset().mockResolvedValue("")
@@ -357,6 +358,28 @@ describe("AddReview", () => {
     )
     const sent = await sealWhenReady()
     expect(sent.selection).toEqual({ "date-fns": ["4.1.0"] })
+  })
+
+  it("keeps what a later stopped export asked for when an earlier one reads as the latest again", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = { id: "e0", projectId: "web-portal", analysisId: "20261130T104200Z", state: "cancelled", createdAt: "2026-11-30T10:45:00Z", selection: { "date-fns": ["4.1.0"] } }
+    const later = { ...earlier, id: "e1", state: "failed", createdAt: "2026-11-30T10:50:00Z", selection: { xlsx: ["0.18.5"], "date-fns": ["4.1.0"] } }
+    vi.mocked(queueExport).mockResolvedValue(queued)
+    const review = reviewOf()
+    const { client, rerender } = show(review, usual, { ...project, exports: [earlier] } as unknown as Project)
+    const read = (exports: object[]) =>
+      rerender(
+        <QueryClientProvider client={client}>
+          <AddReview project={{ ...project, exports } as unknown as Project} analysis={review.analysis} result={review.result} />
+        </QueryClientProvider>,
+      )
+    await screen.findByRole("button", { name: /1 package added/ })
+    read([earlier, later])
+    await screen.findByRole("button", { name: /2 packages added/ })
+    read([earlier])
+    await decide("xlsx", "Reads the sheets our own staff upload")
+    const sent = await sealWhenReady()
+    expect(sent.selection).toEqual({ xlsx: ["0.18.5"], "date-fns": ["4.1.0"] })
   })
 
   it("keeps Seal disabled with what opens it", async () => {

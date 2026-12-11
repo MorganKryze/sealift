@@ -849,6 +849,18 @@ describe("a review on the proposed versions", () => {
     await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
   })
 
+  it("keeps the choice of a later stopped export when an earlier one reads as the latest again", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })
+    const later = { ...stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }), id: "20261205T151000Z", state: "failed", createdAt: "2026-12-05T15:10:00Z" } as Export
+    const { exportsRead } = renderReview(choosing, undefined, undefined, [earlier])
+    exportsRead([earlier, later])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    exportsRead([earlier])
+    expect(within(screen.getByRole("row", { name: /^Jinja2/ })).getByText("Your choice")).toBeDefined()
+    await waitFor(() => expect(lastSelection()).toEqual({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.5"] }))
+  })
+
   it("opens on the proposal a cancelled export asked for, over the choice an earlier archive sealed", async () => {
     const sealed = { id: "20261205T144132Z", projectId: "ledger-service", analysisId: ID, state: "done", createdAt: "2026-12-05T14:41:32Z", requirements: { files: [{ name: "requirements.txt", sha256: "0", pins: [{ name: "Jinja2", line: 4, from: "3.0.3", to: "3.1.5", before: [], after: [] }] }], unchanged: 1, inArchive: true, readAt: "2026-12-05T14:41:00Z" } } as Export
     renderReview(choosing, undefined, undefined, [sealed, stopped({ certifi: ["2024.7.4"], django: ["4.2.16"], jinja2: ["3.1.6"] })])

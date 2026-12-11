@@ -765,6 +765,22 @@ describe("an npm dependency's versions in place", () => {
     expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
   })
 
+  it("keeps the picks of a later stopped export when an earlier one reads as the latest again, after a reload", async () => {
+    // The later seal is removed or skipped as unreadable, so the earlier record is the latest the project lists.
+    const earlier = { id: "20261205T102000Z", projectId: "demo", analysisId: choosing.id, state: "cancelled", createdAt: "2026-12-05T10:20:00Z", selection: { lodash: ["4.17.21"] } } as Export
+    const later = { ...earlier, id: "20261205T103000Z", state: "failed", createdAt: "2026-12-05T10:30:00Z", selection: { lodash: ["4.17.21"], express: ["4.19.2"] } } as Export
+    vi.mocked(queueExport).mockResolvedValue({ id: "x", projectId: "demo", analysisId: choosing.id, state: "queued", createdAt: "" } as Export)
+    const { exportsRead } = renderReview(choosing, { exports: [earlier] })
+    exportsRead([earlier, later])
+    await waitFor(() => expect(lastSelection()).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] }))
+    cleanup()
+    renderReview(choosing, { exports: [earlier] })
+    await waitFor(() => expect(seal()).not.toHaveAttribute("aria-disabled"))
+    fireEvent.click(seal())
+    await waitFor(() => expect(queueExport).toHaveBeenCalled())
+    expect(vi.mocked(queueExport).mock.calls[0][2].selection).toEqual({ express: ["4.19.2"], lodash: ["4.17.21"] })
+  })
+
   it("lists no versions in the unchanged group", () => {
     renderReview(choosing)
     fireEvent.click(screen.getByRole("button", { name: /^2 packages updated/ }))

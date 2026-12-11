@@ -44,6 +44,13 @@ function useStoredMap<T extends object>(storageKey: string) {
   return [map, setMap] as const
 }
 
+/** Whether at comes after since; a since that is missing or does not read marks nothing yet. */
+function after(at: string | undefined, since: string | undefined): boolean {
+  const time = Date.parse(at ?? "")
+  const mark = Date.parse(since ?? "")
+  return !Number.isNaN(time) && (Number.isNaN(mark) || time > mark)
+}
+
 /**
  * Holds the export selection (dependency name to the list of its chosen
  * versions) in sessionStorage, keyed by analysis, so it survives a
@@ -51,7 +58,8 @@ function useStoredMap<T extends object>(storageKey: string) {
  */
 export function useSelection(analysisId: string) {
   const storageKey = `sealift:selection:${analysisId}`
-  const adoptedKey = `sealift:selection-from:${analysisId}`
+  // When the stopped export whose picks the tab holds was asked for.
+  const asOfKey = `sealift:selection-as-of:${analysisId}`
   const [map, setMap] = useStoredMap<SelectionMap>(storageKey)
 
   /** The review screen's radio choice: one version selected, or none (current is kept). */
@@ -79,15 +87,15 @@ export function useSelection(analysisId: string) {
   }
 
   /**
-   * Replaces the stored picks with a stopped export's, once per export in
-   * this tab: what the tab held before, a seeded proposal included, is
-   * older than that export, and a pick made after it stays.
+   * Replaces the stored picks with a stopped export's when that export was
+   * asked for after the one whose picks the tab holds: a seeded proposal
+   * holds none, and an older record never replaces a newer one's picks.
    */
-  function adopt(exportId: string, picks: SelectionMap) {
-    if (readStorage<{ exportId?: string }>(adoptedKey).exportId === exportId) return
+  function adopt(asked: Asked, picks: SelectionMap) {
+    if (!after(asked.createdAt, readStorage<{ at?: string }>(asOfKey).at)) return
     // The picks go first: a reload between the two writes takes them again.
     writeStorage(storageKey, picks)
-    writeStorage(adoptedKey, { exportId })
+    writeStorage(asOfKey, { at: asked.createdAt })
     setMap(picks)
   }
 
@@ -98,13 +106,14 @@ export function useSelection(analysisId: string) {
  * State a Review opens on: from the selection a stopped export of its
  * analysis was asked for, or else from opened. That export's record can
  * arrive after the page opened, since a cancel sends the page back before
- * the project reads again, so each new one sets the state again.
+ * the project reads again, so a record asked for later sets the state
+ * again, and an older one never does.
  */
 export function useAskedState<T>(asked: Asked | undefined, from: (selection: SelectionMap) => T, opened: () => T) {
   const [state, setState] = useState<T>(() => (asked ? from(asked.selection) : opened()))
-  const [takenFrom, setTakenFrom] = useState(asked?.exportId)
-  if (asked && asked.exportId !== takenFrom) {
-    setTakenFrom(asked.exportId)
+  const [asOf, setAsOf] = useState(asked?.createdAt)
+  if (asked && after(asked.createdAt, asOf)) {
+    setAsOf(asked.createdAt)
     setState(from(asked.selection))
   }
   return [state, setState] as const

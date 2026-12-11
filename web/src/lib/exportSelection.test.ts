@@ -72,14 +72,14 @@ describe("sealedChoice", () => {
 describe("askedSelection", () => {
   const record = (id: string, state: Export["state"], createdAt: string, selection?: Record<string, string[]>): Export => ({ id, projectId: "p", analysisId: "a", state, createdAt, ...(selection ? { selection } : {}) })
 
-  it("reads the selection the latest export of the analysis was asked for once it stopped short of an archive", () => {
+  it("reads the selection the latest export of the analysis was asked for, and when, once it stopped short of an archive", () => {
     const exports = [record("e1", "done", "2026-12-05T10:00:00Z"), record("e2", "cancelled", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })]
-    expect(askedSelection(exports, "a")).toEqual({ exportId: "e2", selection: { lodash: ["4.17.21"] } })
-    expect(askedSelection([record("e3", "failed", "2026-12-05T11:00:00Z", {})], "a")).toEqual({ exportId: "e3", selection: {} })
+    expect(askedSelection(exports, "a")).toEqual({ createdAt: "2026-12-05T11:00:00Z", selection: { lodash: ["4.17.21"] } })
+    expect(askedSelection([record("e3", "failed", "2026-12-05T12:00:00Z", {})], "a")).toEqual({ createdAt: "2026-12-05T12:00:00Z", selection: {} })
   })
 
   it("reads the selection of an export the server's restart interrupted", () => {
-    expect(askedSelection([record("e4", "interrupted", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "a")).toEqual({ exportId: "e4", selection: { lodash: ["4.17.21"] } })
+    expect(askedSelection([record("e4", "interrupted", "2026-12-05T11:00:00Z", { lodash: ["4.17.21"] })], "a")).toEqual({ createdAt: "2026-12-05T11:00:00Z", selection: { lodash: ["4.17.21"] } })
   })
 
   it("reads none after a done export, from a record that names none, or for another analysis", () => {
