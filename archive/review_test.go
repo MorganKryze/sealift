@@ -912,10 +912,13 @@ func TestHoldsAtMost100000EntriesInEachList(t *testing.T) {
 			if len(data) > MaxManifestSize {
 				t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
 			}
+			// The bound guards against a reader that grows faster than the
+			// input. The race detector on a shared runner took 10.2 s here,
+			// so 60 s leaves room for it while a quadratic reader still fails.
 			start := time.Now()
 			m, err := ParseManifest(data)
-			if took := time.Since(start); took > 10*time.Second {
-				t.Errorf("reading 100,001 entries took %v, want under 10s", took)
+			if took := time.Since(start); took > 60*time.Second {
+				t.Errorf("reading 100,001 entries took %v, want under 60s", took)
 			}
 			if err != nil {
 				t.Fatalf("ParseManifest refused the manifest: %v", err)
