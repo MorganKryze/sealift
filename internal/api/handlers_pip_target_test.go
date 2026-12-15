@@ -76,6 +76,7 @@ func TestSetPipPythonRefusesBadRequests(t *testing.T) {
 		{"version without patch", pip.ID, `{"python":"3.11","current":"3.11.2"}`},
 		{"no current python", pip.ID, `{"python":"3.11.5"}`},
 		{"python 2", pip.ID, `{"python":"2.7.18","current":"3.11.2"}`},
+		{"current over 16 bytes", pip.ID, `{"python":"3.11.5","current":"3.11.2222222222222"}`},
 	}
 	for _, c := range cases {
 		if code, body := putPipPython(t, srv.URL, c.id, c.body); code != http.StatusBadRequest {
