@@ -357,6 +357,7 @@ func TestSelectionReadsAWholeRecordWhileItsResolveRewritesIt(t *testing.T) {
 			}
 		})
 	}
+	defer func() { done.Store(true); wg.Wait() }()
 	for range 30 {
 		if err := s.WriteSelection("proj-1", aid, running); err != nil {
 			t.Fatal(err)
