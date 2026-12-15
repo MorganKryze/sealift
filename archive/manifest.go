@@ -87,6 +87,12 @@ func refuse(format string, args ...any) *Refusal {
 // npm.PackFileName can produce from a valid name and an exact version.
 var packageFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._~+-]*\.tgz$`)
 
+// ValidPackageFile reports whether the import accepts file as the name of a
+// package file under out/.
+func ValidPackageFile(file string) bool {
+	return len(file) <= maxFileNameBytes && packageFile.MatchString(file)
+}
+
 var (
 	hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	hexSHA512 = regexp.MustCompile(`^[0-9a-f]{128}$`)
@@ -262,7 +268,7 @@ func checkPackage(i int, p rawPackage) (Package, error) {
 	if p.PublishConfigStripped == nil {
 		return Package{}, refuse("%s is missing", at("publishConfigStripped"))
 	}
-	if len(p.File) > maxFileNameBytes || !packageFile.MatchString(p.File) {
+	if !ValidPackageFile(p.File) {
 		return Package{}, refuse("%s is not a plain file name ending in .tgz: %q", at("file"), p.File)
 	}
 	if !npm.ValidName(p.Name) {

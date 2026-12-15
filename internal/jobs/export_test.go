@@ -1967,6 +1967,48 @@ func TestExportFileNamesRefuseANameTakenTwice(t *testing.T) {
 	}
 }
 
+// npm accepts a name or scope starting with - or ~, and the registry holds
+// the package "-", but the import refuses a file name that starts so. The
+// export refuses it first, naming the package.
+func TestExportFileNamesRefuseAFileTheImportRefuses(t *testing.T) {
+	for _, tc := range []struct{ name, file string }{
+		{"-", "--1.0.0.tgz"},
+		{"~tilde", "~tilde-1.0.0.tgz"},
+		{"@-scope/pkg", "-scope-pkg-1.0.0.tgz"},
+		{"@~scope/pkg", "~scope-pkg-1.0.0.tgz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgs := []npm.LockPackage{{Name: "left-pad", Version: "1.3.0"}, {Name: tc.name, Version: "1.0.0"}}
+			got, err := exportFileNames(pkgs)
+			if err == nil {
+				t.Fatalf("exportFileNames = %v, want an error", got)
+			}
+			for _, want := range []string{tc.name + "@1.0.0", tc.file, "the import refuses"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestExportOfAPackageNamedWithALeadingHyphenFailsUnsigned(t *testing.T) {
+	h := newTestHarness(t)
+	hyphen := makeTarball(t, tarFile{"package/package.json", `{"name":"-","version":"1.0.0"}`})
+	h.extra = map[string][]byte{"/-/-/--1.0.0.tgz": hyphen}
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	writeLockfile(t, filepath.Join(analysisDir, "project", "pnpm-lock.yaml"),
+		npm.LockPackage{Name: "helper", Version: "3.0.0", Integrity: sriOf(h.helper)},
+		npm.LockPackage{Name: "-", Version: "1.0.0", Integrity: sriOf(hyphen)})
+
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := h.newExport(t, analysisDir, exportDir, true).Run(context.Background(), noopEmit); err == nil {
+		t.Fatal("Run = <nil>, want the export refused")
+	}
+	assertExportFailedStatus(t, exportDir, "strip", "-@1.0.0 would ship as --1.0.0.tgz")
+}
+
 // exportWithDatabaseDate runs an export whose analysis records status as its
 // status.json, and returns the manifest it signed.
 func exportWithDatabaseDate(t *testing.T, status string) []byte {
