@@ -20,10 +20,12 @@ import (
 // behind a response that looks like it worked. The shell, at "/" as on a
 // deep link, is read directly instead of going through http.FileServer,
 // which special-cases that name and would 301-redirect the deep link away
-// to "/", and could not add the page's style nonce.
+// to "/", and could not add the page's style nonce. Every answer carries
+// screensPolicy, the shell's with its nonce added.
 func SPA(fsys fs.FS) http.Handler {
 	files := http.FileServer(http.FS(fsys))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", screensPolicy)
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if name == "" || name == "." || name == "index.html" {
 			serveIndex(w, r, fsys)

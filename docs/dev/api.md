@@ -4,7 +4,7 @@ This page lists every route of the HTTP API, what it is for, and how it fails, t
 
 Every route lives under `/api`, except `/healthz` and `/livez`. Request and response bodies are JSON unless stated.
 
-Every answer of the server, its screens, files and health routes included, carries `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, the import service's policy, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The page, at `/` and at every address of the interface, adds `'nonce-<n>'` to `style-src`: 16 random bytes in base64, drawn for each answer and named in the page's `csp-nonce` meta. The page is sent with `Cache-Control: no-store`. The logo route sends its own policy ([Instance](#instance)).
+Every answer of the server carries `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. API and health answers, errors included, carry `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. The interface's files carry `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, the import service's policy. The page, at `/` and at every address of the interface, adds `'nonce-<n>'` to `style-src`: 16 random bytes in base64, drawn for each answer and named in the page's `csp-nonce` meta. The page is sent with `Cache-Control: no-store`. The logo route sends its own policy ([Instance](#instance)).
 
 ## Errors
 
