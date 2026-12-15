@@ -47,6 +47,9 @@ const (
 // errLinked refuses a link where a kept set's path needs a directory.
 var errLinked = errors.New("a link stands where a directory belongs")
 
+// errFileLinked refuses a link at a kept set's record or package list.
+var errFileLinked = errors.New("a link stands where a file belongs")
+
 // errNotRegular refuses an entry other than a regular file at a kept
 // set's file.
 var errNotRegular = errors.New("not a regular file")
@@ -148,7 +151,7 @@ func openIn(dir *os.Root, name string) (*os.File, error) {
 		case os.SameFile(opened, found):
 			return f, nil
 		case found.Mode()&fs.ModeSymlink != 0:
-			err = fmt.Errorf("%s: %w", name, errLinked)
+			err = fmt.Errorf("%s: %w", name, errFileLinked)
 		case !found.Mode().IsRegular():
 			err = fmt.Errorf("%s: %w", name, errNotRegular)
 		}

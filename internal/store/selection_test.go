@@ -304,10 +304,10 @@ func TestSelectionRefusesALinkAtTheRecordOrTheSet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Selection("proj-1", aid, key); !errors.Is(err, errLinked) {
+	if _, err := s.Selection("proj-1", aid, key); !errors.Is(err, errFileLinked) {
 		t.Errorf("Selection through a link at selection.json: err = %v, want the link refused", err)
 	}
-	if f, err := s.SelectionSet("proj-1", aid, key); !errors.Is(err, errLinked) {
+	if f, err := s.SelectionSet("proj-1", aid, key); !errors.Is(err, errFileLinked) {
 		if f != nil {
 			_ = f.Close()
 		}
