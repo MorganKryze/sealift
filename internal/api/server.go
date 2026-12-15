@@ -15,6 +15,11 @@ import (
 // framing, as the import service's ScreensPolicy does.
 const screensPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
+// apiPolicy lets an answer outside the interface's files load nothing and
+// forbids framing: advisory text from a database reaches the API, and an
+// answer opened as a page must have nothing to run.
+const apiPolicy = "default-src 'none'; frame-ancestors 'none'"
+
 // NewHandlers builds the Handlers every operation of the contract runs
 // against, under the default policy.
 func NewHandlers(st *store.Store, svc *jobs.Service, tm *tools.Manager) *Handlers {
@@ -126,12 +131,13 @@ func noStore(next http.Handler) http.Handler {
 }
 
 // secure sets the headers every answer carries, screens, files, API and
-// health routes alike. A handler that sets its own policy, as the logo's
-// and the shell's do, replaces this one on its answer.
+// health routes alike, with apiPolicy. A handler that sets its own policy,
+// as the interface's files, the shell and the logo do, replaces it on its
+// answer.
 func secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", screensPolicy)
+		h.Set("Content-Security-Policy", apiPolicy)
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)

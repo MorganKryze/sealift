@@ -278,18 +278,20 @@ func TestEveryAnswerCarriesThePolicyAndFramingHeaders(t *testing.T) {
 		status             int
 		shell              bool
 		contentType        string
+		policy             string
 	}{
-		{"the shell", http.MethodGet, "/", http.StatusOK, true, ""},
-		{"a deep link", http.MethodGet, "/projects/abc/analyses/1", http.StatusOK, true, ""},
-		{"an asset", http.MethodGet, "/assets/app.js", http.StatusOK, false, ""},
-		{"a missing asset", http.MethodGet, "/assets/missing.js", http.StatusNotFound, false, ""},
-		{"an API read", http.MethodGet, "/api/projects", http.StatusOK, false, ""},
-		{"an unknown API path", http.MethodGet, "/api/does-not-exist", http.StatusNotFound, false, ""},
-		{"a wrong method", http.MethodDelete, "/api/instance", http.StatusMethodNotAllowed, false, ""},
-		{"a removed route", http.MethodGet, "/api/tools", http.StatusGone, false, ""},
-		{"the readiness check", http.MethodGet, "/healthz", http.StatusOK, false, ""},
-		{"the liveness check", http.MethodGet, "/livez", http.StatusOK, false, ""},
-		{"a body that is not JSON", http.MethodPost, "/api/projects", http.StatusUnsupportedMediaType, false, "text/plain"},
+		{"the shell", http.MethodGet, "/", http.StatusOK, true, "", screensPolicy},
+		{"a deep link", http.MethodGet, "/projects/abc/analyses/1", http.StatusOK, true, "", screensPolicy},
+		{"an asset", http.MethodGet, "/assets/app.js", http.StatusOK, false, "", screensPolicy},
+		{"a missing asset", http.MethodGet, "/assets/missing.js", http.StatusNotFound, false, "", screensPolicy},
+		{"an API read", http.MethodGet, "/api/projects", http.StatusOK, false, "", apiPolicy},
+		{"an API error", http.MethodGet, "/api/projects/missing", http.StatusNotFound, false, "", apiPolicy},
+		{"an unknown API path", http.MethodGet, "/api/does-not-exist", http.StatusNotFound, false, "", apiPolicy},
+		{"a wrong method", http.MethodDelete, "/api/instance", http.StatusMethodNotAllowed, false, "", apiPolicy},
+		{"a removed route", http.MethodGet, "/api/tools", http.StatusGone, false, "", apiPolicy},
+		{"the readiness check", http.MethodGet, "/healthz", http.StatusOK, false, "", apiPolicy},
+		{"the liveness check", http.MethodGet, "/livez", http.StatusOK, false, "", apiPolicy},
+		{"a body that is not JSON", http.MethodPost, "/api/projects", http.StatusUnsupportedMediaType, false, "text/plain", apiPolicy},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -306,8 +308,8 @@ func TestEveryAnswerCarriesThePolicyAndFramingHeaders(t *testing.T) {
 			if c.shell != styleNonce.MatchString(got) {
 				t.Errorf("%s %s: policy %q, want a style nonce only on the shell", c.method, c.path, got)
 			}
-			if plain := styleNonce.ReplaceAllString(got, ""); plain != screensPolicy {
-				t.Errorf("%s %s: policy %q, want %q", c.method, c.path, got, screensPolicy)
+			if plain := styleNonce.ReplaceAllString(got, ""); plain != c.policy {
+				t.Errorf("%s %s: policy %q, want %q", c.method, c.path, got, c.policy)
 			}
 			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 				t.Errorf("%s %s: X-Frame-Options = %q, want DENY", c.method, c.path, got)
@@ -334,6 +336,12 @@ func TestTheLogoKeepsItsOwnPolicy(t *testing.T) {
 	}
 	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
 		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+}
+
+func TestTheAPIPolicyLoadsNothingAndForbidsFraming(t *testing.T) {
+	if want := "default-src 'none'; frame-ancestors 'none'"; apiPolicy != want {
+		t.Errorf("apiPolicy = %q, want %q", apiPolicy, want)
 	}
 }
 
