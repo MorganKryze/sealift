@@ -228,7 +228,9 @@ paths:
         is queued or running, the change is refused with 409 and a problem
         naming the job. When `current` no longer names the stored Python,
         the change is refused with 409, so a page read before another change
-        never lowers a newer Python.
+        never lowers a newer Python. A request whose `python` already names
+        the stored Python changes nothing and answers 200, so a client can
+        send the same change again.
       requestBody:
         required: true
         content:

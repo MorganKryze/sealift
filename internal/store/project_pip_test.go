@@ -318,6 +318,25 @@ func TestSetPipPythonRefusesAnNpmProject(t *testing.T) {
 	}
 }
 
+func TestSetPipPythonAcceptsTheSameChangeTwice(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []string{"first", "replayed"} {
+		if err := s.SetPipPython(p.ID, "3.11.2", "3.11.5"); err != nil {
+			t.Fatalf("SetPipPython, %s request: %v", attempt, err)
+		}
+	}
+	got, _ := s.Project(p.ID)
+	want := DefaultPipTarget
+	want.Python = "3.11.5"
+	if got.PipTarget != want {
+		t.Fatalf("PipTarget after a replay = %+v, want %+v", got.PipTarget, want)
+	}
+}
+
 func TestSetPipPythonRefusesAStaleCurrentPython(t *testing.T) {
 	s := openTestStore(t)
 	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)

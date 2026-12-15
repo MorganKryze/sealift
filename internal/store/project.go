@@ -359,8 +359,9 @@ func (s *Store) SetProjectTarget(id string, t Target) error {
 
 // SetPipPython changes the Python of a pip project's target, checked as
 // the creation's target is, from the Python current the caller read. It
-// answers ErrPythonChanged when the target runs another Python now. The
-// platform and uv's version stay.
+// answers ErrPythonChanged when the target runs another Python now, unless
+// that Python is the one asked for: a replay changes nothing and succeeds.
+// The platform and uv's version stay.
 func (s *Store) SetPipPython(id, current, python string) error {
 	if err := validID(id); err != nil {
 		return err
@@ -375,6 +376,11 @@ func (s *Store) SetPipPython(id, current, python string) error {
 	}
 	if record.Ecosystem != Pip {
 		return fmt.Errorf("%w: an npm project has no Python to change", ErrInvalidTarget)
+	}
+	// A client whose answer was lost, or whose follow-up request failed,
+	// sends the same change again from the Python it read before.
+	if record.PipTarget.Python == python {
+		return nil
 	}
 	if record.PipTarget.Python != current {
 		return fmt.Errorf("%w: the target runs Python %s now", ErrPythonChanged, record.PipTarget.Python)

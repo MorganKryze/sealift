@@ -145,3 +145,23 @@ func TestSetPipPythonAnswers409WhenTheCurrentPythonMoved(t *testing.T) {
 		t.Fatalf("Python after a stale PUT = %q, want 3.12.0 kept", stored.PipTarget.Python)
 	}
 }
+
+func TestSetPipPythonAnswers200ToTheSamePutTwice(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("idna==3.7\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []string{"first", "replayed"} {
+		code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5","current":"3.11.2"}`)
+		if code != http.StatusOK {
+			t.Fatalf("%s PUT = %d %s, want 200", attempt, code, body)
+		}
+	}
+	stored, _ := h.Store.Project(p.ID)
+	want := store.DefaultPipTarget
+	want.Python = "3.11.5"
+	if stored.PipTarget != want {
+		t.Fatalf("stored target after a replayed PUT = %+v, want %+v", stored.PipTarget, want)
+	}
+}
