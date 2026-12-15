@@ -6,6 +6,10 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Decide** offers **Use Python X and analyse again** when only a fix's Requires-Python holds it back. It moves a pip project's target to that Python through the new `PUT /projects/{id}/pip-target` route and analyses again. [Python projects](docs/python.md#wheels) describes the option.
+
 ### Fixed
 
 - A pip release whose wheel fits the platform but whose Requires-Python refuses the target's Python names the Python it needs, such as Needs Python >=3.11.5, the target runs 3.11.2, in Review, **Decide**, a failed analysis and Check. It used to read wheels for other platforms only. [Python projects](docs/python.md#wheels) describes the case.
