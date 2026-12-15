@@ -105,6 +105,9 @@ func TestValidPackageFileAgreesWithParseManifest(t *testing.T) {
 			t.Errorf("ValidPackageFile(%.20q) = %v, but ParseManifest gave %v", file, got, err)
 		}
 	}
+	if exact := strings.Repeat("x", 251) + ".tgz"; !ValidPackageFile(exact) || ValidPackageFile("x"+exact) {
+		t.Error("ValidPackageFile refuses a 255-byte file or accepts a 256-byte one")
+	}
 	if ValidPackageFile("--1.0.0.tgz") || !ValidPackageFile("a~b-1.0.0.tgz") {
 		t.Error("ValidPackageFile accepts --1.0.0.tgz or refuses a~b-1.0.0.tgz")
 	}
