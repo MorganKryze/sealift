@@ -127,6 +127,27 @@ func TestParseFilesCleansProblemText(t *testing.T) {
 	}
 }
 
+func TestParseFilesBoundsARequirementName(t *testing.T) {
+	at := strings.Repeat("n", 128)
+	set, probs := ParseFiles(one("x==1.0\n" + at + "==1.0\n"))
+	if len(probs) != 0 || len(set.Requirements) != 2 {
+		t.Fatalf("a 128-byte name: requirements %+v, problems %+v", set.Requirements, probs)
+	}
+
+	over := strings.Repeat("o", 129)
+	_, probs = ParseFiles(one("x==1.0\n" + over + "==1.0\n"))
+	if len(probs) != 1 {
+		t.Fatalf("a 129-byte name: problems %+v, want one", probs)
+	}
+	p := probs[0]
+	if p.File != "r.txt" || p.Line != 2 || p.Reason != "name is longer than 128 bytes" {
+		t.Errorf("problem = %+v, want r.txt line 2, name is longer than 128 bytes", p)
+	}
+	if strings.Contains(p.Text+p.Reason, over) {
+		t.Errorf("problem %+v repeats the whole name", p)
+	}
+}
+
 func TestParseFilesRefusesConflictingPins(t *testing.T) {
 	files := []File{
 		{Name: "a.txt", Data: []byte("x==1\nMypy_Extensions==1.0.0\n")},

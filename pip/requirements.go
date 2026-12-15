@@ -20,8 +20,13 @@ const (
 
 	maxIncludeDepth = 8
 	maxMarkerBytes  = 512
+	maxNameBytes    = 128
 	maxTextRunes    = 200
 )
+
+// nameTooLong is the refusal of a name over maxNameBytes. Its problem
+// quotes no text: the line would repeat the name.
+var nameTooLong = fmt.Sprintf("name is longer than %d bytes", maxNameBytes)
 
 var (
 	commentRE     = regexp.MustCompile(`(^|\s)#.*$`)
@@ -393,6 +398,10 @@ func parseFile(f File, names map[string]bool, probs *problems) *parsedFile {
 			continue
 		}
 		pin, reason := parseRequirement(line)
+		if reason == nameTooLong {
+			probs.add(f.Name, start, "", reason)
+			continue
+		}
 		if reason != "" {
 			probs.add(f.Name, start, line, reason)
 			continue
@@ -560,6 +569,9 @@ func parseRequirement(line string) (Pin, string) {
 	pin.Name = leadingNameRE.FindString(spec)
 	if pin.Name == "" {
 		return Pin{}, "not a requirement: write name==version"
+	}
+	if len(pin.Name) > maxNameBytes {
+		return Pin{}, nameTooLong
 	}
 	pin.Key = Normalize(pin.Name)
 	rest := strings.TrimSpace(spec[len(pin.Name):])
