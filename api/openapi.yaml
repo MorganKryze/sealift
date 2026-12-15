@@ -226,7 +226,9 @@ paths:
         creation's `pipTarget.python` is. The platform and uv's version stay
         as they are. An npm project answers 400. While a job of the project
         is queued or running, the change is refused with 409 and a problem
-        naming the job.
+        naming the job. When `current` no longer names the stored Python,
+        the change is refused with 409, so a page read before another change
+        never lowers a newer Python.
       requestBody:
         required: true
         content:
@@ -1344,8 +1346,14 @@ components:
           type: string
           description: Python 3.<minor>.<patch>
           example: 3.11.5
+        current:
+          type: string
+          maxLength: 16
+          description: The Python the client read on the target before this change
+          example: 3.11.2
       required:
         - python
+        - current
     PipTarget:
       type: object
       description: The system a pip resolution is prepared for

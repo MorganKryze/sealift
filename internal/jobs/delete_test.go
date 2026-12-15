@@ -334,7 +334,7 @@ func TestSetPipPythonRefusesWhileAJobIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueueAnalysis: %v", err)
 	}
-	err = svc.SetPipPython(project.ID, "3.11.5")
+	err = svc.SetPipPython(project.ID, "3.11.2", "3.11.5")
 	if !errors.Is(err, store.ErrBusy) {
 		t.Fatalf("SetPipPython with a queued analysis = %v, want ErrBusy", err)
 	}

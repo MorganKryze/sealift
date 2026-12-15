@@ -116,7 +116,7 @@ export interface paths {
         get?: never;
         /**
          * Change the Python of a pip project's target
-         * @description Sets the Python version of a pip project's target, checked as the creation's `pipTarget.python` is. The platform and uv's version stay as they are. An npm project answers 400. While a job of the project is queued or running, the change is refused with 409 and a problem naming the job.
+         * @description Sets the Python version of a pip project's target, checked as the creation's `pipTarget.python` is. The platform and uv's version stay as they are. An npm project answers 400. While a job of the project is queued or running, the change is refused with 409 and a problem naming the job. When `current` no longer names the stored Python, the change is refused with 409, so a page read before another change never lowers a newer Python.
          */
         put: operations["setPipPython"];
         post?: never;
@@ -795,6 +795,11 @@ export interface components {
              * @example 3.11.5
              */
             python: string;
+            /**
+             * @description The Python the client read on the target before this change
+             * @example 3.11.2
+             */
+            current: string;
         };
         /** @description The system a pip resolution is prepared for */
         PipTarget: {

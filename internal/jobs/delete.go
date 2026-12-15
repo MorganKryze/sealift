@@ -59,13 +59,13 @@ func (s *Service) DeleteProject(projectID string) error {
 // SetPipPython changes the Python of a pip project's target. It answers
 // store.ErrBusy, naming the job, while one of the project's jobs is queued
 // or running, since that job reads the target it started with.
-func (s *Service) SetPipPython(projectID, python string) error {
+func (s *Service) SetPipPython(projectID, current, python string) error {
 	unlock := s.lockProject(projectID)
 	defer unlock()
 	if job := s.liveJob(projectID); job != "" {
 		return fmt.Errorf("%w: %s is queued or running", store.ErrBusy, job)
 	}
-	return s.store.SetPipPython(projectID, python)
+	return s.store.SetPipPython(projectID, current, python)
 }
 
 // liveJob names a queued or running job of projectID, or returns "" when

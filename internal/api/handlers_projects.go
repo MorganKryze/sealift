@@ -363,12 +363,13 @@ func (h *Handlers) SetProjectTarget(_ context.Context, req SetProjectTargetReque
 }
 
 // SetPipPython changes the Python of a pip project's target, refusing
-// with 409 while one of its jobs is queued or running.
+// with 409 while one of its jobs is queued or running or when the target
+// no longer runs the Python the client read.
 func (h *Handlers) SetPipPython(_ context.Context, req SetPipPythonRequestObject) (SetPipPythonResponseObject, error) {
-	if req.Body == nil {
-		return SetPipPythondefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "set python", errors.New("a body naming the python is required"))), nil
+	if req.Body == nil || req.Body.Current == "" {
+		return SetPipPythondefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "set python", errors.New("a body naming the python and the current one is required"))), nil
 	}
-	if err := h.Service.SetPipPython(req.ProjectId, req.Body.Python); err != nil {
+	if err := h.Service.SetPipPython(req.ProjectId, req.Body.Current, req.Body.Python); err != nil {
 		return SetPipPythondefaultApplicationProblemPlusJSONResponse(autoProblem("set python", err)), nil
 	}
 	project, err := h.Store.Project(req.ProjectId)

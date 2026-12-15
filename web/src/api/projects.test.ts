@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { getSelection, queueAnalysis, resolveSelection } from "./projects"
+import { getSelection, queueAnalysis, resolveSelection, setPipPython } from "./projects"
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -45,5 +45,14 @@ describe("a chosen set", () => {
     expect(await getSelection("p1", "a1", "ab12")).toEqual(kept)
     expect(fetch.mock.calls[1][0]).toContain("/projects/p1/analyses/a1/selections/ab12")
     expect(fetch.mock.calls[1][1]?.method ?? "GET").toBe("GET")
+  })
+})
+
+describe("setPipPython", () => {
+  it("sends the Python the page read beside the new one", async () => {
+    const call = sent()
+    await setPipPython("p1", "3.11.2", "3.11.5")
+    expect(call()[0]).toBe("/api/projects/p1/pip-target")
+    expect(JSON.parse(String(call()[1]?.body))).toEqual({ python: "3.11.5", current: "3.11.2" })
   })
 })

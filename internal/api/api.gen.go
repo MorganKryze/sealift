@@ -1351,6 +1351,9 @@ type PipProposal struct {
 
 // PipPythonRequest The Python version a pip project's target moves to
 type PipPythonRequest struct {
+	// Current The Python the client read on the target before this change
+	Current string `json:"current"`
+
 	// Python Python 3.<minor>.<patch>
 	Python string `json:"python"`
 }

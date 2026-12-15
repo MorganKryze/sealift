@@ -339,7 +339,8 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   // The target moves to the Python a fix needs, then a retry of this analysis reads it, keeping what it left out; the crossing opens on it.
   const raise = useMutation({
     mutationFn: async (python: string) => {
-      await setPipPython(project.id, python)
+      // The Python this Review shows: the server answers 409 when another change moved it since.
+      await setPipPython(project.id, result?.target.python ?? "", python)
       return queueAnalysis(project.id, analysis.id)
     },
     onSuccess: async (created) => {

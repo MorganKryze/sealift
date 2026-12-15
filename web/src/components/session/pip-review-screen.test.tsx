@@ -806,14 +806,14 @@ describe("a review on the proposed versions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
     await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261211T100000Z" } }))
-    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.5")
+    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.2", "3.11.5")
     // Retrying the shown analysis keeps the dependencies it left out.
     expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID)
     expect(vi.mocked(setPipPython).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(queueAnalysis).mock.invocationCallOrder[0])
   })
 
   it("shows the route's refusal in Decide and analyses nothing", async () => {
-    const detail = "a job is still writing to this project: analysis 20261211T090000Z is queued or running"
+    const detail = "the target's Python changed since it was read: the target runs Python 3.12.0 now"
     vi.mocked(setPipPython).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "set python", status: 409, detail }))
     renderReview(needingPython())
     fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))

@@ -39,7 +39,7 @@ func TestSetPipPythonStoresOnlyThePython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5"}`)
+	code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5","current":"3.11.2"}`)
 	if code != http.StatusOK {
 		t.Fatalf("PUT = %d %s, want 200", code, body)
 	}
@@ -72,9 +72,10 @@ func TestSetPipPythonRefusesBadRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct{ name, id, body string }{
-		{"npm project", npm.ID, `{"python":"3.11.5"}`},
-		{"version without patch", pip.ID, `{"python":"3.11"}`},
-		{"python 2", pip.ID, `{"python":"2.7.18"}`},
+		{"npm project", npm.ID, `{"python":"3.11.5","current":"3.11.2"}`},
+		{"version without patch", pip.ID, `{"python":"3.11","current":"3.11.2"}`},
+		{"no current python", pip.ID, `{"python":"3.11.5"}`},
+		{"python 2", pip.ID, `{"python":"2.7.18","current":"3.11.2"}`},
 	}
 	for _, c := range cases {
 		if code, body := putPipPython(t, srv.URL, c.id, c.body); code != http.StatusBadRequest {
@@ -114,7 +115,7 @@ func TestSetPipPythonAnswers409WhileAJobIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueueAnalysis: %v", err)
 	}
-	code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5"}`)
+	code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5","current":"3.11.2"}`)
 	if code != http.StatusConflict || !strings.Contains(body, info.ID) {
 		t.Fatalf("PUT with a queued analysis = %d %s, want 409 naming %s", code, body, info.ID)
 	}
@@ -124,4 +125,23 @@ func TestSetPipPythonAnswers409WhileAJobIsQueued(t *testing.T) {
 	}
 	close(hold.release)
 	waitForTerminalState(t, h, p.ID, "analysis", info.ID)
+}
+
+func TestSetPipPythonAnswers409WhenTheCurrentPythonMoved(t *testing.T) {
+	srv, h := newTestServer(t)
+	p, err := h.Store.CreatePipProject("tools", []store.RequirementsFile{{Name: "requirements.txt", Data: []byte("idna==3.7\n")}}, store.DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.12.0","current":"3.11.2"}`); code != http.StatusOK {
+		t.Fatalf("first PUT = %d %s, want 200", code, body)
+	}
+	code, body := putPipPython(t, srv.URL, p.ID, `{"python":"3.11.5","current":"3.11.2"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "3.12.0") {
+		t.Fatalf("stale PUT = %d %s, want 409 naming 3.12.0", code, body)
+	}
+	stored, _ := h.Store.Project(p.ID)
+	if stored.PipTarget.Python != "3.12.0" {
+		t.Fatalf("Python after a stale PUT = %q, want 3.12.0 kept", stored.PipTarget.Python)
+	}
 }

@@ -22,6 +22,10 @@ var ErrNotFound = errors.New("not found")
 // ErrBusy means a queued or running job still writes under the project.
 var ErrBusy = errors.New("a job is still writing to this project")
 
+// ErrPythonChanged means a pip project's target no longer runs the Python
+// the caller read, so a change made from that reading could lower a newer one.
+var ErrPythonChanged = errors.New("the target's Python changed since it was read")
+
 // Project is one project directory: an uploaded package.json or a set of
 // requirements files, its target platform, and the analyses and exports run
 // against it. Target is the npm target and PipTarget the pip one; the other
@@ -354,8 +358,10 @@ func (s *Store) SetProjectTarget(id string, t Target) error {
 }
 
 // SetPipPython changes the Python of a pip project's target, checked as
-// the creation's target is. The platform and uv's version stay.
-func (s *Store) SetPipPython(id, python string) error {
+// the creation's target is, from the Python current the caller read. It
+// answers ErrPythonChanged when the target runs another Python now. The
+// platform and uv's version stay.
+func (s *Store) SetPipPython(id, current, python string) error {
 	if err := validID(id); err != nil {
 		return err
 	}
@@ -369,6 +375,9 @@ func (s *Store) SetPipPython(id, python string) error {
 	}
 	if record.Ecosystem != Pip {
 		return fmt.Errorf("%w: an npm project has no Python to change", ErrInvalidTarget)
+	}
+	if record.PipTarget.Python != current {
+		return fmt.Errorf("%w: the target runs Python %s now", ErrPythonChanged, record.PipTarget.Python)
 	}
 	target := record.PipTarget
 	target.Python = python
