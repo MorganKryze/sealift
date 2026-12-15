@@ -114,6 +114,10 @@ func readIn(dir *os.Root, name string) ([]byte, error) {
 // rename only when a writer replaces the file in a loop.
 const openTries = 3
 
+// afterOpenIn is a test's hook between openIn's open of name and its look
+// at the entry there.
+var afterOpenIn func(name string)
+
 // openIn opens name in dir for reading, refusing a link. The root follows
 // a link that stays in dir, so the file opened is compared with the entry
 // at name: a link there is refused, and a regular file in its place is a
@@ -125,6 +129,9 @@ func openIn(dir *os.Root, name string) (*os.File, error) {
 		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return nil, err
+		}
+		if afterOpenIn != nil {
+			afterOpenIn(name)
 		}
 		opened, err := f.Stat()
 		var found fs.FileInfo

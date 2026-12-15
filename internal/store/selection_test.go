@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -372,5 +373,69 @@ func TestSelectionReadsAWholeRecordWhileItsResolveRewritesIt(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Errorf("a read during the resolve's writes: %v", err)
+	}
+}
+
+// replaceRecord renames a new record of state onto the kept set's
+// selection.json, as a writer does.
+func replaceRecord(t *testing.T, dir string, key string, state SelectionState) {
+	t.Helper()
+	data := []byte(`{"key":"` + key + `","state":"` + string(state) + `"}`)
+	tmp := filepath.Join(dir, "next.json")
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "selection.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keptRecord writes a running record for one set and returns its
+// directory.
+func keptRecord(t *testing.T, s *Store, aid, key string) string {
+	t.Helper()
+	committedAnalysis(t, s, aid)
+	if err := s.WriteSelection("proj-1", aid, SelectionInfo{Key: key, State: SelectionRunning}); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(s.Root(), "projects", "proj-1", "selections", aid, key)
+}
+
+func TestSelectionReadsTheNewRecordWhenARenameLandsDuringItsOpen(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	key := selectionKey('e')
+	dir := keptRecord(t, s, aid, key)
+	afterOpenIn = func(string) {
+		afterOpenIn = nil
+		replaceRecord(t, dir, key, SelectionResolved)
+	}
+	t.Cleanup(func() { afterOpenIn = nil })
+	info, err := s.Selection("proj-1", aid, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State != SelectionResolved {
+		t.Errorf("state = %q, want the record renamed in during the open, %q", info.State, SelectionResolved)
+	}
+}
+
+func TestSelectionFailsWithoutNotFoundWhenEveryOpenMeetsARename(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	key := selectionKey('f')
+	dir := keptRecord(t, s, aid, key)
+	calls := 0
+	afterOpenIn = func(string) {
+		calls++
+		replaceRecord(t, dir, key, SelectionResolved)
+	}
+	t.Cleanup(func() { afterOpenIn = nil })
+	_, err := s.Selection("proj-1", aid, key)
+	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want a plain error: the set exists", err)
+	}
+	if calls != openTries {
+		t.Errorf("opens = %d, want %d", calls, openTries)
 	}
 }
