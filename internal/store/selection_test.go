@@ -439,3 +439,29 @@ func TestSelectionFailsWithoutNotFoundWhenEveryOpenMeetsARename(t *testing.T) {
 		t.Errorf("opens = %d, want %d", calls, openTries)
 	}
 }
+
+func TestSelectionRefusesADirectoryThatTookTheRecordsNameDuringItsOpen(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	key := selectionKey('g')
+	dir := keptRecord(t, s, aid, key)
+	calls := 0
+	afterOpenIn = func(string) {
+		calls++
+		path := filepath.Join(dir, "selection.json")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterOpenIn = nil })
+	_, err := s.Selection("proj-1", aid, key)
+	if !errors.Is(err, errNotRegular) {
+		t.Errorf("err = %v, want the directory refused", err)
+	}
+	if calls != 1 {
+		t.Errorf("opens = %d, want 1: a directory is refused, not opened again", calls)
+	}
+}

@@ -47,6 +47,10 @@ const (
 // errLinked refuses a link where a kept set's path needs a directory.
 var errLinked = errors.New("a link stands where a directory belongs")
 
+// errNotRegular refuses an entry other than a regular file at a kept
+// set's file.
+var errNotRegular = errors.New("not a regular file")
+
 // openDir opens name, one directory in parent, as a root of its own, and
 // makes it first when create is set. The tools account can write every
 // directory under projects/, and a link followed there would carry a read,
@@ -120,10 +124,11 @@ var afterOpenIn func(name string)
 
 // openIn opens name in dir for reading, refusing a link. The root follows
 // a link that stays in dir, so the file opened is compared with the entry
-// at name: a link there is refused, and a regular file in its place is a
-// writer's rename between the two looks, so the open runs again and reads
-// the new version whole. O_NONBLOCK keeps a FIFO from holding the open
-// until the caller's type check refuses it.
+// at name: a link there is refused, as is anything else but a regular
+// file. A regular file other than the one opened is a writer's rename
+// between the two looks, so the open runs again and reads the new version
+// whole. O_NONBLOCK keeps a FIFO from holding the open until a type check
+// refuses it.
 func openIn(dir *os.Root, name string) (*os.File, error) {
 	for range openTries {
 		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -144,6 +149,8 @@ func openIn(dir *os.Root, name string) (*os.File, error) {
 			return f, nil
 		case found.Mode()&fs.ModeSymlink != 0:
 			err = fmt.Errorf("%s: %w", name, errLinked)
+		case !found.Mode().IsRegular():
+			err = fmt.Errorf("%s: %w", name, errNotRegular)
 		}
 		_ = f.Close()
 		if err != nil {
