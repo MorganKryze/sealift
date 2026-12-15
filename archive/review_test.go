@@ -453,8 +453,8 @@ func TestAYankedListPastTheBoundKeepsTheReviewOut(t *testing.T) {
 	}
 	start := time.Now()
 	m, err := ParsePipManifest(data)
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("reading 100,001 yanked releases took %v, want under 10s", took)
+	if took := time.Since(start); took > readBound {
+		t.Errorf("reading 100,001 yanked releases took %v, want under %v", took, readBound)
 	}
 	if err != nil {
 		t.Fatalf("ParsePipManifest refused the manifest: %v", err)
@@ -740,8 +740,8 @@ func TestAPeerListPastTheBoundKeepsTheReviewOut(t *testing.T) {
 	}
 	start := time.Now()
 	m, err := ParseManifest(data)
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("reading 100,001 peer conflicts took %v, want under 10s", took)
+	if took := time.Since(start); took > readBound {
+		t.Errorf("reading 100,001 peer conflicts took %v, want under %v", took, readBound)
 	}
 	if err != nil {
 		t.Fatalf("ParseManifest refused the manifest: %v", err)
@@ -895,6 +895,11 @@ func TestKeepsOutAHiddenPackageWhoseViaNamesNoAddedPackage(t *testing.T) {
 	}
 }
 
+// readBound guards the 100,001-entry reads against a reader that grows
+// faster than its input. The race detector on a shared runner took 10.4 s
+// on a linear reader, so 60 s leaves room while a quadratic one still fails.
+const readBound = 60 * time.Second
+
 // The bound holds within the manifest's own cap, and the reader stops on it
 // before it reads a single entry: each entry here breaks a rule, so a
 // reader that checked entries first would name that entry instead.
@@ -912,13 +917,10 @@ func TestHoldsAtMost100000EntriesInEachList(t *testing.T) {
 			if len(data) > MaxManifestSize {
 				t.Fatalf("the manifest holds %d bytes, past the cap of %d", len(data), MaxManifestSize)
 			}
-			// The bound guards against a reader that grows faster than the
-			// input. The race detector on a shared runner took 10.2 s here,
-			// so 60 s leaves room for it while a quadratic reader still fails.
 			start := time.Now()
 			m, err := ParseManifest(data)
-			if took := time.Since(start); took > 60*time.Second {
-				t.Errorf("reading 100,001 entries took %v, want under 60s", took)
+			if took := time.Since(start); took > readBound {
+				t.Errorf("reading 100,001 entries took %v, want under %v", took, readBound)
 			}
 			if err != nil {
 				t.Fatalf("ParseManifest refused the manifest: %v", err)
@@ -1113,8 +1115,8 @@ func TestHoldsAtMost100000LeftOutEntries(t *testing.T) {
 	}
 	start := time.Now()
 	m, err := ParseManifest(data)
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("reading 100,001 left-out dependencies took %v, want under 10s", took)
+	if took := time.Since(start); took > readBound {
+		t.Errorf("reading 100,001 left-out dependencies took %v, want under %v", took, readBound)
 	}
 	if err != nil {
 		t.Fatalf("ParseManifest refused the manifest: %v", err)
@@ -1383,8 +1385,8 @@ func TestHoldsAtMost100000SignalledEntriesAndPins(t *testing.T) {
 			}
 			start := time.Now()
 			m, err := ParseManifest(data)
-			if took := time.Since(start); took > 10*time.Second {
-				t.Errorf("reading 100,001 entries took %v, want under 10s", took)
+			if took := time.Since(start); took > readBound {
+				t.Errorf("reading 100,001 entries took %v, want under %v", took, readBound)
 			}
 			if err != nil {
 				t.Fatalf("ParseManifest refused the manifest: %v", err)
