@@ -13,6 +13,12 @@ The format follows [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - A pip release whose wheel fits the platform but whose Requires-Python refuses the target's Python names the Python it needs, such as Needs Python >=3.11.5, the target runs 3.11.2, in Review, **Decide**, a failed analysis and Check. It used to read wheels for other platforms only. [Python projects](docs/python.md#wheels) describes the case.
+- An export refuses an npm package whose file name the import would refuse, such as a name starting with `-` or `~` or a file over 255 bytes, before it downloads anything, and names the package. It used to sign an archive the import refused whole.
+- A pip requirement name may run to 214 bytes, as in a package lookup or an add. Real PyPI names reach 188 bytes. A longer name is refused without the line repeating it.
+
+### Security
+
+- The web interface's development tooling no longer pulls vulnerable versions of minimatch, cross-spawn and zod. None of them ship in the built interface.
 
 ## [0.14.0] - 2026-12-11
 
