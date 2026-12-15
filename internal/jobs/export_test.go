@@ -1968,22 +1968,25 @@ func TestExportFileNamesRefuseANameTakenTwice(t *testing.T) {
 }
 
 // npm accepts a name or scope starting with - or ~, and the registry holds
-// the package "-", but the import refuses a file name that starts so. The
-// export refuses it first, naming the package.
+// the package "-", but the import refuses a file name that starts so, or one
+// over 255 bytes. The export refuses it first, naming the package.
 func TestExportFileNamesRefuseAFileTheImportRefuses(t *testing.T) {
-	for _, tc := range []struct{ name, file string }{
-		{"-", "--1.0.0.tgz"},
-		{"~tilde", "~tilde-1.0.0.tgz"},
-		{"@-scope/pkg", "-scope-pkg-1.0.0.tgz"},
-		{"@~scope/pkg", "~scope-pkg-1.0.0.tgz"},
+	long, prerelease := strings.Repeat("a", 200), "1.0.0-"+strings.Repeat("b", 60)
+	for _, tc := range []struct{ label, name, version, file string }{
+		{"hyphen", "-", "1.0.0", "--1.0.0.tgz"},
+		{"tilde", "~tilde", "1.0.0", "~tilde-1.0.0.tgz"},
+		{"hyphen scope", "@-scope/pkg", "1.0.0", "-scope-pkg-1.0.0.tgz"},
+		{"tilde scope", "@~scope/pkg", "1.0.0", "~scope-pkg-1.0.0.tgz"},
+		// A valid name and version whose file runs to 271 bytes.
+		{"over 255 bytes", long, prerelease, long + "-" + prerelease + ".tgz"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pkgs := []npm.LockPackage{{Name: "left-pad", Version: "1.3.0"}, {Name: tc.name, Version: "1.0.0"}}
+		t.Run(tc.label, func(t *testing.T) {
+			pkgs := []npm.LockPackage{{Name: "left-pad", Version: "1.3.0"}, {Name: tc.name, Version: tc.version}}
 			got, err := exportFileNames(pkgs)
 			if err == nil {
 				t.Fatalf("exportFileNames = %v, want an error", got)
 			}
-			for _, want := range []string{tc.name + "@1.0.0", tc.file, "the import refuses"} {
+			for _, want := range []string{tc.name + "@" + tc.version, tc.file, "the import refuses"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err, want)
 				}
