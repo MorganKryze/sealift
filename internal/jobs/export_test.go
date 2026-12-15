@@ -1740,6 +1740,41 @@ func TestExportFailsBeforeAnyDownloadWithAKeyThatDoesNotRead(t *testing.T) {
 	}
 }
 
+// TestExportDownloadRefusesAFileTheImportRefuses proves a package whose
+// file name the import would refuse stops before any request leaves.
+func TestExportDownloadRefusesAFileTheImportRefuses(t *testing.T) {
+	h := newTestHarness(t)
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	exp := h.newExport(t, analysisDir, exportDir, false)
+	var fetched atomic.Int32
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetched.Add(1)
+		_, _ = w.Write([]byte("bytes"))
+	}))
+	t.Cleanup(registry.Close)
+	exp.Registry = &npm.Client{Registry: registry.URL, Attempts: 1, Backoff: func(int) time.Duration { return 0 }}
+	if err := os.MkdirAll(filepath.Join(exportDir, "downloads"), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha1.Sum([]byte("bytes"))
+	integrity := "sha1-" + base64.StdEncoding.EncodeToString(sum[:])
+	long, prerelease := strings.Repeat("a", 200), "1.0.0-"+strings.Repeat("b", 60)
+	for _, p := range []npm.LockPackage{
+		{Name: "-", Version: "1.0.0", Integrity: integrity},
+		{Name: long, Version: prerelease, Integrity: integrity},
+	} {
+		_, _, err := exp.downloadOne(context.Background(), p)
+		if err == nil || !strings.Contains(err.Error(), "the import refuses") {
+			t.Errorf("downloadOne(%.20q) = %v, want a refusal", p.Name, err)
+		}
+	}
+	if n := fetched.Load(); n != 0 {
+		t.Errorf("registry got %d requests, want none", n)
+	}
+}
+
 // TestExportDownloadRefusesAPathInTheVersion proves a lockfile version
 // holding path parts never reaches the file system: a planted file beside
 // the export stays, nothing new appears there, and the error names the
@@ -1965,6 +2000,51 @@ func TestExportFileNamesRefuseANameTakenTwice(t *testing.T) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
 	}
+}
+
+// npm accepts a name or scope starting with - or ~, and the registry holds
+// the package "-", but the import refuses a file name that starts so, or one
+// over 255 bytes. The export refuses it first, naming the package.
+func TestExportFileNamesRefuseAFileTheImportRefuses(t *testing.T) {
+	long, prerelease := strings.Repeat("a", 200), "1.0.0-"+strings.Repeat("b", 60)
+	for _, tc := range []struct{ label, name, version, file string }{
+		{"hyphen", "-", "1.0.0", "--1.0.0.tgz"},
+		{"tilde", "~tilde", "1.0.0", "~tilde-1.0.0.tgz"},
+		{"hyphen scope", "@-scope/pkg", "1.0.0", "-scope-pkg-1.0.0.tgz"},
+		{"tilde scope", "@~scope/pkg", "1.0.0", "~scope-pkg-1.0.0.tgz"},
+		// A valid name and version whose file runs to 271 bytes.
+		{"over 255 bytes", long, prerelease, long + "-" + prerelease + ".tgz"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			pkgs := []npm.LockPackage{{Name: "left-pad", Version: "1.3.0"}, {Name: tc.name, Version: tc.version}}
+			got, err := exportFileNames(pkgs)
+			if err == nil {
+				t.Fatalf("exportFileNames = %v, want an error", got)
+			}
+			for _, want := range []string{tc.name + "@" + tc.version, tc.file, "the import refuses"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestExportOfAPackageNamedWithALeadingHyphenFailsUnsigned(t *testing.T) {
+	h := newTestHarness(t)
+	hyphen := makeTarball(t, tarFile{"package/package.json", `{"name":"-","version":"1.0.0"}`})
+	h.extra = map[string][]byte{"/-/-/--1.0.0.tgz": hyphen}
+	analysisDir := filepath.Join(t.TempDir(), "analyses", "20260910T080000Z")
+	h.buildAnalysis(analysisDir)
+	writeLockfile(t, filepath.Join(analysisDir, "project", "pnpm-lock.yaml"),
+		npm.LockPackage{Name: "helper", Version: "3.0.0", Integrity: sriOf(h.helper)},
+		npm.LockPackage{Name: "-", Version: "1.0.0", Integrity: sriOf(hyphen)})
+
+	exportDir := filepath.Join(t.TempDir(), "exports", "20260917T101502Z.tmp")
+	if err := h.newExport(t, analysisDir, exportDir, true).Run(context.Background(), noopEmit); err == nil {
+		t.Fatal("Run = <nil>, want the export refused")
+	}
+	assertExportFailedStatus(t, exportDir, "download", "-@1.0.0 would ship as --1.0.0.tgz")
 }
 
 // exportWithDatabaseDate runs an export whose analysis records status as its

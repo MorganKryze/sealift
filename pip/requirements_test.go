@@ -127,6 +127,43 @@ func TestParseFilesCleansProblemText(t *testing.T) {
 	}
 }
 
+func TestParseFilesBoundsARequirementName(t *testing.T) {
+	at := strings.Repeat("n", MaxNameBytes)
+	set, probs := ParseFiles(one("x==1.0\n" + at + "==1.0\n"))
+	if MaxNameBytes != 214 || len(probs) != 0 || len(set.Requirements) != 2 {
+		t.Fatalf("a %d-byte name: requirements %+v, problems %+v", MaxNameBytes, set.Requirements, probs)
+	}
+
+	over := strings.Repeat("o", 215)
+	_, probs = ParseFiles(one("x==1.0\n" + over + "==1.0\n"))
+	if len(probs) != 1 {
+		t.Fatalf("a 215-byte name: problems %+v, want one", probs)
+	}
+	p := probs[0]
+	if p.File != "r.txt" || p.Line != 2 || p.Reason != "name is longer than 214 bytes" {
+		t.Errorf("problem = %+v, want r.txt line 2, name is longer than 214 bytes", p)
+	}
+	if strings.Contains(p.Text+p.Reason, over) {
+		t.Errorf("problem %+v repeats the whole name", p)
+	}
+}
+
+// A name over the cap is the line's first fault, so another fault later on
+// the line cannot echo the name through the line's text.
+func TestParseFilesNeverEchoesAnOverLongNameBeforeABadMarker(t *testing.T) {
+	over := strings.Repeat("o", 250)
+	_, probs := ParseFiles(one(over + "==1.0 ; a;b\n"))
+	if len(probs) != 1 {
+		t.Fatalf("problems %+v, want one", probs)
+	}
+	if probs[0].Reason != "name is longer than 214 bytes" {
+		t.Errorf("reason = %q, want the name's length", probs[0].Reason)
+	}
+	if strings.Contains(probs[0].Text+probs[0].Reason, over) {
+		t.Errorf("problem %+v repeats the whole name", probs[0])
+	}
+}
+
 func TestParseFilesRefusesConflictingPins(t *testing.T) {
 	files := []File{
 		{Name: "a.txt", Data: []byte("x==1\nMypy_Extensions==1.0.0\n")},

@@ -91,6 +91,28 @@ func TestParseManifestAcceptsAScopedFileNamedApart(t *testing.T) {
 	}
 }
 
+// ValidPackageFile is the check ParseManifest runs on each file name, so the
+// export can refuse a name before it signs it.
+func TestValidPackageFileAgreesWithParseManifest(t *testing.T) {
+	for _, file := range []string{
+		"a-b-1.0.0.tgz", "a~b-1.0.0.tgz", "_x-1.0.0.tgz", "--1.0.0.tgz", "~x-1.0.0.tgz",
+		"x-1.0.0.tar", strings.Repeat("x", 251) + ".tgz", strings.Repeat("x", 252) + ".tgz",
+	} {
+		doc := manifestDoc()
+		addPackage(doc, "x", "1.0.0", file)
+		_, err := ParseManifest(encode(t, doc))
+		if got := ValidPackageFile(file); got != (err == nil) {
+			t.Errorf("ValidPackageFile(%.20q) = %v, but ParseManifest gave %v", file, got, err)
+		}
+	}
+	if exact := strings.Repeat("x", 251) + ".tgz"; !ValidPackageFile(exact) || ValidPackageFile("x"+exact) {
+		t.Error("ValidPackageFile refuses a 255-byte file or accepts a 256-byte one")
+	}
+	if ValidPackageFile("--1.0.0.tgz") || !ValidPackageFile("a~b-1.0.0.tgz") {
+		t.Error("ValidPackageFile accepts --1.0.0.tgz or refuses a~b-1.0.0.tgz")
+	}
+}
+
 func TestParseManifestAcceptsAnEmptyLibc(t *testing.T) {
 	doc := manifestDoc()
 	doc["target"].(map[string]any)["libc"] = ""

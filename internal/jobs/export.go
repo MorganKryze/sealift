@@ -461,8 +461,14 @@ func (e *Export) downloadAll(ctx context.Context, emit func(Event), pkgs []npm.L
 // its bytes happened to already exist under another name.
 func (e *Export) downloadOne(ctx context.Context, p npm.LockPackage) (pkg downloadedPackage, hit bool, err error) {
 	// The lockfile is untrusted and its name and version end up in a path.
-	if _, err := npm.PackFileName(p.Name, p.Version); err != nil {
+	file, err := npm.PackFileName(p.Name, p.Version)
+	if err != nil {
 		return downloadedPackage{}, false, fmt.Errorf("jobs: %w", err)
+	}
+	// A collision rename keeps the first byte and the length, so this
+	// refuses before any download what the strip step would refuse after.
+	if !archive.ValidPackageFile(file) {
+		return downloadedPackage{}, false, fmt.Errorf("jobs: %s@%s would ship as %s, a file name the import refuses", p.Name, p.Version, file)
 	}
 	if key, ok := sha512CacheKey(p.Integrity); ok {
 		cachePath := filepath.Join(e.Store.Root(), "cache", "tarballs", key+".tgz")
@@ -585,7 +591,9 @@ func (e *Export) stripAll(ctx context.Context, emit func(Event), downloaded []do
 // takes a~b-1.0.0.tgz instead, whatever the order of pkgs. A pair that
 // still shares a name after that, such as a legacy name holding ~ or two
 // names that split name and version at another hyphen, fails the export
-// naming both packages; no archive ships with a wrong file.
+// naming both packages; no archive ships with a wrong file. A file name
+// the import would refuse fails the export the same way, naming its
+// package.
 func exportFileNames(pkgs []npm.LockPackage) ([]string, error) {
 	files := make([]string, len(pkgs))
 	taken := map[string]int{}
@@ -605,6 +613,11 @@ func exportFileNames(pkgs []npm.LockPackage) ([]string, error) {
 	owner := map[string]string{}
 	for i, p := range pkgs {
 		key := p.Name + "@" + p.Version
+		// npm accepts a name or scope starting with - or ~; the import
+		// would refuse the whole archive for its file.
+		if !archive.ValidPackageFile(files[i]) {
+			return nil, fmt.Errorf("jobs: %s would ship as %s, a file name the import refuses", key, files[i])
+		}
 		if other, ok := owner[files[i]]; ok {
 			return nil, fmt.Errorf("jobs: %s and %s both take the file name %s", other, key, files[i])
 		}

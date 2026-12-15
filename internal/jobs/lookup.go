@@ -27,9 +27,9 @@ const lookupTimeout = 45 * time.Second
 
 const (
 	// maxLookupName and maxLookupVersion bound what a lookup reads before
-	// any request: npm's own limit on a name, and a version longer than any
-	// a registry publishes.
-	maxLookupName    = 214
+	// any request: npm's own limit on a name, which the pip parser shares,
+	// and a version longer than any a registry publishes.
+	maxLookupName    = pip.MaxNameBytes
 	maxLookupVersion = 64
 	// maxProjectID bounds a project id: a longer one names no directory
 	// on common file systems. An error cuts it at shownProjectID.
