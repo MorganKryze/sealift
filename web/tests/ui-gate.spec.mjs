@@ -8,7 +8,7 @@
 // random input. Fill the blocks below; `exceptions` take a selector, the check they lift and the reason.
 // With UI_CAPTURES set to a folder, each page is saved there once checked, as
 // <role>-<route slug>-<width>-<theme>.png, for a reader to compare with the drawn screens.
-// Each module of tests/gate/ may export `routes`, `states`, `sessions` and `answers`, appended to UI's
+// Each module of tests/gate/ may export `routes`, `states`, `sessions`, `answers`, `serves` and `flows`, appended to UI's
 // lists below, so the states of one screen live in their own file, and `seed`, which seed.mjs calls with
 // the data directory before the collection server starts.
 
@@ -296,6 +296,12 @@ export const UI = {
       ready: "Popular names",
     },
   ],
+  // Functions the stand-in upstream asks first, each given the method, the path and the body. One answers with
+  // { type, body } or returns undefined to let the next one, and then the 404, have the request.
+  serves: [],
+  // A path through several screens against the real server, its jobs included: `run({ page, baseURL })` drives it
+  // and throws on what it finds wrong, within `timeout` ms.
+  flows: [],
   widths: [1024, 1280],
   themes: ["light", "dark"],
   // CSS px. A desktop tool used with a mouse; WCAG 2.2 AA asks for 24.
@@ -322,7 +328,7 @@ import { AUDIT, REPORT, seedReports } from "./report-fixtures.mjs"
 const GATE = new URL("./gate/", import.meta.url)
 for (const name of existsSync(GATE) ? readdirSync(GATE).filter((f) => f.endsWith(".mjs")).sort() : []) {
   const module = await import(new URL(name, GATE).href)
-  for (const list of ["routes", "states", "sessions", "answers"]) UI[list].push(...(module[list] ?? []))
+  for (const list of ["routes", "states", "sessions", "answers", "serves", "flows"]) UI[list].push(...(module[list] ?? []))
 }
 
 // A copy button shows "Copy" and keeps its full name for assistive technology. Without the
@@ -369,17 +375,28 @@ const spawnServer = (command, args, options) => {
   return child
 }
 
-// A stand-in for api.github.com, the npm registry and the package index, so the collection server's preparation at
-// start stays on this machine. It answers 404 to everything, so the server stays preparing. `paths` records what it
-// was asked.
+// A stand-in for api.github.com, the npm registry, the package index and OSV, so the collection server stays on this
+// machine. `UI.serves` answers what a flow needs; everything else gets 404, so the preparation at start finds no
+// download. `paths` records what no function of `UI.serves` answered.
 const startFakeUpstream = () =>
   new Promise((done, fail) => {
     const paths = []
     const server = createServer((req, res) => {
-      paths.push(req.url)
-      res.setHeader("content-type", "application/json")
-      res.statusCode = 404
-      res.end("{}")
+      const chunks = []
+      req.on("data", (chunk) => chunks.push(chunk))
+      req.on("end", () => {
+        const body = Buffer.concat(chunks)
+        const served = UI.serves.reduce((found, serve) => found ?? serve(req.method, req.url, body), undefined)
+        if (served) {
+          res.setHeader("content-type", served.type)
+          res.end(served.body)
+          return
+        }
+        paths.push(req.url)
+        res.setHeader("content-type", "application/json")
+        res.statusCode = 404
+        res.end("{}")
+      })
     })
     server.on("error", fail)
     server.listen(0, "127.0.0.1", () => done({ url: `http://127.0.0.1:${server.address().port}`, paths, close: () => new Promise((end) => { server.close(end); server.closeAllConnections() }) }))
@@ -428,7 +445,7 @@ test.beforeAll(async () => {
 
   if (!(await answers(UI.baseURL))) {
     if (!UI.start) throw new Error(`nothing answers at ${UI.baseURL} and UI.start is empty`)
-    const collection = spawnServer(UI.start, [], { shell: true, env: { ...process.env, SEALIFT: binary, SEALIFT_GITHUB_API: upstream.url, SEALIFT_NPM_REGISTRY: upstream.url, SEALIFT_PIP_INDEX: `${upstream.url}/simple/` } })
+    const collection = spawnServer(UI.start, [], { shell: true, env: { ...process.env, SEALIFT: binary, SEALIFT_GITHUB_API: upstream.url, SEALIFT_NPM_REGISTRY: upstream.url, SEALIFT_PIP_INDEX: `${upstream.url}/simple/`, SEALIFT_OSV_URL: upstream.url } })
     startedCollection = true
     await waitFor(UI.baseURL, "the collection server", collection)
     // The seed lays out every tool the start prepares, so the server turns ready without a download.
@@ -940,6 +957,13 @@ for (const side of [{ role: "collection", url: UI.baseURL, ready: "Start a cross
       },
     })
     expect(failures, failures.join("\n")).toEqual([])
+  })
+}
+
+for (const flow of UI.flows) {
+  test(flow.name, async ({ page }) => {
+    test.setTimeout(flow.timeout ?? 60_000)
+    await flow.run({ page, baseURL: UI.baseURL })
   })
 }
 

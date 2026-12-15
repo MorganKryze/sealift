@@ -281,8 +281,22 @@ const tool = (path, content, mode) => {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, content, { mode })
 }
-// A Trivy that exits 0, so the database refresh at start succeeds and reads the metadata below.
-tool(`tools/trivy/${trivy}/trivy`, "#!/bin/sh\nexit 0\n", 0o755)
+// A Trivy that exits 0, so the database refresh at start succeeds and reads the metadata below. Asked for a scan or a
+// conversion, it writes a report with no finding where --output names, as an export reads one.
+const TRIVY = `#!/bin/sh
+command=$1
+out=
+while [ $# -gt 0 ]; do
+  if [ "$1" = --output ]; then out=$2; fi
+  shift
+done
+case $command in
+  sbom) printf '%s' '{"SchemaVersion":2,"Results":[]}' > "$out" ;;
+  convert) printf '%s' '{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}' > "$out" ;;
+esac
+exit 0
+`
+tool(`tools/trivy/${trivy}/trivy`, TRIVY, 0o755)
 symlinkSync(trivy, join(root, "tools", "trivy", "current"))
 tool(
   "trivy-cache/db/metadata.json",
