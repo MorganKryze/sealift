@@ -165,10 +165,14 @@ func TestNeedsPythonBoundsTheSpecifier(t *testing.T) {
 		name     string
 		requires string
 		block    Blocking
+		bytes    int
 		python   string
 	}{
-		{"over 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 33), OtherPlatforms, ""},
-		{"over 200 bytes in spaces", ">=3.11.5" + strings.Repeat(" ", 200) + ",<4", OtherPlatforms, ""},
+		{"over 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 33), OtherPlatforms, 0, ""},
+		{"over 200 bytes in spaces", ">=3.11.5" + strings.Repeat(" ", 200) + ",<4", OtherPlatforms, 0, ""},
+		{"198 bytes read back in 230", ">=3.99" + strings.Repeat(",!=3.0", 32), OtherPlatforms, 0, ""},
+		{"read back in 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 22) + strings.Repeat(",!=3.10", 5), RequiresPython, 200, "3.99.0"},
+		{"read back in 201 bytes", ">=3.99" + strings.Repeat(",!=3.0", 21) + strings.Repeat(",!=3.10", 6), OtherPlatforms, 0, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,8 +181,8 @@ func TestNeedsPythonBoundsTheSpecifier(t *testing.T) {
 				t.Fatalf("ChooseWheel kind = %q, want %q", block, tc.block)
 			}
 			spec, python := NeedsPython(files, host)
-			if len(spec) > 200 || (tc.block != RequiresPython && spec != "") || python != tc.python {
-				t.Fatalf("NeedsPython = %q (%d bytes), %q; want at most 200 bytes and %q", spec, len(spec), python, tc.python)
+			if len(spec) != tc.bytes || python != tc.python {
+				t.Fatalf("NeedsPython = %q (%d bytes), %q; want %d bytes and %q", spec, len(spec), python, tc.bytes, tc.python)
 			}
 		})
 	}

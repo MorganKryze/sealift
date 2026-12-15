@@ -747,12 +747,14 @@ func NeedsPython(files []IndexFile, p Platform) (spec, python string) {
 	return spec, ""
 }
 
-// maxSpecBytes bounds the Requires-Python NeedsPython reads back.
+// maxSpecBytes bounds the Requires-Python NeedsPython reads, as the index
+// writes it and as NeedsPython writes it back.
 const maxSpecBytes = 200
 
 // readSpec returns the clauses of a requires-python specifier, each
 // written as its operator then its version with no space, when every
-// clause is one requiresPythonAllows reads.
+// clause is one requiresPythonAllows reads and the clauses joined by ", "
+// fit in maxSpecBytes.
 func readSpec(spec string) ([]string, bool) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" || len(spec) > maxSpecBytes {
@@ -770,6 +772,9 @@ func readSpec(spec string) ([]string, bool) {
 				break
 			}
 		}
+	}
+	if len(strings.Join(clauses, ", ")) > maxSpecBytes {
+		return nil, false
 	}
 	return clauses, true
 }
