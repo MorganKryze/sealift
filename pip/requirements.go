@@ -20,13 +20,17 @@ const (
 
 	maxIncludeDepth = 8
 	maxMarkerBytes  = 512
-	maxNameBytes    = 128
 	maxTextRunes    = 200
 )
 
-// nameTooLong is the refusal of a name over maxNameBytes. Its problem
+// MaxNameBytes caps a requirement name. It matches npm's 214-byte limit,
+// above the longest name PyPI holds (188 bytes), so the lookup, an add and
+// the parser agree on every name.
+const MaxNameBytes = 214
+
+// nameTooLong is the refusal of a name over MaxNameBytes. Its problem
 // quotes no text: the line would repeat the name.
-var nameTooLong = fmt.Sprintf("name is longer than %d bytes", maxNameBytes)
+var nameTooLong = fmt.Sprintf("name is longer than %d bytes", MaxNameBytes)
 
 var (
 	commentRE     = regexp.MustCompile(`(^|\s)#.*$`)
@@ -533,6 +537,11 @@ func parseOption(file string, lineNo int, line string, names map[string]bool, pf
 // parseRequirement reads one name==version line. The reason is empty on
 // success.
 func parseRequirement(line string) (Pin, string) {
+	// The length check comes first: a later fault quotes the line, which
+	// would repeat the whole name.
+	if len(leadingNameRE.FindString(strings.TrimSpace(line))) > MaxNameBytes {
+		return Pin{}, nameTooLong
+	}
 	if strings.Contains(line, "${") {
 		return Pin{}, "variables are not expanded"
 	}
@@ -570,7 +579,7 @@ func parseRequirement(line string) (Pin, string) {
 	if pin.Name == "" {
 		return Pin{}, "not a requirement: write name==version"
 	}
-	if len(pin.Name) > maxNameBytes {
+	if len(pin.Name) > MaxNameBytes {
 		return Pin{}, nameTooLong
 	}
 	pin.Key = Normalize(pin.Name)
