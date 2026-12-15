@@ -336,11 +336,11 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
   })
   const leaveError = leave.error instanceof ApiError ? leave.error : null
 
-  // The target moves to the Python a fix needs, then a new analysis reads it; the crossing opens on it.
+  // The target moves to the Python a fix needs, then a retry of this analysis reads it, keeping what it left out; the crossing opens on it.
   const raise = useMutation({
     mutationFn: async (python: string) => {
       await setPipPython(project.id, python)
-      return queueAnalysis(project.id)
+      return queueAnalysis(project.id, analysis.id)
     },
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["project", project.id] })

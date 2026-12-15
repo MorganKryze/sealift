@@ -802,12 +802,13 @@ describe("a review on the proposed versions", () => {
   it("moves the target to the Python the fix needs, then analyses again", async () => {
     vi.mocked(setPipPython).mockResolvedValue({} as Project)
     vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261211T100000Z" } as Analysis)
-    renderReview(needingPython())
+    renderReview({ ...needingPython(), without: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }] })
     fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
     await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261211T100000Z" } }))
     expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.5")
-    expect(queueAnalysis).toHaveBeenCalledWith("ledger-service")
+    // Retrying the shown analysis keeps the dependencies it left out.
+    expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID)
     expect(vi.mocked(setPipPython).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(queueAnalysis).mock.invocationCallOrder[0])
   })
 
