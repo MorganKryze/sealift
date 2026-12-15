@@ -1249,3 +1249,39 @@ func TestARestartKeepsAQueuedLeaveOutAndStartAgainLeavesTheSameOut(t *testing.T)
 		t.Errorf("Start again submitted without.json %+v, want %+v", *got, xlsxLeftOut)
 	}
 }
+
+func TestRetriesAPipAnalysisAtTheNewPythonAndKeepsWhatItLeftOut(t *testing.T) {
+	f := pipMissingFixture(t)
+	left, err := json.Marshal(ghostLeftOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.project.Dir, "analyses", f.failed, "without.json"), left, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	var python string
+	got := f.submitted(t)
+	keep := f.svc.beforeSubmit
+	f.svc.beforeSubmit = func(dir string) {
+		keep(dir)
+		var status statusFile
+		raw, err := os.ReadFile(filepath.Join(dir, "status.json"))
+		if err != nil || json.Unmarshal(raw, &status) != nil || status.PipTarget == nil {
+			t.Errorf("status.json unreadable at submit: %v", err)
+			return
+		}
+		python = status.PipTarget.Python
+	}
+	if err := f.svc.SetPipPython(f.project.ID, "3.11.2", "3.11.5"); err != nil {
+		t.Fatalf("SetPipPython: %v", err)
+	}
+	if _, err := f.svc.RetryAnalysis(f.project.ID, f.failed); err != nil {
+		t.Fatalf("RetryAnalysis: %v", err)
+	}
+	if python != "3.11.5" {
+		t.Errorf("status.json python at submit = %q, want 3.11.5", python)
+	}
+	if len(*got) != 1 || !slices.Equal((*got)[0], ghostLeftOut) {
+		t.Errorf("without.json at submit = %+v, want %+v", *got, ghostLeftOut)
+	}
+}
