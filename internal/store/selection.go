@@ -47,6 +47,13 @@ const (
 // errLinked refuses a link where a kept set's path needs a directory.
 var errLinked = errors.New("a link stands where a directory belongs")
 
+// errFileLinked refuses a link at a kept set's record or package list.
+var errFileLinked = errors.New("a link stands where a file belongs")
+
+// errNotRegular refuses an entry other than a regular file at a kept
+// set's file.
+var errNotRegular = errors.New("not a regular file")
+
 // openDir opens name, one directory in parent, as a root of its own, and
 // makes it first when create is set. The tools account can write every
 // directory under projects/, and a link followed there would carry a read,
@@ -109,26 +116,51 @@ func readIn(dir *os.Root, name string) ([]byte, error) {
 	return readOpened(f, st, name, storedFileLimit)
 }
 
-// openIn opens name in dir for reading, refusing a link. O_NONBLOCK keeps
-// a FIFO from holding the open until the caller's type check refuses it.
+// openTries bounds the opens of one file a rename can cut short. A job
+// writes its record a few times, seconds apart, so the last open meets a
+// rename only when a writer replaces the file in a loop.
+const openTries = 3
+
+// afterOpenIn is a test's hook between openIn's open of name and its look
+// at the entry there.
+var afterOpenIn func(name string)
+
+// openIn opens name in dir for reading, refusing a link. The root follows
+// a link that stays in dir, so the file opened is compared with the entry
+// at name: a link there is refused, as is anything else but a regular
+// file. A regular file other than the one opened is a writer's rename
+// between the two looks, so the open runs again and reads the new version
+// whole. O_NONBLOCK keeps a FIFO from holding the open until a type check
+// refuses it.
 func openIn(dir *os.Root, name string) (*os.File, error) {
-	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := f.Stat()
-	var found fs.FileInfo
-	if err == nil {
-		found, err = dir.Lstat(name)
-	}
-	if err == nil && !os.SameFile(opened, found) {
-		err = fmt.Errorf("%s: %w", name, errLinked)
-	}
-	if err != nil {
+	for range openTries {
+		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		if afterOpenIn != nil {
+			afterOpenIn(name)
+		}
+		opened, err := f.Stat()
+		var found fs.FileInfo
+		if err == nil {
+			found, err = dir.Lstat(name)
+		}
+		switch {
+		case err != nil:
+		case os.SameFile(opened, found):
+			return f, nil
+		case found.Mode()&fs.ModeSymlink != 0:
+			err = fmt.Errorf("%s: %w", name, errFileLinked)
+		case !found.Mode().IsRegular():
+			err = fmt.Errorf("%s: %w", name, errNotRegular)
+		}
 		_ = f.Close()
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
-	return f, nil
+	return nil, fmt.Errorf("%s was replaced on each of %d opens", name, openTries)
 }
 
 // setDir opens projects/<projectID>/selections/<analysisID>/<key>, each id
