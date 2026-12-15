@@ -71,7 +71,8 @@ func lookupToAPI(l jobs.Lookup) Lookup {
 		}
 	}
 	if r := l.Refused; r != nil {
-		refusal := LookupRefusal{Kind: LookupRefusalKind(r.Kind), Python: nonEmpty(r.Python), Platform: nonEmpty(r.Platform), Alternative: nonEmpty(r.Alternative)}
+		refusal := LookupRefusal{Kind: LookupRefusalKind(r.Kind), Python: nonEmpty(r.Python), Platform: nonEmpty(r.Platform), Alternative: nonEmpty(r.Alternative),
+			RequiresPython: nonEmpty(r.RequiresPython), LowestPython: nonEmpty(r.LowestPython)}
 		if r.Files != "" {
 			files := LookupRefusalFiles(r.Files)
 			refusal.Files = &files

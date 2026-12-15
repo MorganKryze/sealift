@@ -362,6 +362,27 @@ func (h *Handlers) SetProjectTarget(_ context.Context, req SetProjectTargetReque
 	return SetProjectTarget200JSONResponse(projectToAPI(project, nil, nil)), nil
 }
 
+// SetPipPython changes the Python of a pip project's target, refusing
+// with 409 while one of its jobs is queued or running or when the target
+// no longer runs the Python the client read.
+func (h *Handlers) SetPipPython(_ context.Context, req SetPipPythonRequestObject) (SetPipPythonResponseObject, error) {
+	if req.Body == nil || req.Body.Current == "" {
+		return SetPipPythondefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "set python", errors.New("a body naming the python and the current one is required"))), nil
+	}
+	// The contract caps current at 16 bytes and no request validator runs.
+	if len(req.Body.Current) > 16 {
+		return SetPipPythondefaultApplicationProblemPlusJSONResponse(problem(http.StatusBadRequest, "set python", errors.New("the current python is longer than 16 bytes"))), nil
+	}
+	if err := h.Service.SetPipPython(req.ProjectId, req.Body.Current, req.Body.Python); err != nil {
+		return SetPipPythondefaultApplicationProblemPlusJSONResponse(autoProblem("set python", err)), nil
+	}
+	project, err := h.Store.Project(req.ProjectId)
+	if err != nil {
+		return SetPipPythondefaultApplicationProblemPlusJSONResponse(autoProblem("set python", err)), nil
+	}
+	return SetPipPython200JSONResponse(projectToAPI(project, nil, nil)), nil
+}
+
 type projectManifestResponse struct {
 	body io.ReadCloser
 }

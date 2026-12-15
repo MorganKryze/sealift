@@ -441,8 +441,9 @@ func TestChooseWheelsKeepsABlockedPackageWithoutAWheel(t *testing.T) {
 	omega := ix.Add(piptest.Dist{Name: "omega", Version: "1.0.0", Tag: "py3-none-any"})
 	ix.Add(piptest.Dist{Name: "eps", Version: "1.0.0", Uploaded: released})
 	ix.Add(piptest.Dist{Name: "zeta", Version: "2.0.0", Tag: "cp311-cp311-win_amd64", Uploaded: released})
+	ix.Add(piptest.Dist{Name: "iota", Version: "3.0.2", Tag: "py3-none-any", RequiresPython: ">=3.11.5", Uploaded: released})
 	a, st := newPipAnalysis(t, ix.URL, store.DefaultPipTarget, reqFile("requirements.txt", "omega==1.0.0\n"))
-	a.Uv = &fakeUv{lock: "x==1\n", set: resolved("eps", "1.0.0", "omega", "1.0.0", "theta", "3.0.0", "zeta", "2.0.0")}
+	a.Uv = &fakeUv{lock: "x==1\n", set: resolved("eps", "1.0.0", "iota", "3.0.2", "omega", "1.0.0", "theta", "3.0.0", "zeta", "2.0.0")}
 
 	if err := a.Run(context.Background(), func(Event) {}); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -458,6 +459,7 @@ func TestChooseWheelsKeepsABlockedPackageWithoutAWheel(t *testing.T) {
 	log := pipLog(t, a)
 	for _, want := range []string{
 		"eps==1.0.0: source distribution only",
+		"iota==3.0.2: wheels that need Python >=3.11.5, and the target runs 3.11.2",
 		"theta==3.0.0: no files on the index",
 		"zeta==2.0.0: wheels for other platforms only",
 	} {
@@ -468,13 +470,14 @@ func TestChooseWheelsKeepsABlockedPackageWithoutAWheel(t *testing.T) {
 	res, _ := readPipResult(t, st, a)
 	wantBlocking := []PipBlocking{
 		{Name: "eps", Version: "1.0.0", Kind: "source-only", Detail: "source distribution only"},
+		{Name: "iota", Version: "3.0.2", Kind: "requires-python", Detail: "wheels that need Python >=3.11.5, and the target runs 3.11.2", RequiresPython: ">=3.11.5", LowestPython: "3.11.5"},
 		{Name: "theta", Version: "3.0.0", Kind: "no-files", Detail: "no files on the index"},
 		{Name: "zeta", Version: "2.0.0", Kind: "other-platforms", Detail: "wheels for other platforms only"},
 	}
 	if !reflect.DeepEqual(res.Blocking, wantBlocking) {
 		t.Errorf("blocking = %+v, want %+v", res.Blocking, wantBlocking)
 	}
-	if got := packageNames(res.Packages); !slices.Equal(got, []string{"eps", "omega", "theta", "zeta"}) {
+	if got := packageNames(res.Packages); !slices.Equal(got, []string{"eps", "iota", "omega", "theta", "zeta"}) {
 		t.Fatalf("packages = %v, want every package of the set", got)
 	}
 	for _, p := range res.Packages {

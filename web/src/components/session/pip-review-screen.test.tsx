@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ProblemError } from "@/api/client"
-import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
+import { checkReview, getProject, getSelection, queueAnalysis, queueExport, resolveSelection, setPipPython, type Analysis, type Export, type Project, type ReviewCheck } from "@/api/projects"
 import { PipReviewScreen, sortVersions } from "@/components/session/pip-review-screen"
 import type { PipAnalysisResult, PipPackage } from "@/lib/pipReview"
 import { Route as RootRoute } from "@/routes/__root"
@@ -21,7 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 vi.mock("@/api/projects", async () => {
   const actual = await vi.importActual<typeof import("@/api/projects")>("@/api/projects")
-  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn() }
+  return { ...actual, queueExport: vi.fn(), getProject: vi.fn(), checkReview: vi.fn(), queueAnalysis: vi.fn(), resolveSelection: vi.fn(), getSelection: vi.fn(), setPipPython: vi.fn() }
 })
 vi.mock("@/components/session/export-screen", () => ({ ExportScreen: () => <p>export screen</p> }))
 
@@ -90,6 +90,7 @@ beforeEach(() => {
   vi.mocked(getProject).mockReset()
   vi.mocked(checkReview).mockReset().mockResolvedValue(checked())
   vi.mocked(queueAnalysis).mockReset()
+  vi.mocked(setPipPython).mockReset()
   vi.mocked(resolveSelection).mockReset().mockImplementation(async (_, __, selection) => ({ key: "k1", selection, state: "running", started: "2026-12-05T10:00:00Z" }))
   // Resolved at the first read, with no set of its own, so the review reads the proposal's set.
   vi.mocked(getSelection).mockReset().mockImplementation(async () => ({ key: "k1", selection: { jinja2: "3.1.5" }, state: "resolved", started: "2026-12-05T10:00:00Z" }))
@@ -264,6 +265,13 @@ describe("what holds Seal", () => {
     expect(within(block).getByText("Publishes a source distribution only.")).toBeDefined()
     fireEvent.click(within(block).getByRole("button", { name: "Replace files" }))
     expect(router.navigate).toHaveBeenCalledWith({ to: "/update", search: { from: "ledger-service" } })
+  })
+
+  it("says the Python a blocked pin's wheels need in the no-wheel block", () => {
+    renderReview({ ...withNoWheel, blocking: [{ name: "psycopg2", version: "2.9.10", kind: "requires-python", detail: "wheels that need Python >=3.11.5, and the target runs 3.11.2", requiresPython: ">=3.11.5", lowestPython: "3.11.5", pinnedAt: at("requirements.txt", 4) }] })
+    const block = screen.getByRole("region", { name: "1 package with no wheel for the target" })
+    expect(within(block).getByText("Needs Python >=3.11.5, the target runs 3.11.2.")).toBeDefined()
+    expect(block.textContent).not.toMatch(/other platforms/)
   })
 
   it("draws three reason bands", () => {
@@ -774,6 +782,63 @@ describe("a review on the proposed versions", () => {
     const row = within(reasons).getByText("orjson").closest("li") as HTMLElement
     expect(within(row).getByText("requirements.txt:6")).toBeDefined()
     expect(row.textContent).toMatch(/fixed in 3\.9\.15, no wheel for the target/)
+  })
+
+  it("names the Python the fixing release needs on a reason row", () => {
+    const needsPython = { ...ORJSON, noWheelFix: { version: "3.9.15", publishes: "requires-python" as const, requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }
+    const swap = (list: PipPackage[]) => list.map((p) => (p.name === "orjson" ? { ...p, cves: [needsPython] } : p))
+    renderReview({ ...proposal, packages: swap(proposal.packages), proposed: { ...proposal.proposed!, packages: swap(proposal.proposed!.packages) } })
+    const row = within(screen.getByRole("region", { name: "Reasons" })).getByText("orjson").closest("li") as HTMLElement
+    expect(row.textContent).toMatch(/fixed in 3\.9\.15, which needs Python >=3\.11\.5/)
+    expect(row.textContent).not.toMatch(/no wheel for the target/)
+  })
+
+  const needingPython = () => {
+    const needsPython = { ...ORJSON, noWheelFix: { version: "3.9.15", publishes: "requires-python" as const, requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }
+    const swap = (list: PipPackage[]) => list.map((p) => (p.name === "orjson" ? { ...p, cves: [needsPython] } : p))
+    return { ...proposal, packages: swap(proposal.packages), proposed: { ...proposal.proposed!, packages: swap(proposal.proposed!.packages) } }
+  }
+
+  it("moves the target to the Python the fix needs, then analyses again", async () => {
+    vi.mocked(setPipPython).mockResolvedValue({} as Project)
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261211T100000Z" } as Analysis)
+    renderReview({ ...needingPython(), without: [{ name: "redis", version: "9.9.9", registry: "pypi.org", direct: true }] })
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledWith({ to: "/crossings/$projectId", params: { projectId: "ledger-service" }, search: { analysis: "20261211T100000Z" } }))
+    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.2", "3.11.5")
+    // Retrying the shown analysis keeps the dependencies it left out.
+    expect(queueAnalysis).toHaveBeenCalledWith("ledger-service", ID)
+    expect(vi.mocked(setPipPython).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(queueAnalysis).mock.invocationCallOrder[0])
+  })
+
+  it("sends the Python this Review shows as the current one when the project reads a newer one", async () => {
+    vi.mocked(setPipPython).mockResolvedValue({} as Project)
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261211T100000Z" } as Analysis)
+    const analysis = analysisOf(needingPython())
+    // Another change moved the project's target after this analysis ran on 3.11.2.
+    const project = { ...projectOf(analysis), pipTarget: { ...target, python: "3.12.0" } } as Project
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PipReviewScreen project={project} analysis={analysis} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    await waitFor(() => expect(setPipPython).toHaveBeenCalled())
+    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.2", "3.11.5")
+  })
+
+  it("shows the route's refusal in Decide and analyses nothing", async () => {
+    const detail = "the target's Python changed since it was read: the target runs Python 3.12.0 now"
+    vi.mocked(setPipPython).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "set python", status: 409, detail }))
+    renderReview(needingPython())
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    expect(await within(screen.getByRole("dialog")).findByText(detail)).toBeInTheDocument()
+    expect(queueAnalysis).not.toHaveBeenCalled()
+    expect(router.navigate).not.toHaveBeenCalled()
   })
 
   it("explains the wheel beside the head of CVEs with no fix for the target", () => {

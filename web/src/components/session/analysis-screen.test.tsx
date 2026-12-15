@@ -608,6 +608,17 @@ describe("a pip analysis", () => {
     expect(within(cause).getByRole("link", { name: "Replace files" })).toHaveAttribute("href", "/update?from=ledger-service")
   })
 
+  it("names the Python a blocked package's wheels need", () => {
+    const pipResult = {
+      target: pipTarget, files: ["requirements.txt"], packages: [], warnings: [],
+      blocking: [{ name: "soupsieve", version: "3.0.2", kind: "requires-python", detail: "wheels that need Python >=3.11.5, and the target runs 3.11.2", requiresPython: ">=3.11.5", lowestPython: "3.11.5" }],
+    } as unknown as Analysis["pipResult"]
+    renderPip(failedPip("resolve", "uv pip compile: exit status 1; pinned by requirements.txt", { pipResult }))
+    const cause = screen.getByRole("alert")
+    expect(within(cause).getByText(/soupsieve needs Python >=3\.11\.5, the target runs 3\.11\.2\./)).toBeInTheDocument()
+    expect(cause.textContent).not.toMatch(/other platforms/)
+  })
+
   it("says no answer from the index with Retry", () => {
     renderPip(failedPip("check-pins", 'Get "https://pypi.org/pypi/django/5.1.4/json": dial tcp: lookup pypi.org: no such host'))
     const cause = screen.getByRole("alert")

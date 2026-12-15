@@ -4,11 +4,11 @@ import { ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, Corne
 import { Fragment, useId, useRef, useState, type ReactNode } from "react"
 
 import { ApiError, ProblemError } from "@/api/client"
-import { checkReview, getSelection, queueAnalysis, queueExport, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
+import { checkReview, getSelection, queueAnalysis, queueExport, setPipPython, resolveSelection, type Analysis, type ExportRequest, type PipSelection, type Project, type ReasonNeed } from "@/api/projects"
 import type { components } from "@/api/schema"
 import { ProblemNotice } from "@/components/problem-notice"
 import { ToolsWaitNotice } from "@/components/tools-wait-notice"
-import { PUBLISHES } from "@/components/session/analysis-screen"
+import { publishes } from "@/components/session/analysis-screen"
 import { useInstance } from "@/components/ephemeral"
 import { AnalysisWarnings } from "@/components/session/analysis-warnings"
 import { PipWheels } from "@/components/session/pip-wheels"
@@ -39,6 +39,7 @@ import {
   pipWaiting,
   pinnedPlaces,
   pipName,
+  pythonNeed,
   ranked,
   sameLine,
   wheelPlatform,
@@ -334,6 +335,20 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
     },
   })
   const leaveError = leave.error instanceof ApiError ? leave.error : null
+
+  // The target moves to the Python a fix needs, then a retry of this analysis reads it, keeping what it left out; the crossing opens on it.
+  const raise = useMutation({
+    mutationFn: async (python: string) => {
+      // The Python this Review shows: the server answers 409 when another change moved it since.
+      await setPipPython(project.id, result?.target.python ?? "", python)
+      return queueAnalysis(project.id, analysis.id)
+    },
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["project", project.id] })
+      void navigate({ to: "/crossings/$projectId", params: { projectId: project.id }, search: { analysis: created.id } })
+    },
+  })
+  const raiseError = raise.error instanceof ProblemError ? (raise.error.problem?.detail ?? raise.error.problem?.title ?? raise.error.message) : raise.error?.message
 
   const sealMutation = useMutation({
     mutationFn: () => queueExport(project.id, analysis.id, request),
@@ -684,6 +699,7 @@ export function PipReviewScreen({ project, analysis, onNavigateStep }: PipReview
           onRecord={record(opened.kind, openedPkg.name)}
           onReplace={replace}
           onClose={() => setOpened(null)}
+          raise={{ pending: raise.isPending, error: raiseError, onRaise: (python) => raise.mutate(python) }}
         />
       ) : null}
     </div>
@@ -747,7 +763,7 @@ function NoWheelBlock({ result, names, onReplace, offer }: { result: PipAnalysis
                 </p>
                 <PinnedIn pkg={{ pinnedAt: blocking?.pinnedAt ?? pkg?.pinnedAt, files: pkg?.files }} className="text-[12.5px] text-ink-2" />
               </div>
-              <p className="min-w-0 text-[13px] text-ink sm:border-l sm:border-bad-line/60 sm:pl-3">{blocking?.kind === "missing" && blocking.registry ? `Not on ${blocking.registry}` : blocking ? (PUBLISHES[blocking.kind] ?? "Publishes no wheel for the target.") : "Publishes no wheel for the target."}</p>
+              <p className="min-w-0 text-[13px] text-ink sm:border-l sm:border-bad-line/60 sm:pl-3">{blocking?.kind === "missing" && blocking.registry ? `Not on ${blocking.registry}` : blocking ? publishes(blocking, result.target.python) : "Publishes no wheel for the target."}</p>
             </li>
           )
         })}
@@ -830,8 +846,9 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, explain
               {cves.map(({ need, pkg }) => {
                 const kept = pkg.cves.filter(withoutFix).map(pipCve)
                 const single = kept.length === 1 ? kept[0] : undefined
-                // One release that fixes them all, published for other platforms only, is named; several are not.
+                // One release that fixes them all, with no wheel the target installs, is named; several are not.
                 const wheelless = [...new Set(pkg.cves.flatMap((cve) => (cve.noWheelFix ? [cve.noWheelFix.version] : [])))]
+                const fix = wheelless.length === 1 ? pkg.cves.find((cve) => cve.noWheelFix)?.noWheelFix : undefined
                 return (
                   <ReasonRow
                     key={need.key}
@@ -858,7 +875,7 @@ function PipReasons({ result, needed, refused, reasons, explainSeverity, explain
                     </div>
                     {wheelless.length === 1 ? (
                       <p className="text-[12.5px] text-ink-2">
-                        fixed in <span className={cn(mono, "font-semibold text-ink")}>{wheelless[0]}</span>, no wheel for the target
+                        fixed in <span className={cn(mono, "font-semibold text-ink")}>{wheelless[0]}</span>, {fix?.publishes === "requires-python" ? `which needs ${pythonNeed(fix.requiresPython)}` : "no wheel for the target"}
                       </p>
                     ) : null}
                   </ReasonRow>

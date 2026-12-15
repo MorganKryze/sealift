@@ -22,6 +22,10 @@ var ErrNotFound = errors.New("not found")
 // ErrBusy means a queued or running job still writes under the project.
 var ErrBusy = errors.New("a job is still writing to this project")
 
+// ErrPythonChanged means a pip project's target no longer runs the Python
+// the caller read, so a change made from that reading could lower a newer one.
+var ErrPythonChanged = errors.New("the target's Python changed since it was read")
+
 // Project is one project directory: an uploaded package.json or a set of
 // requirements files, its target platform, and the analyses and exports run
 // against it. Target is the npm target and PipTarget the pip one; the other
@@ -350,6 +354,43 @@ func (s *Store) SetProjectTarget(id string, t Target) error {
 		return fmt.Errorf("%w: a pip project has a pip target, not an npm one", ErrInvalidTarget)
 	}
 	record.Target = t
+	return writeJSONFile(path, record, fileMode)
+}
+
+// SetPipPython changes the Python of a pip project's target, checked as
+// the creation's target is, from the Python current the caller read. It
+// answers ErrPythonChanged when the target runs another Python now, unless
+// that Python is the one asked for: a replay changes nothing and succeeds.
+// The platform and uv's version stay.
+func (s *Store) SetPipPython(id, current, python string) error {
+	if err := validID(id); err != nil {
+		return err
+	}
+	path := filepath.Join(s.root, "projects", id, "project.json")
+	var record projectRecord
+	if err := readJSONFile(path, &record); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if record.Ecosystem != Pip {
+		return fmt.Errorf("%w: an npm project has no Python to change", ErrInvalidTarget)
+	}
+	// A client whose answer was lost, or whose follow-up request failed,
+	// sends the same change again from the Python it read before.
+	if record.PipTarget.Python == python {
+		return nil
+	}
+	if record.PipTarget.Python != current {
+		return fmt.Errorf("%w: the target runs Python %s now", ErrPythonChanged, record.PipTarget.Python)
+	}
+	target := record.PipTarget
+	target.Python = python
+	if err := ValidatePipTarget(target); err != nil {
+		return err
+	}
+	record.PipTarget = target
 	return writeJSONFile(path, record, fileMode)
 }
 

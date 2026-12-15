@@ -104,6 +104,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{projectId}/pip-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the Python of a pip project's target
+         * @description Sets the Python version of a pip project's target, checked as the creation's `pipTarget.python` is. The platform and uv's version stay as they are. An npm project answers 400. While a job of the project is queued or running, the change is refused with 409 and a problem naming the job. When `current` no longer names the stored Python, the change is refused with 409, so a page read before another change never lowers a newer Python. A request whose `python` already names the stored Python changes nothing and answers 200, so a client can send the same change again.
+         */
+        put: operations["setPipPython"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/analyses": {
         parameters: {
             query?: never;
@@ -600,10 +622,20 @@ export interface components {
             /** @description The <name>-binary package the index holds at the same version with a wheel for the target. Present only for no-wheel, when there is one. */
             alternative?: string;
             /**
-             * @description What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, no-files when it has no file. Present only for no-wheel.
+             * @description What the release holds instead: source-only when it has no wheel, other-platforms when its wheels are all for other platforms, requires-python when a wheel fits the platform and its Requires-Python refuses the target's Python, no-files when it has no file. Present only for no-wheel.
              * @enum {string}
              */
-            files?: "source-only" | "other-platforms" | "no-files";
+            files?: "source-only" | "other-platforms" | "requires-python" | "no-files";
+            /**
+             * @description The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for files requires-python.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the release. Present only for files requires-python, when the specifier names one.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
         };
         /** @description A package at an exact version. */
         Pin: {
@@ -756,6 +788,19 @@ export interface components {
          * @enum {string}
          */
         Ecosystem: "npm" | "pip";
+        /** @description The Python version a pip project's target moves to */
+        PipPythonRequest: {
+            /**
+             * @description Python 3.<minor>.<patch>
+             * @example 3.11.5
+             */
+            python: string;
+            /**
+             * @description The Python the client read on the target before this change
+             * @example 3.11.2
+             */
+            current: string;
+        };
         /** @description The system a pip resolution is prepared for */
         PipTarget: {
             /**
@@ -1396,10 +1441,20 @@ export interface components {
             /** @description The lowest fixing release above the package's version. */
             version: string;
             /**
-             * @description What the index publishes for that release.
+             * @description What the index publishes for that release. requires-python is a wheel that fits the platform and whose Requires-Python refuses the target's Python.
              * @enum {string}
              */
-            publishes: "source-only" | "other-platforms" | "no-files";
+            publishes: "source-only" | "other-platforms" | "requires-python" | "no-files";
+            /**
+             * @description The Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Present only for requires-python.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description The lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of that release. Present only for requires-python, when the specifier names one.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
             /** @description That release's file names in full, sorted, at most 20; absent when it has none. */
             files?: string[];
         };
@@ -1522,13 +1577,23 @@ export interface components {
             name: string;
             version: string;
             /**
-             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both.
+             * @description `no-files` is a version the index lists with no file; `missing` a pin whose project the index does not know, or whose version it names in no file and, from api-version 1.1, not in its versions list. An analysis written before sealift told them apart says `no-files` for both. `requires-python` is a wheel that fits the platform and whose Requires-Python refuses the target's Python; an analysis written before this release says `other-platforms`.
              * @enum {string}
              */
-            kind: "source-only" | "other-platforms" | "no-files" | "hash-mismatch" | "missing";
+            kind: "source-only" | "other-platforms" | "requires-python" | "no-files" | "hash-mismatch" | "missing";
             detail: string;
             /** @description For kind `missing`, the host, and port when given, of the index asked; never its credentials. Absent for any other kind, and from an analysis written before sealift recorded it. */
             registry?: string;
+            /**
+             * @description For kind `requires-python`, the Requires-Python of the wheel the target would install, each clause written as its operator then its version, joined by a comma and a space. Absent for any other kind.
+             * @example >=3.11.5
+             */
+            requiresPython?: string;
+            /**
+             * @description For kind `requires-python`, the lowest Python above the target's, as 3.<minor>.<patch>, that installs a wheel of the version. Absent for any other kind, and when the specifier names none.
+             * @example 3.11.5
+             */
+            lowestPython?: string;
             /** @description Each file and line that pins it, sorted by file then line. A requirement line that repeats the one before it in this order, with the same version, marker and extras, counts once; only the first constraint line of a package counts, and none of a required package. Absent for a transitive package and from an analysis written before places were recorded. */
             pinnedAt?: components["schemas"]["PipPlace"][];
         };
@@ -1915,6 +1980,33 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Target"];
+            };
+        };
+        responses: {
+            /** @description Updated project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    setPipPython: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipPythonRequest"];
             };
         };
         responses: {

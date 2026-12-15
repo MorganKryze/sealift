@@ -427,6 +427,19 @@ describe("Add, refusals and signals at Check", () => {
     expect(refused).not.toHaveTextContent("source distribution")
   })
 
+  it("says the Python a refused release needs when its Requires-Python refuses the target", async () => {
+    answer = (body) =>
+      body.name === "soupsieve"
+        ? { ...found("soupsieve", { ecosystem: "pip", version: "3.0.2" }), tree: undefined, state: "refused", refused: { kind: "no-wheel", python: "3.11.2", platform: "linux x86_64", files: "requires-python", requiresPython: ">=3.11.5", lowestPython: "3.11.5" } }
+        : found(body.name, { ecosystem: "pip", version: body.version ?? "1.0", ...checked, signals: [] })
+    withClient(<AddCheck />)
+    fireEvent.click(screen.getByRole("button", { name: "pip" }))
+    type("soupsieve")
+    const refused = await screen.findByRole("region", { name: /^Refused/ })
+    expect(refused).toHaveTextContent("Needs Python >=3.11.5, the target runs 3.11.2.")
+    expect(refused).not.toHaveTextContent(/source distribution|other platforms/)
+  })
+
   it("offers Use the binary package as the primary", async () => {
     answer = (body) =>
       body.name === "psycopg2"

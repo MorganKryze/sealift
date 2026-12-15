@@ -38,8 +38,12 @@ type PipTakenBack struct {
 // can install: no release from the lowest of them on has a wheel for it.
 type PipNoWheelFix struct {
 	Version   string   `json:"version"`         // the lowest fixing release
-	Publishes string   `json:"publishes"`       // "source-only", "other-platforms", "no-files"
+	Publishes string   `json:"publishes"`       // "source-only", "other-platforms", "requires-python", "no-files"
 	Files     []string `json:"files,omitempty"` // the lowest fixing release's file names, sorted
+	// For requires-python, the wheel's Requires-Python and the lowest
+	// Python that installs it, empty when the specifier names none.
+	RequiresPython string `json:"requiresPython,omitempty"`
+	LowestPython   string `json:"lowestPython,omitempty"`
 }
 
 const (
@@ -469,6 +473,7 @@ func noWheelFix(releases []pip.Release, lowest string, platform pip.Platform) *P
 		}
 		if pip.SameVersion(rel.Version, lowest) {
 			fix.Publishes = string(kind)
+			fix.RequiresPython, fix.LowestPython = pip.NeedsPython(rel.Files, platform)
 			for _, f := range rel.Files {
 				fix.Files = append(fix.Files, f.Filename)
 			}

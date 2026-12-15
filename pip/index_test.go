@@ -47,6 +47,13 @@ func TestChooseWheel(t *testing.T) {
 		{"unparseable requires-python", []IndexFile{
 			{Filename: "a-1-py3-none-any.whl", URL: "http://x/a", Sha256: sha, RequiresPython: "banana"},
 		}, "", OtherPlatforms},
+		{"requires-python refuses every wheel the target's tags accept", []IndexFile{
+			{Filename: "a-1-py3-none-any.whl", URL: "http://x/a", Sha256: sha, RequiresPython: ">=3.11.5"},
+			wheel("a-1.tar.gz"),
+		}, "", RequiresPython},
+		{"requires-python refuses a wheel for another platform only", []IndexFile{
+			{Filename: "a-1-cp311-cp311-win_amd64.whl", URL: "http://x/a", Sha256: sha, RequiresPython: ">=3.12"},
+		}, "", OtherPlatforms},
 		{"tie goes to the higher build", []IndexFile{
 			wheel("a-1-1-py3-none-any.whl"),
 			wheel("a-1-2-py3-none-any.whl"),
@@ -113,6 +120,69 @@ func TestChooseWheelRefusesRequiresPythonClauses(t *testing.T) {
 			got, _ := ChooseWheel([]IndexFile{f}, host)
 			if (got.Filename != "") != tc.fits {
 				t.Fatalf("requires-python %q: chosen = %v, want %v", tc.spec, got.Filename != "", tc.fits)
+			}
+		})
+	}
+}
+
+func TestNeedsPython(t *testing.T) {
+	spec := func(file, requires string) IndexFile {
+		return IndexFile{Filename: file, URL: "http://x/" + file, Sha256: sha, RequiresPython: requires}
+	}
+	tests := []struct {
+		name         string
+		files        []IndexFile
+		spec, python string
+	}{
+		{"a generic wheel past a patch release", []IndexFile{
+			spec("soupsieve-3.0.2-py3-none-any.whl", ">=3.11.5"), spec("soupsieve-3.0.2.tar.gz", ">=3.11.5"),
+		}, ">=3.11.5", "3.11.5"},
+		{"a minor release, written as the target writes it", []IndexFile{spec("a-1-py3-none-any.whl", ">=3.12")}, ">=3.12", "3.12.0"},
+		{"clauses read back in one spelling", []IndexFile{spec("a-1-py3-none-any.whl", " >= 3.12 ,<4")}, ">=3.12, <4", "3.12.0"},
+		{"a strict lower bound", []IndexFile{spec("a-1-py3-none-any.whl", ">3.11.4")}, ">3.11.4", "3.11.5"},
+		{"a compatible release", []IndexFile{spec("a-1-py3-none-any.whl", "~=3.13")}, "~=3.13", "3.13.0"},
+		{"a wildcard", []IndexFile{spec("a-1-py3-none-any.whl", "==3.12.*")}, "==3.12.*", "3.12.0"},
+		{"an older Python only", []IndexFile{spec("a-1-py3-none-any.whl", "<3.11")}, "<3.11", ""},
+		{"the wheel the target would prefer", []IndexFile{
+			spec("a-1-py3-none-any.whl", ">=3.13"), spec("a-1-cp311-cp311-manylinux_2_17_x86_64.whl", ">=3.11.7"),
+		}, ">=3.11.7", "3.11.7"},
+		{"wheels for other platforms", []IndexFile{spec("a-1-cp311-cp311-win_amd64.whl", ">=3.12")}, "", ""},
+		{"a wheel the target installs", []IndexFile{spec("a-1-py3-none-any.whl", ">=3.8")}, "", ""},
+		{"an unreadable specifier", []IndexFile{spec("a-1-py3-none-any.whl", "banana")}, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, python := NeedsPython(tc.files, host)
+			if spec != tc.spec || python != tc.python {
+				t.Fatalf("NeedsPython = %q, %q; want %q, %q", spec, python, tc.spec, tc.python)
+			}
+		})
+	}
+}
+
+func TestNeedsPythonBoundsTheSpecifier(t *testing.T) {
+	tests := []struct {
+		name     string
+		requires string
+		block    Blocking
+		bytes    int
+		python   string
+	}{
+		{"over 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 33), OtherPlatforms, 0, ""},
+		{"over 200 bytes in spaces", ">=3.11.5" + strings.Repeat(" ", 200) + ",<4", OtherPlatforms, 0, ""},
+		{"198 bytes read back in 230", ">=3.99" + strings.Repeat(",!=3.0", 32), OtherPlatforms, 0, ""},
+		{"read back in 200 bytes", ">=3.99" + strings.Repeat(",!=3.0", 22) + strings.Repeat(",!=3.10", 5), RequiresPython, 200, "3.99.0"},
+		{"read back in 201 bytes", ">=3.99" + strings.Repeat(",!=3.0", 21) + strings.Repeat(",!=3.10", 6), OtherPlatforms, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []IndexFile{{Filename: "x-1.0-py3-none-any.whl", URL: "http://x/x", Sha256: sha, RequiresPython: tc.requires}}
+			if _, block := ChooseWheel(files, host); block != tc.block {
+				t.Fatalf("ChooseWheel kind = %q, want %q", block, tc.block)
+			}
+			spec, python := NeedsPython(files, host)
+			if len(spec) != tc.bytes || python != tc.python {
+				t.Fatalf("NeedsPython = %q (%d bytes), %q; want %d bytes and %q", spec, len(spec), python, tc.bytes, tc.python)
 			}
 		})
 	}

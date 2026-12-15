@@ -137,6 +137,7 @@ const ids = (list) => list.map((cve) => cve.id)
 const placedPkg = (name, version, file, line, more = {}) => pkg(name.toLowerCase(), version, { files: [file], pinnedAt: at(file, line), ...(name !== name.toLowerCase() ? { declared: name } : {}), ...more })
 
 const ORJSON_FIX = { version: "3.9.15", publishes: "other-platforms", files: ["orjson-3.9.15-cp311-cp311-manylinux_2_34_x86_64.musllinux_1_2_x86_64.manylinux_2_17.whl"] }
+const ORJSON_NEEDS_PYTHON = { version: "3.9.15", publishes: "requires-python", files: ["orjson-3.9.15-py3-none-any.whl"], requiresPython: ">=3.11.5", lowestPython: "3.11.5" }
 const MOVES = [
   ["Django", "4.2.11", "4.2.16", "requirements.txt", 2, [1, 4, 3, 2], "2024-09-03"],
   ["Pillow", "10.0.1", "10.3.0", "requirements.txt", 5, [0, 1, 1], "2024-04-01"],
@@ -180,11 +181,11 @@ function ladder(name, to, day, own) {
   return [scanned(to, day, ids(own)), candidate(`${to}.post1`, "2026-12-01", { blocks: ["too-recent"] })].reverse()
 }
 
-function proposal() {
+function proposal(orjsonFix = ORJSON_FIX) {
   const own = MOVES.map(([name, from, , , , counts]) => [name.toLowerCase(), cves(`2024-${from.replace(/\D/g, "").slice(0, 3)}`, counts, "")])
   const ownOf = Object.fromEntries(own)
   const urllib3 = cves("2025-501", [0, 2, 1], "2.5.0")
-  const orjson = [{ ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: ORJSON_FIX }]
+  const orjson = [{ ...finding("CVE-2024-27454", "MEDIUM", ["3.9.15"]), noWheelFix: orjsonFix }]
   const pinsWritten = [
     ...MOVES.map(([name, from, , file, line], i) => placedPkg(name, from, file, line, { wheel: wheel(name.toLowerCase(), from, "py3-none-any", 200 + i), cves: ownOf[name.toLowerCase()].map((cve) => ({ ...cve, fixedVersions: [MOVES[i][2]] })) })),
     placedPkg("urllib3", "1.26.20", "requirements.txt", 7, { cves: urllib3 }),
@@ -409,6 +410,7 @@ export const states = [
   { path: PATH, name: "review on the proposed versions, the packages pulled in", before: review(proposal()), click: [button(/packages pulled in/)], ready: "Show all 23 packages" },
   { path: PATH, name: "review on the proposed versions, Jump for urllib3", before: choosing("running"), click: [button(/^1 pin kept on its major/), button("Versions of urllib3"), button("Jump urllib3 to 2.5.0")], ready: "Write a reason to record.", widths: [390, 640, 1024, 1280] },
   { path: PATH, name: "review on the proposed versions, Decide on a fix with no wheel", before: review(proposal()), click: [button("Decide orjson")], ready: ORJSON_FIX.files[0], widths: [390, 640, 1024, 1280] },
+  { path: PATH, name: "review on the proposed versions, Decide on a fix that needs a newer Python", before: review(proposal(ORJSON_NEEDS_PYTHON)), click: [button("Decide orjson")], ready: "The runtime that installs these packages must run Python 3.11.5 too.", widths: [390, 640, 1024, 1280] },
   { path: PATH, name: "review on the proposed versions, 150 pins", before: review(rankedWorst(), LONG_NAME), click: [button(/^15 pins kept on their major/), button("Show all 38 pins")], ready: "Opens once ecdsa and mlflow have a reason.", widths: [390, 640, 1024, 1280] },
   { path: PATH, name: "review on the proposed versions, 150 pins unchanged", before: review(rankedWorst(), LONG_NAME), click: [button(/^95 pins unchanged/), button("Show all 95 pins")], ready: "stable-pin-094" },
 ]

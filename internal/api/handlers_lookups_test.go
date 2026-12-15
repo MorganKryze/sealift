@@ -332,3 +332,15 @@ func TestLookupToAPIStatesWhatARefusedPipReleaseHolds(t *testing.T) {
 		t.Errorf("refused = %+v, want files other-platforms", got.Refused)
 	}
 }
+
+func TestLookupToAPINamesThePythonARefusedPipReleaseNeeds(t *testing.T) {
+	got := lookupToAPI(jobs.Lookup{State: jobs.LookupRefused, Refused: &jobs.Refusal{Kind: "no-wheel", Python: "3.11.2", Platform: "linux x86_64",
+		Files: "requires-python", RequiresPython: ">=3.11.5", LowestPython: "3.11.5"}})
+	r := got.Refused
+	if r == nil || r.Files == nil || *r.Files != LookupRefusalFilesRequiresPython || deref(r.RequiresPython) != ">=3.11.5" || deref(r.LowestPython) != "3.11.5" {
+		t.Errorf("refused = %+v, want files requires-python, requiresPython >=3.11.5 and lowestPython 3.11.5", r)
+	}
+	if other := lookupToAPI(jobs.Lookup{State: jobs.LookupRefused, Refused: &jobs.Refusal{Kind: "no-wheel", Files: "other-platforms"}}); other.Refused.RequiresPython != nil || other.Refused.LowestPython != nil {
+		t.Errorf("refused = %+v, want no Python named for other platforms", other.Refused)
+	}
+}

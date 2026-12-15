@@ -4,6 +4,7 @@ import { useId } from "react"
 import type { Lookup } from "@/api/adds"
 import { Button } from "@/components/ui/button"
 import { Term } from "@/components/ui/term"
+import { pythonNeed } from "@/lib/pipReview"
 import { dayWords } from "@/lib/signals"
 
 const COUNT = new Intl.NumberFormat("en-US")
@@ -11,6 +12,9 @@ const plural = (n: number, one: string, many: string) => `${COUNT.format(n)} ${n
 
 function Fact({ lookup }: { lookup: Lookup }) {
   const refused = lookup.refused
+  if (refused?.kind === "no-wheel" && refused.files === "requires-python") {
+    return <p>{`Needs ${pythonNeed(refused.requiresPython, refused.python)}.`}</p>
+  }
   if (refused?.kind === "no-wheel" && refused.files === "other-platforms") {
     return <p>{`No wheel for Python ${refused.python ?? ""} on ${refused.platform ?? ""}, only wheels for other platforms.`}</p>
   }

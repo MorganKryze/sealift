@@ -74,7 +74,10 @@ type Refusal struct {
 	Python      string      // the target's Python, for no-wheel
 	Platform    string      // the target's platform, for no-wheel
 	Alternative string      // "<name>-binary" when the index holds it with a wheel
-	Files       string      // for no-wheel: "source-only", "other-platforms" or "no-files"
+	Files       string      // for no-wheel: "source-only", "other-platforms", "requires-python" or "no-files"
+	// For files requires-python, the wheel's Requires-Python and the
+	// lowest Python that installs it, empty when the specifier names none.
+	RequiresPython, LowestPython string
 }
 
 // Publisher is who published a version: State is "named",
@@ -480,6 +483,7 @@ func (s *Service) lookupPip(ctx context.Context, req LookupRequest, project *sto
 		out.State = LookupRefused
 		out.Refused = &Refusal{Kind: "no-wheel", Python: target.Python, Platform: target.OS + " " + target.CPU, Files: string(kind),
 			Alternative: binaryOf(ctx, index, out.Name, out.Version, platform)}
+		out.Refused.RequiresPython, out.Refused.LowestPython = pip.NeedsPython(chosen, platform)
 	}
 }
 

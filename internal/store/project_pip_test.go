@@ -269,3 +269,88 @@ func TestValidRequirementsName(t *testing.T) {
 		}
 	}
 }
+
+func TestSetPipPythonChangesOnlyThePython(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPipPython(p.ID, "3.11.2", "3.11.5"); err != nil {
+		t.Fatalf("SetPipPython: %v", err)
+	}
+	got, err := s.Project(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DefaultPipTarget
+	want.Python = "3.11.5"
+	if got.PipTarget != want {
+		t.Fatalf("PipTarget = %+v, want %+v", got.PipTarget, want)
+	}
+}
+
+func TestSetPipPythonRefusesABadVersion(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"3.11", "2.7.18", "", "3.11.5; rm"} {
+		if err := s.SetPipPython(p.ID, "3.11.2", v); !errors.Is(err, ErrInvalidTarget) {
+			t.Fatalf("SetPipPython(%q) = %v, want ErrInvalidTarget", v, err)
+		}
+	}
+	got, _ := s.Project(p.ID)
+	if got.PipTarget != DefaultPipTarget {
+		t.Fatalf("PipTarget after refusals = %+v, want it unchanged", got.PipTarget)
+	}
+}
+
+func TestSetPipPythonRefusesAnNpmProject(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreateProject("demo", []byte(`{"name":"demo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPipPython(p.ID, "3.11.2", "3.11.5"); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("err = %v, want ErrInvalidTarget", err)
+	}
+}
+
+func TestSetPipPythonAcceptsTheSameChangeTwice(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []string{"first", "replayed"} {
+		if err := s.SetPipPython(p.ID, "3.11.2", "3.11.5"); err != nil {
+			t.Fatalf("SetPipPython, %s request: %v", attempt, err)
+		}
+	}
+	got, _ := s.Project(p.ID)
+	want := DefaultPipTarget
+	want.Python = "3.11.5"
+	if got.PipTarget != want {
+		t.Fatalf("PipTarget after a replay = %+v, want %+v", got.PipTarget, want)
+	}
+}
+
+func TestSetPipPythonRefusesAStaleCurrentPython(t *testing.T) {
+	s := openTestStore(t)
+	p, err := s.CreatePipProject("proj", []RequirementsFile{{Name: "r.txt", Data: []byte("a==1\n")}}, DefaultPipTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPipPython(p.ID, "3.11.2", "3.12.0"); err != nil {
+		t.Fatalf("SetPipPython: %v", err)
+	}
+	if err := s.SetPipPython(p.ID, "3.11.2", "3.11.5"); !errors.Is(err, ErrPythonChanged) {
+		t.Fatalf("SetPipPython from a stale Python = %v, want ErrPythonChanged", err)
+	}
+	got, _ := s.Project(p.ID)
+	if got.PipTarget.Python != "3.12.0" {
+		t.Fatalf("Python after a stale change = %q, want 3.12.0 kept", got.PipTarget.Python)
+	}
+}

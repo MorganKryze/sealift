@@ -307,6 +307,13 @@ func fetchIndexFiles(ctx context.Context, c *pip.Client, pkgs []runner.Resolved,
 // target can install. pinnedIn names the files that pin it.
 func chooseWheel(pkg runner.Resolved, files []pip.IndexFile, p pip.Platform, hashes, pinnedIn []string) (pip.IndexFile, *PipBlocking) {
 	best, kind := pip.ChooseWheel(files, p)
+	if kind == pip.RequiresPython {
+		spec, python := pip.NeedsPython(files, p)
+		return pip.IndexFile{}, &PipBlocking{
+			Name: pkg.Name, Version: pkg.Version, Kind: string(kind), RequiresPython: spec, LowestPython: python,
+			Detail: fmt.Sprintf("wheels that need Python %s, and the target runs %s", spec, p.Python),
+		}
+	}
 	if kind != "" {
 		return pip.IndexFile{}, &PipBlocking{Name: pkg.Name, Version: pkg.Version, Kind: string(kind), Detail: blockingDetail[kind]}
 	}

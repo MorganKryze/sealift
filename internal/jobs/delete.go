@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -53,6 +54,34 @@ func (s *Service) DeleteProject(projectID string) error {
 		return store.ErrBusy
 	}
 	return s.store.DeleteProjectUnguarded(projectID)
+}
+
+// SetPipPython changes the Python of a pip project's target. It answers
+// store.ErrBusy, naming the job, while one of the project's jobs is queued
+// or running, since that job reads the target it started with.
+func (s *Service) SetPipPython(projectID, current, python string) error {
+	unlock := s.lockProject(projectID)
+	defer unlock()
+	if job := s.liveJob(projectID); job != "" {
+		return fmt.Errorf("%w: %s is queued or running", store.ErrBusy, job)
+	}
+	return s.store.SetPipPython(projectID, current, python)
+}
+
+// liveJob names a queued or running job of projectID, or returns "" when
+// there is none.
+func (s *Service) liveJob(projectID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.byJobKey {
+		if key.projectID == projectID {
+			return key.kind + " " + key.storeID
+		}
+	}
+	if s.resolving[projectID] > 0 {
+		return "a chosen set's resolve"
+	}
+	return ""
 }
 
 // HasJob reports whether Service tracks a queued or running job of
