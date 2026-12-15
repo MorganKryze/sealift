@@ -411,6 +411,19 @@ describe("the pip panels", () => {
     expect(within(panel()).queryByRole("button", { name: /^Use Python/ })).toBeNull()
   })
 
+  it("offers no Python when another fix of the package lacks a wheel for the platform", () => {
+    const soupsieve: PipPackage = {
+      name: "soupsieve", version: "2.10", files: ["requirements.txt"], pinnedAt: [{ file: "requirements.txt", line: 9 }], wheel: wheel("soupsieve", "2.10"),
+      cves: [
+        { id: "CVE-2026-1001", severity: "HIGH", fixedVersions: ["3.0.2"], noWheelFix: { version: "3.0.2", publishes: "requires-python", requiresPython: ">=3.11.5", lowestPython: "3.11.5" } },
+        { id: "CVE-2026-1002", severity: "HIGH", fixedVersions: ["4.0"], noWheelFix: { version: "4.0", publishes: "other-platforms" } },
+      ],
+    }
+    const target = { python: "3.11.2", os: "linux", cpu: "x86_64", glibc: "2.28", uvVer: "0.13.7" }
+    render(<PipDecidePanel pkg={soupsieve} kind="cve-without-fix" target={target} reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} raise={{ pending: false, onRaise: vi.fn() }} />)
+    expect(within(panel()).queryByRole("button", { name: /^Use Python/ })).toBeNull()
+  })
+
   it("explains CVE and yanked in Decide and major jump in Jump", () => {
     const { unmount } = render(<PipDecidePanel pkg={{ ...requests, cves: ecdsa.cves }} kind="yanked" reason="" onRecord={() => {}} onReplace={() => {}} onClose={() => {}} />)
     expect(within(panel()).getAllByRole("button", { name: "What a yanked release is" })).toHaveLength(1)
