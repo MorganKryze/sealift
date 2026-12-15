@@ -109,26 +109,41 @@ func readIn(dir *os.Root, name string) ([]byte, error) {
 	return readOpened(f, st, name, storedFileLimit)
 }
 
-// openIn opens name in dir for reading, refusing a link. O_NONBLOCK keeps
-// a FIFO from holding the open until the caller's type check refuses it.
+// openTries bounds the opens of one file a rename can cut short. A job
+// writes its record a few times, seconds apart, so the last open meets a
+// rename only when a writer replaces the file in a loop.
+const openTries = 3
+
+// openIn opens name in dir for reading, refusing a link. The root follows
+// a link that stays in dir, so the file opened is compared with the entry
+// at name: a link there is refused, and a regular file in its place is a
+// writer's rename between the two looks, so the open runs again and reads
+// the new version whole. O_NONBLOCK keeps a FIFO from holding the open
+// until the caller's type check refuses it.
 func openIn(dir *os.Root, name string) (*os.File, error) {
-	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := f.Stat()
-	var found fs.FileInfo
-	if err == nil {
-		found, err = dir.Lstat(name)
-	}
-	if err == nil && !os.SameFile(opened, found) {
-		err = fmt.Errorf("%s: %w", name, errLinked)
-	}
-	if err != nil {
+	for range openTries {
+		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		opened, err := f.Stat()
+		var found fs.FileInfo
+		if err == nil {
+			found, err = dir.Lstat(name)
+		}
+		switch {
+		case err != nil:
+		case os.SameFile(opened, found):
+			return f, nil
+		case found.Mode()&fs.ModeSymlink != 0:
+			err = fmt.Errorf("%s: %w", name, errLinked)
+		}
 		_ = f.Close()
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
-	return f, nil
+	return nil, fmt.Errorf("%s was replaced on each of %d opens", name, openTries)
 }
 
 // setDir opens projects/<projectID>/selections/<analysisID>/<key>, each id

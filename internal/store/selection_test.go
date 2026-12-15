@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -309,5 +311,66 @@ func TestSelectionRefusesALinkAtTheRecordOrTheSet(t *testing.T) {
 			_ = f.Close()
 		}
 		t.Errorf("SelectionSet through a link at pip-set.json: err = %v, want the link refused", err)
+	}
+}
+
+// The resolve writes a set's record running, then its packages, then the
+// record again, each through a rename; a GET reads them meanwhile. Every
+// read sees one whole version of each file.
+func TestSelectionReadsAWholeRecordWhileItsResolveRewritesIt(t *testing.T) {
+	s := openTestStore(t)
+	const aid = "20261204T100000Z"
+	committedAnalysis(t, s, aid)
+	key := selectionKey('d')
+	running := SelectionInfo{Key: key, Selection: map[string]string{"urllib3": "2.2.3"}, State: SelectionRunning}
+	resolved := running
+	resolved.State = SelectionResolved
+	if err := s.WriteSelection("proj-1", aid, running); err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]any{"packages": []map[string]string{{"name": "urllib3", "version": "2.2.3"}}}
+	if err := s.WriteSelectionSet("proj-1", aid, key, set); err != nil {
+		t.Fatal(err)
+	}
+
+	var done atomic.Bool
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 4 {
+		wg.Go(func() {
+			for !done.Load() {
+				info, err := s.Selection("proj-1", aid, key)
+				if err == nil && info.State != SelectionRunning && info.State != SelectionResolved {
+					err = errors.New("state " + string(info.State))
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+				f, err := s.SelectionSet("proj-1", aid, key)
+				if err != nil {
+					errs <- err
+					return
+				}
+				_ = f.Close()
+			}
+		})
+	}
+	for range 30 {
+		if err := s.WriteSelection("proj-1", aid, running); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WriteSelectionSet("proj-1", aid, key, set); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WriteSelection("proj-1", aid, resolved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done.Store(true)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("a read during the resolve's writes: %v", err)
 	}
 }
