@@ -812,6 +812,24 @@ describe("a review on the proposed versions", () => {
     expect(vi.mocked(setPipPython).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(queueAnalysis).mock.invocationCallOrder[0])
   })
 
+  it("sends the Python this Review shows as the current one when the project reads a newer one", async () => {
+    vi.mocked(setPipPython).mockResolvedValue({} as Project)
+    vi.mocked(queueAnalysis).mockResolvedValue({ id: "20261211T100000Z" } as Analysis)
+    const analysis = analysisOf(needingPython())
+    // Another change moved the project's target after this analysis ran on 3.11.2.
+    const project = { ...projectOf(analysis), pipTarget: { ...target, python: "3.12.0" } } as Project
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PipReviewScreen project={project} analysis={analysis} onNavigateStep={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Decide orjson" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use Python 3.11.5 and analyse again" }))
+    await waitFor(() => expect(setPipPython).toHaveBeenCalled())
+    expect(setPipPython).toHaveBeenCalledWith("ledger-service", "3.11.2", "3.11.5")
+  })
+
   it("shows the route's refusal in Decide and analyses nothing", async () => {
     const detail = "the target's Python changed since it was read: the target runs Python 3.12.0 now"
     vi.mocked(setPipPython).mockRejectedValue(new ProblemError(409, { type: "about:blank", title: "set python", status: 409, detail }))
