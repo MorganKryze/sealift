@@ -461,8 +461,14 @@ func (e *Export) downloadAll(ctx context.Context, emit func(Event), pkgs []npm.L
 // its bytes happened to already exist under another name.
 func (e *Export) downloadOne(ctx context.Context, p npm.LockPackage) (pkg downloadedPackage, hit bool, err error) {
 	// The lockfile is untrusted and its name and version end up in a path.
-	if _, err := npm.PackFileName(p.Name, p.Version); err != nil {
+	file, err := npm.PackFileName(p.Name, p.Version)
+	if err != nil {
 		return downloadedPackage{}, false, fmt.Errorf("jobs: %w", err)
+	}
+	// A collision rename keeps the first byte and the length, so this
+	// refuses before any download what the strip step would refuse after.
+	if !archive.ValidPackageFile(file) {
+		return downloadedPackage{}, false, fmt.Errorf("jobs: %s@%s would ship as %s, a file name the import refuses", p.Name, p.Version, file)
 	}
 	if key, ok := sha512CacheKey(p.Integrity); ok {
 		cachePath := filepath.Join(e.Store.Root(), "cache", "tarballs", key+".tgz")
